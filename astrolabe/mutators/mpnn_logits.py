@@ -15,6 +15,7 @@ from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.design.continuation import complete
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
+from astrolabe.mutators.mpnn_common import preserve_selector_score_ledger
 from astrolabe.mutators.utils import probabilities_to_numpy, state_conflict_diagnostics_enabled
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
@@ -42,19 +43,18 @@ class LogitMPNNMutator(LigandMPNNMutator):
         if state_conflict_diagnostics_enabled(runtime_config):
             raise ValueError("State conflict diagnostics need per-state probabilities, not fused MPNN logits.")
         exclusions = {}
-        runtime = {**(runtime_config or {}), "proposal_site_exclusions": exclusions}
-        # Preserve selector-score reporting to the outer mutation runtime.
-        if runtime.get("record_mutator_selector_scores"):
-            runtime["mutator_selector_score_contexts"] = runtime_config.setdefault(
-                "mutator_selector_score_contexts", [],
-            )
+        runtime = preserve_selector_score_ledger(
+            runtime_config,
+            extra={"proposal_site_exclusions": exclusions},
+        )
         prepared = super().prepare_mutation_input(protomers, evaluation_scores, runtime)
 
         # Resolve from the live Segment graph here, not from PDB residue names
         # or equality of letters. Protect a site even if only a different
         # protomer alias of the same Segment has a lock or a PTM.
-        manager = global_config.design_state.segment_manager
-        prototypes = global_config.design_state.protomers
+        design_state = global_config.design_state
+        manager = design_state.segment_manager
+        prototypes = design_state.protomers
         site_lists = {}
         protected = set()
         for name, proto in prototypes.items():

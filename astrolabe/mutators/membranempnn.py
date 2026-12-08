@@ -5,14 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from astrolabe.core import global_config
-from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.core.repeat_symmetry import load_structure, protein_residues
 from astrolabe.design.membrane_composition import (
     assign_layer_counts,
@@ -25,9 +23,13 @@ from astrolabe.design.membrane_composition import (
 from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
+from astrolabe.mutators.mpnn_common import (
+    preserve_selector_score_ledger,
+    resolve_single_designable_protein_chain,
+    segment_use_counts,
+)
 from astrolabe.mutators.utils import prepare_exclude_sites
 from astrolabe.selectors.membrane import reference_membrane_depths
-from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 
 REFERENCE_COHORT_SIZE = 2
@@ -81,16 +83,17 @@ class MembraneMPNNMutator(LigandMPNNMutator):
         active = self.structure_input_assemblies(evaluation_scores, runtime)
         if len(active) != 1:
             raise ValueError("MembraneMPNN requires exactly one active backbone assembly.")
+        design_state = global_config.design_state
+        all_protomers = design_state.protomers
+        segments = design_state.segments
         assembly = active[0]
         scores = evaluation_scores.filter_by_oligomer(active)
-        proteins = [
-            (int_id_to_str_id(index), name)
-            for index, name in enumerate(assembly, 1)
-            if global_config.design_state.protomers[name].type == ProtomerTypes.PROTEIN
-        ]
-        if len(proteins) != 1 or proteins[0][1] not in protomers:
-            raise ValueError("MembraneMPNN requires one designable protein chain.")
-        chain, name = proteins[0]
+        chain, name = resolve_single_designable_protein_chain(
+            assembly,
+            all_protomers=all_protomers,
+            mutable_protomers=protomers,
+            error_message="MembraneMPNN requires one designable protein chain.",
+        )
         protein = protomers[name]
         parent = str(protein.sequence)
         source = scores.complex_paths.get(assembly)
@@ -112,11 +115,10 @@ class MembraneMPNNMutator(LigandMPNNMutator):
         if surface.shape != (protein.length,) or depths.shape != surface.shape:
             raise ValueError("MembraneMPNN cannot map surface and depth to parent positions.")
 
-        selector_runtime = {**runtime, "proposal_selector_protomers": global_config.design_state.protomers}
-        if runtime.get("record_mutator_selector_scores"):
-            selector_runtime["mutator_selector_score_contexts"] = runtime.setdefault(
-                "mutator_selector_score_contexts", [],
-            )
+        selector_runtime = preserve_selector_score_ledger(
+            runtime,
+            extra={"proposal_selector_protomers": all_protomers},
+        )
         excluded = prepare_exclude_sites(
             self.position_selector, scores, {name: protein}, runtime_config=selector_runtime,
             mutator_alias=self.alias, fallback_to_all_mutable_if_selector_empty=False,
@@ -154,14 +156,11 @@ class MembraneMPNNMutator(LigandMPNNMutator):
                 f"MembraneMPNN requires a nonempty design mask and a stage allocation covering it; "
                 f"{len(mutable)} designable sites, allocation {budget}.",
             )
-        uses = Counter(
-            id(global_config.design_state.segments[component])
-            for protomer in global_config.design_state.protomers.values() for component in protomer.components
-        )
+        uses = segment_use_counts(all_protomers, segments)
         if any(designable[list(indices)].any() for indices in protein.tied_positions if len(indices) > 1):
             raise ValueError("MembraneMPNN does not edit tied positions.")
         for component, region in zip(protein.components, protein.components_slices, strict=True):
-            if uses[id(global_config.design_state.segments[component])] > 1 and designable[region].any():
+            if uses[id(segments[component])] > 1 and designable[region].any():
                 raise ValueError("MembraneMPNN does not edit shared Segment positions.")
         if "proposal_site_exclusions" in runtime:
             runtime["proposal_site_exclusions"][name] = np.flatnonzero(~designable).tolist()

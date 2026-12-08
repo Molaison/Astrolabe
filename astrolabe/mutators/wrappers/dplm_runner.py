@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 import fcntl
@@ -255,14 +256,6 @@ class DPLMRunner(NativeGenerator[DPLMGenerationRequest, tuple]):
             handle.write("\n")
         os.replace(str(tmp_path), str(path))
 
-    def _load_cached_samples(self, key: str) -> List[str]:
-        with self._locked_cache(key):
-            return self._load_cached_samples_unlocked(key)
-
-    def _store_cached_samples(self, key: str, samples: Sequence[str]) -> None:
-        with self._locked_cache(key):
-            self._store_cached_samples_unlocked(key, samples)
-
     def _consume_cached_samples(self, key: str, request_num: int) -> List[str]:
         request_num = max(1, int(request_num))
         with self._locked_cache(key):
@@ -414,15 +407,25 @@ class DPLMRunner(NativeGenerator[DPLMGenerationRequest, tuple]):
 
     def _generate_native(self, request: DPLMGenerationRequest):
         task, seed = request.task, request.seed
+        if not isinstance(task, Mapping):
+            raise TypeError(f"DPLM task must be a mapping; got {type(task).__name__}")
+        task_name = task.get("name")
+        if not isinstance(task_name, str) or not task_name:
+            raise ValueError("DPLM task requires a nonempty string 'name'")
+        masked = task.get("masked_sequence")
+        if not isinstance(masked, str) or not masked:
+            raise ValueError("DPLM task requires a nonempty string 'masked_sequence'")
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            raise ValueError("DPLM seed must be an integer")
         if not self.daemon:
             raise ValueError("DPLM unified proposals require daemon=true")
         with self._lock:
             self._ensure_open()
             receipts = []
-            results = self._daemon_infer([task], seed=seed, receipts=receipts)
-        if set(results) != {task["name"]}:
-            raise ValueError(f"DPLM returned the wrong native task identity for {task['name']!r}")
-        return results[task["name"]], tuple(receipts)
+            results = self._daemon_infer([dict(task)], seed=seed, receipts=receipts)
+        if set(results) != {task_name}:
+            raise ValueError(f"DPLM returned the wrong native task identity for {task_name!r}")
+        return results[task_name], tuple(receipts)
 
     def shutdown(self) -> None:
         with self._lock:

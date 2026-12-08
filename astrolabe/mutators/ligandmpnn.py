@@ -1,20 +1,25 @@
 import itertools
-import json
 import pathlib
-import re
 from collections import defaultdict
-from typing import Any, Dict, Mapping, Tuple
+from typing import Any, Dict, Mapping
 
 import numpy as np
 
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 from astrolabe.core import global_config
-from astrolabe.core.identity import SegmentRef
-from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
+from astrolabe.mutators.mpnn_common import (
+    group_shared_protomer_features,
+    primary_features,
+    resolve_payload_dir,
+    safe_group_name,
+    split_residue_tokens,
+    strip_private_features,
+    write_group_json,
+)
 from astrolabe.mutators.structure_inputs import prepare_structure_input_scores
 from astrolabe.mutators.utils import (
     prepare_exclude_sites,
@@ -56,6 +61,7 @@ class LigandMPNNMutator(Mutator):
         enforce_mutation_num=False,
         enforce_mutation_distribution="raw_log_probs",
         map_sequence_positions_to_pdb_residues=False,
+        grouped=False,
     ):
         self.runner = sequence_model_runner
         self.position_selector = position_selector
@@ -85,9 +91,14 @@ class LigandMPNNMutator(Mutator):
         self.map_sequence_positions_to_pdb_residues = bool(
             map_sequence_positions_to_pdb_residues
         )
-        self.aa_order = aa_order[:20]  #
+        self.grouped = bool(grouped)
+        if self.grouped and self.name == "LigandMPNN":
+            self.name = "GroupedLigandMPNN"
+        self.aa_order = aa_order[:20]
 
     def compute_mutation(self, mutation_input_features):
+        if self.grouped:
+            return self._compute_grouped_mutation(mutation_input_features)
         from astrolabe.design.continuation import complete
         return complete(self.compute_mutation_continuation(mutation_input_features, _cooperative=False))
 
@@ -675,20 +686,15 @@ class LigandMPNNMutator(Mutator):
         )
 
 
-class GroupedLigandMPNNMutator(LigandMPNNMutator):
-    """LigandMPNN mutator that batches synchronized multi-state design jobs."""
-
-    name = "GroupedLigandMPNN"
-
-    def compute_mutation(self, mutation_input_features: Tuple[Any, Any]):
-        primary_features = {
-            oligo_name: self._primary_features(input_feat)
+    def _compute_grouped_mutation(self, mutation_input_features):
+        primary_map = {
+            oligo_name: primary_features(input_feat)
             for oligo_name, input_feat in mutation_input_features.items()
         }
-        primary_outputs = self._run_grouped_feature_set(primary_features)
+        primary_outputs = self._run_grouped_feature_set(primary_map)
 
         supplemental_outputs_by_oligo: dict[str, list[dict[str, object]]] = {
-            oligo_name: [] for oligo_name in primary_features
+            oligo_name: [] for oligo_name in primary_map
         }
         max_supplemental = max(
             (
@@ -732,7 +738,7 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
             oligo_output.update(
                 {
                     "name": oligo_name,
-                    "feature_dict": primary_features[oligo_name],
+                    "feature_dict": primary_map[oligo_name],
                 }
             )
             mutation_output[oligo_name] = oligo_output
@@ -747,7 +753,7 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
             if len(group) == 1:
                 oligo_name, features = group[0]
                 outputs[oligo_name] = self.runner.design_sequences(
-                    **self._runner_features(features)
+                    **strip_private_features(features)
                 )
                 continue
             outputs.update(self._run_multi_state_group(group))
@@ -761,11 +767,11 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
         group_name = self._safe_group_name("_".join(oligo for oligo, _ in group))
         pdb_paths = [str(features["pdb_path"]) for _, features in group]
         fixed_residues = {
-            path: self._split_residue_string(features.get("fixed_residues", ""))
+            path: split_residue_tokens(features.get("fixed_residues", ""))
             for path, (_, features) in zip(pdb_paths, group)
         }
         redesigned_residues = {
-            path: self._split_residue_string(features.get("redesigned_residues", ""))
+            path: split_residue_tokens(features.get("redesigned_residues", ""))
             for path, (_, features) in zip(pdb_paths, group)
         }
         transmembrane_interface = {
@@ -777,7 +783,7 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
             for path, (_, features) in zip(pdb_paths, group)
         }
 
-        multi_features = self._runner_features(group[0][1])
+        multi_features = strip_private_features(group[0][1])
         for key in (
             "pdb_path",
             "pdb_path_multi",
@@ -792,14 +798,14 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
         ):
             multi_features.pop(key, None)
         multi_features["pdb_path_multi"] = str(
-            self._write_group_json(payload_dir, group_name, "pdb_paths", pdb_paths)
+            write_group_json(payload_dir, group_name, "pdb_paths", pdb_paths)
         )
         multi_features["fixed_residues_multi"] = str(
-            self._write_group_json(payload_dir, group_name, "fixed_residues", fixed_residues)
+            write_group_json(payload_dir, group_name, "fixed_residues", fixed_residues)
         )
         if any(redesigned_residues.values()):
             multi_features["redesigned_residues_multi"] = str(
-                self._write_group_json(
+                write_group_json(
                     payload_dir,
                     group_name,
                     "redesigned_residues",
@@ -808,7 +814,7 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
             )
         if any(transmembrane_interface.values()):
             multi_features["transmembrane_interface_multi"] = str(
-                self._write_group_json(
+                write_group_json(
                     payload_dir,
                     group_name,
                     "transmembrane_interface",
@@ -817,7 +823,7 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
             )
         if any(transmembrane_buried.values()):
             multi_features["transmembrane_buried_multi"] = str(
-                self._write_group_json(
+                write_group_json(
                     payload_dir,
                     group_name,
                     "transmembrane_buried",
@@ -848,114 +854,36 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
 
     def _group_shared_protomer_features(
         self,
-        feature_by_oligo: dict[str, dict[str, object]],
+        feature_by_oligo: Mapping[str, Mapping[str, object]],
     ) -> list[list[tuple[str, dict[str, object]]]]:
-        buckets: dict[tuple[object, ...], list[tuple[str, dict[str, object]]]] = defaultdict(list)
-        for oligo_name, features in feature_by_oligo.items():
-            buckets[self._multi_state_compatibility_key(features)].append(
-                (oligo_name, features)
-            )
-
-        groups: list[list[tuple[str, dict[str, object]]]] = []
-        for bucket_items in buckets.values():
-            remaining = list(bucket_items)
-            while remaining:
-                group = [remaining.pop(0)]
-                group_protos = self._sync_protomers(group[0][0])
-                changed = True
-                while changed:
-                    changed = False
-                    for item in list(remaining):
-                        item_protos = self._sync_protomers(item[0])
-                        if group_protos and item_protos and group_protos.intersection(item_protos):
-                            remaining.remove(item)
-                            group.append(item)
-                            group_protos.update(item_protos)
-                            changed = True
-                groups.append(group)
-        return groups
-
-    def _sync_protomers(self, oligo_name: str) -> set[SegmentRef]:
-        protomers = global_config.design_state.protomers
+        design_state = global_config.design_state
         try:
-            segments = global_config.design_state.segments
+            segments = design_state.segments
         except RuntimeError:
             segments = {}
-        sync: set[SegmentRef] = set()
-        for proto_name in str(oligo_name):
-            protomer = protomers.get(proto_name)
-            if protomer is None:
-                continue
-            if getattr(protomer, "type", None) != ProtomerTypes.PROTEIN:
-                continue
-            if int(getattr(protomer, "mutable_length", 0) or 0) <= 0:
-                continue
-
-            component_keys: list[SegmentRef] = []
-            for component_name in getattr(protomer, "components", []) or []:
-                segment = segments.get(component_name)
-                if segment is None or getattr(segment, "is_fixed", False):
-                    continue
-                if segment.identity is None:
-                    raise ValueError(f"Unregistered Segment {component_name!r} in multistate Mutator input")
-                component_keys.append(segment.identity)
-            if not component_keys:
-                raise ValueError(f"Mutable design template {proto_name!r} has no declared mutable Segment")
-            sync.update(component_keys)
-        return sync
-
-    @staticmethod
-    def _multi_state_compatibility_key(features: dict[str, object]) -> tuple[object, ...]:
-        return tuple(
-            features.get(key, "")
-            for key in (
-                "parse_these_chains_only",
-                "symmetry_residues",
-                "symmetry_weights",
-                "global_transmembrane_label",
-            )
+        return group_shared_protomer_features(
+            feature_by_oligo,
+            protomers=design_state.protomers,
+            segments=segments,
         )
 
-    @staticmethod
-    def _primary_features(input_feat: dict[str, object]) -> dict[str, object]:
-        features = dict(input_feat)
-        features.pop("supplemental_inputs", None)
-        return features
-
-    @staticmethod
-    def _runner_features(features: dict[str, object]) -> dict[str, object]:
-        return {key: value for key, value in features.items() if not str(key).startswith("_")}
-
-    @staticmethod
-    def _split_residue_string(value: object) -> list[str]:
-        if value in (None, "", "None"):
-            return []
-        if isinstance(value, str):
-            return [item for item in value.split() if item]
-        return [str(item) for item in value]
-
-    def _multi_state_payload_dir(self) -> pathlib.Path:
+    def _multi_state_payload_dir(self, *, name: str | None = None) -> pathlib.Path:
         try:
             root = pathlib.Path(global_config.runtime_resources.raw_model_results_dir)
         except RuntimeError:
             root = pathlib.Path(global_config.runtime_resources.out_dir) / "raw_model_results"
-        path = root / self.name / "multi_state_inputs"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-
-    @staticmethod
-    def _write_group_json(
-        payload_dir: pathlib.Path,
-        group_name: str,
-        kind: str,
-        value,
-    ) -> pathlib.Path:
-        path = payload_dir / f"{group_name}.{kind}.json"
-        path.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
-        return path
+        return resolve_payload_dir(
+            root=root,
+            name=name or self.name,
+            subdir="multi_state_inputs",
+        )
 
     @staticmethod
     def _safe_group_name(value: str) -> str:
-        step = global_config.current_run_state.step
-        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value or "group"))
-        return f"step_{int(step):03d}_{safe}"
+        return safe_group_name(value, step=global_config.current_run_state.step)
+
+
+def GroupedLigandMPNNMutator(sequence_model_runner, **kwargs) -> LigandMPNNMutator:
+    """Factory returning a grouped multi-state LigandMPNNMutator."""
+    kwargs.setdefault("grouped", True)
+    return LigandMPNNMutator(sequence_model_runner=sequence_model_runner, **kwargs)

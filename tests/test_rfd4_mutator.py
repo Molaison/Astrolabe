@@ -38,9 +38,16 @@ from astrolabe.design.types import (
     key_for,
     manifest,
 )
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import ScoreArtifacts, Scores
+from astrolabe.generation import NativeGenerator
 from astrolabe.mutators.rfd4 import RFD4Mutator, structure_sequences
-from astrolabe.mutators.rfd4_types import ConditionPlan, GeneratedStructure, GenerationResult, ResidueRef
+from astrolabe.mutators.rfd4_types import (
+    ConditionPlan,
+    GeneratedStructure,
+    GenerationRequest,
+    GenerationResult,
+    ResidueRef,
+)
 
 
 def _structure(path, sequences, *, shift=0.0):
@@ -69,15 +76,13 @@ def setup(tmp_path, monkeypatch):
     import astrolabe.mutators.rfd4_backend as backend_module
 
     global_config.reset()
-    for name, value in (("segments", {}), ("protomers", {}), ("mutable_protomers", {}),
-                        ("segment_manager", SegmentManager()), ("named_files", {}),
-                        ("exclude_AA", ["W"])):
-        global_config.init_const(name, value)
-    global_config.set_variable("mutation_num", 2)
+    global_config.design_state.segment_manager = SegmentManager()
+    global_config.mutation_policy.excluded_amino_acids = ["W"]
+    global_config.current_run_state.mutation_num = 2
     a = Protomer("A", "ACDE", "p")
     b = Protomer("B", "+GG", "p")
-    global_config.protomers.update(A=a, B=b)
-    global_config.mutable_protomers.update(A=a)
+    global_config.design_state.protomers.update(A=a, B=b)
+    global_config.design_state.mutable_protomers.update(A=a)
     source = _structure(tmp_path / "accepted.cif", {"A": "ACDE", "B": "GG"})
     weights = tmp_path / "weights"
     weights.write_bytes(b"weights-v1")
@@ -104,7 +109,10 @@ def setup(tmp_path, monkeypatch):
     feedback_module.plan_conditions = plan_conditions
     monkeypatch.setitem(sys.modules, feedback_module.__name__, feedback_module)
 
-    class FakeBackend:
+    class FakeBackend(NativeGenerator[GenerationRequest, GeneratedStructure]):
+        generation_backend = "rfd4"
+        generation_request_type = GenerationRequest
+
         def __init__(self, **kwargs):
             self.calls = []
             self.override = None
@@ -114,7 +122,7 @@ def setup(tmp_path, monkeypatch):
             return {"weights": hashlib.sha256(weights.read_bytes()).hexdigest(),
                     "software": hashlib.sha256(software.read_bytes()).hexdigest()}
 
-        def generate(self, request):
+        def _generate_native(self, request: GenerationRequest) -> GeneratedStructure:
             self.calls.append(request)
             sequences = {chain.chain: list(chain.sequence) for chain in request.chains}
             for site in request.plan.released:
@@ -139,7 +147,8 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(backend_module, "RFD4Backend", FakeBackend)
     mutator = RFD4Mutator(assembly="AB", binder_chains=["A"], target_chains=["B"],
                           python_bin="unused", source_dir="unused", model_dir="unused", cache_dir="unused")
-    scores = StandardScores(names=["AB"], plddt={}, complex_paths={"AB": source})
+    mutator.alias = "rfd4"
+    scores = Scores(names=["AB"], artifacts=ScoreArtifacts(structures={"AB": source}))
     yield SimpleNamespace(mutator=mutator, scores=scores, source=source, plans=plans,
                           feedback_calls=feedback_calls, weights=weights, software=software, root=tmp_path)
     global_config.reset()
@@ -158,8 +167,8 @@ def test_rfd4_zero_budget_or_empty_selector_never_generates(setup, monkeypatch, 
 
         monkeypatch.setattr(module, "prepare_exclude_sites", exclude)
     else:
-        global_config.set_variable("mutation_num", 0)
-    assert setup.mutator.mutate(global_config.mutable_protomers, setup.scores, {}) is None
+        global_config.current_run_state.mutation_num = 0
+    assert setup.mutator.mutate(global_config.design_state.mutable_protomers, setup.scores, {}) is None
     assert not setup.mutator.backend.calls
     assert not setup.plans
 
@@ -170,19 +179,19 @@ def test_rfd4_rejects_unrepresentable_sources_before_inference(setup, violation)
     if violation == "source":
         _structure(setup.source, {"A": "AAAA", "B": "GG"})
     elif violation == "pending":
-        global_config.segments["A_1"].mutations = [(0, "A", "T", 0.0, 0.0)]
+        global_config.design_state.segments["A_1"].mutations = [(0, "A", "T", 0.0, 0.0)]
     elif violation == "preupdate":
         config["mutator_stack_pre_update"] = True
     elif violation == "shared":
-        global_config.protomers["C"] = Protomer("C", "A_1", "p")
+        global_config.design_state.protomers["C"] = Protomer("C", "A_1", "p")
     elif violation == "ptm":
-        global_config.protomers["A"]._ptm_dict = {0: "MSE"}
+        global_config.design_state.protomers["A"]._ptm_dict = {0: "MSE"}
     elif violation == "bias":
         config["aa_bias"] = {"T": 1.0}
     else:
         config["transition_consistency_gate_context"] = object()
     with pytest.raises(ValueError):
-        setup.mutator.mutate(global_config.mutable_protomers, setup.scores, config)
+        setup.mutator.mutate(global_config.design_state.mutable_protomers, setup.scores, config)
     assert not setup.mutator.backend.calls
 
 
@@ -190,8 +199,8 @@ def test_rfd4_rejects_unrepresentable_sources_before_inference(setup, violation)
 def test_rfd4_rejects_changed_fixed_targets_or_nonreleased_sequences(setup, override):
     setup.mutator.backend.override = override
     with pytest.raises(ValueError):
-        setup.mutator.mutate(global_config.mutable_protomers, setup.scores, {})
-    assert not any(segment.mutations for segment in global_config.segments.values())
+        setup.mutator.mutate(global_config.design_state.mutable_protomers, setup.scores, {})
+    assert not any(segment.mutations for segment in global_config.design_state.segments.values())
 
 
 def test_generated_structure_runner_uses_durable_current_conformer_and_clears_noop(setup, monkeypatch):
@@ -199,14 +208,14 @@ def test_generated_structure_runner_uses_durable_current_conformer_and_clears_no
     from astrolabe.evaluators.generated_structure import GeneratedStructureEvaluator
     from astrolabe.utils.base import construct_standard_input
 
-    global_config.init_const("out_dir", setup.root / "results")
+    global_config.runtime_resources.out_dir = setup.root / "results"
     evaluator = GeneratedStructureEvaluator(initial_structures={"AB": setup.source})
     runtime = {}
     args = SimpleNamespace(seed=17, skip_complex_poses=True, per_residue_scores=None)
     monkeypatch.setattr(run, "_post_eval_hook_config", lambda *_: pytest.fail("must not repack generated coordinates"))
     paths, digests = [], []
     for step in (1, 2):
-        global_config.segment_manager.clear_mutations()
+        global_config.design_state.segment_manager.clear_mutations()
         setup.mutator.backend.shift = float(step)
         run.execute_mutation_step([setup.mutator], setup.scores, runtime, step)
         record = runtime["generated_structure_records"]["AB"]
@@ -218,14 +227,14 @@ def test_generated_structure_runner_uses_durable_current_conformer_and_clears_no
         paths.append(scores.complex_paths["AB"])
         digests.append(hashlib.sha256(paths[-1].read_bytes()).hexdigest())
         assert structure_sequences(paths[-1]) == {"A": "TTDE", "B": "GG"}
-        assert scores.plddt == {} and scores.iptm is None
+        assert scores.plddt is None and scores.iptm is None
     assert paths[0] != paths[1] and digests[0] != digests[1]
     assert paths[0].exists()
     # Even a sequence-matching old record must not be accepted as a new step.
     with pytest.raises(ValueError, match="Stale"):
         evaluator.evaluate(construct_standard_input(["AB"], 17), {**runtime, "step": 3})
-    global_config.segment_manager.clear_mutations()
-    global_config.set_variable("mutation_num", 0)
+    global_config.design_state.segment_manager.clear_mutations()
+    global_config.current_run_state.mutation_num = 0
     run.execute_mutation_step([setup.mutator], setup.scores, runtime, 3)
     assert runtime["generated_structure_records"] == {}
     with pytest.raises(ValueError, match="Missing current-step"):
@@ -238,7 +247,7 @@ def test_generated_structure_rejects_invalid_current_handoff(setup, corruption):
     from astrolabe.evaluators.generated_structure import GeneratedStructureEvaluator
     from astrolabe.utils.base import construct_standard_input
 
-    global_config.init_const("out_dir", setup.root / "results")
+    global_config.runtime_resources.out_dir = setup.root / "results"
     runtime = {}
     run.execute_mutation_step([setup.mutator], setup.scores, runtime, 1)
     record = runtime["generated_structure_records"]["AB"]

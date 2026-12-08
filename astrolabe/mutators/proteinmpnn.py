@@ -16,6 +16,11 @@ from prody import parsePDB, writePDBStream
 from astrolabe.core import global_config
 from astrolabe.mutator_config import validate_mpnn_state_contract
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
+from astrolabe.mutators.mpnn_common import (
+    resolve_payload_dir,
+    safe_group_name,
+    strip_private_features,
+)
 from astrolabe.mutators.utils import probabilities_to_numpy
 from astrolabe.utils.constant import restype_3to1
 
@@ -74,19 +79,20 @@ ProteinMPNN = "ProteinMPNN"
 MultistateProteinMPNN = "MultistateProteinMPNN"
 
 
-class ProteinMPNNMutator(LigandMPNNMutator):
-    """ProteinMPNN-backed specialization of the shared LigandMPNN adapter."""
+def ProteinMPNNMutator(sequence_model_runner, **kwargs) -> LigandMPNNMutator:
+    """Build a ProteinMPNN-named LigandMPNNMutator without an empty subclass."""
+    mutator = LigandMPNNMutator(sequence_model_runner=sequence_model_runner, **kwargs)
+    mutator.name = ProteinMPNN
+    return mutator
 
-    name = ProteinMPNN
 
-
-class MultistateProteinMPNNMutator(ProteinMPNNMutator):
+class MultistateProteinMPNNMutator(LigandMPNNMutator):
     """Run one far-apart MPNN job with signed shared-binder state logits."""
 
     name = MultistateProteinMPNN
     multistate = "tied"
     capabilities = replace(
-        ProteinMPNNMutator.capabilities,
+        LigandMPNNMutator.capabilities,
         supports_initialization_from_structure=False,
     )
 
@@ -580,12 +586,12 @@ class MultistateProteinMPNNMutator(ProteinMPNNMutator):
     def _runner_features(layouts: list[_StateLayout]) -> dict[str, object]:
         features = {
             key: value
-            for key, value in layouts[0].features.items()
-            if not str(key).startswith("_") and key not in _STATE_SPECIFIC_KEYS
+            for key, value in strip_private_features(layouts[0].features).items()
+            if key not in _STATE_SPECIFIC_KEYS
         }
         for layout in layouts[1:]:
-            for key, value in layout.features.items():
-                if str(key).startswith("_") or key in _STATE_SPECIFIC_KEYS:
+            for key, value in strip_private_features(layout.features).items():
+                if key in _STATE_SPECIFIC_KEYS:
                     continue
                 if key in features and features[key] != value:
                     raise ValueError(
@@ -773,17 +779,13 @@ class MultistateProteinMPNNMutator(ProteinMPNNMutator):
                 root = pathlib.Path(global_config.runtime_resources.out_dir) / "raw_model_results"
             except RuntimeError:
                 root = fallback_pdb_path.parent / "raw_model_results"
-        alias = re.sub(
-            r"[^A-Za-z0-9_.-]+",
-            "_",
-            str(getattr(self, "alias", self.name)),
+        return resolve_payload_dir(
+            root=root,
+            name=MultistateProteinMPNN,
+            alias=str(getattr(self, "alias", self.name)),
+            subdir="combined_inputs",
         )
-        path = root / MultistateProteinMPNN / alias / "combined_inputs"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
 
     @staticmethod
     def _safe_group_name(value: str) -> str:
-        step = global_config.current_run_state.step
-        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value or "group"))
-        return f"step_{int(step):03d}_{safe}"
+        return safe_group_name(value, step=global_config.current_run_state.step)

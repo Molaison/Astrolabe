@@ -14,6 +14,10 @@ _STRUCTURE_INITIALIZATION_MUTATORS = frozenset({
 })
 
 
+class DuplicateMutatorRegistrationError(ValueError):
+    """Two registrations declare the same mutator name."""
+
+
 class MutatorRegistry(OperationOwner):
     """Registry for mutator factories keyed by mutator `_type` (case-insensitive)."""
 
@@ -24,10 +28,25 @@ class MutatorRegistry(OperationOwner):
         return str(name).strip().lower()
 
     @classmethod
-    def register(cls, name: str, factory: MutatorFactory) -> None:
+    def register(
+        cls,
+        name: str,
+        factory: MutatorFactory,
+        *,
+        override: bool = False,
+    ) -> None:
         key = cls._key(name)
         previous = cls._registry.get(key)
         if previous is not None and previous is not factory:
+            if not override:
+                raise DuplicateMutatorRegistrationError(
+                    f"Mutator {key!r} is already registered by "
+                    f"{getattr(previous, '__module__', '')}."
+                    f"{getattr(previous, '__qualname__', type(previous).__name__)}; "
+                    f"cannot register {getattr(factory, '__module__', '')}."
+                    f"{getattr(factory, '__qualname__', type(factory).__name__)} "
+                    "without override=True"
+                )
             logging.debug(
                 "Overriding mutator factory for %s: %s -> %s",
                 key,
@@ -81,7 +100,12 @@ class MutatorRegistry(OperationOwner):
         )
 
 
-def register_mutator_factory(name: str, *, initialization_from_structure: bool = False):
+def register_mutator_factory(
+    name: str,
+    *,
+    initialization_from_structure: bool = False,
+    override: bool = False,
+):
     """Decorator to register a mutator factory under a given `_type`."""
 
     def decorator(factory: MutatorFactory) -> MutatorFactory:
@@ -93,7 +117,7 @@ def register_mutator_factory(name: str, *, initialization_from_structure: bool =
                     "does not match registry startup metadata"
                 )
         factory.initialization_from_structure = initialization_from_structure
-        MutatorRegistry.register(name, factory)
+        MutatorRegistry.register(name, factory, override=override)
         return factory
 
     return decorator

@@ -3,8 +3,8 @@
 Declarations describe the existing adapters, not every capability of the
 underlying model. Role support does not imply a shared resident instance.
 Execution, sample selection, RNG and cleanup remain with the named native owner.
-The NativeGenerator execution contract is currently used by DPLM only.
-RFD3/RFD4 capability declarations do not migrate their execution paths.
+The NativeGenerator execution contract is adopted by DPLMRunner and RFD4Backend.
+RFD3 capability declarations remain metadata-only and do not migrate its execution path.
 """
 from __future__ import annotations
 
@@ -105,7 +105,7 @@ GENERATOR_CAPABILITIES = MappingProxyType({
         roles=("mutator",),
         required_input="accepted structure matching the current source sequences",
         native_products=("structure", "sequence"),
-        native_owner="astrolabe.mutators.rfd4.RFD4Mutator",
+        native_owner="astrolabe.mutators.rfd4_backend.RFD4Backend",
     ),
 })
 

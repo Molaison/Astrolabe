@@ -18,7 +18,7 @@ from astrolabe.mutators.state_protocol import ScientificState, digest, fields, n
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
 from astrolabe.mutators.utils import prepare_exclude_sites
 from astrolabe.per_residue_scores import mutator_site_score
-from astrolabe.mutators.wrappers.dplm_runner import DPLMRunner
+from astrolabe.mutators.wrappers.dplm_runner import DPLMGenerationRequest, DPLMRunner
 from astrolabe.mutators.wrappers.dplm_quality_filter import (
     build_quality_filter_config,
     filter_dplm_sequences,
@@ -221,6 +221,10 @@ class DPLMMutator(Mutator):
             return 1
         return max(1, int(self._quality_filter_max_rounds or 0))
 
+    @property
+    def generation_capabilities(self):
+        return self.runner.generation_capabilities
+
     def compute_proposal_bank(self, *, assembly, sequence, mask_positions, seed):
         """Filter one native bank without advancing the legacy prefetch cursor."""
         num_samples = self.runner.num_samples
@@ -229,11 +233,15 @@ class DPLMMutator(Mutator):
         if self._quality_filter_rounds() != 1 or self._request_num_samples() != num_samples:
             raise ValueError(f"{self.alias}: DPLM unified proposals filter one configured native bank; "
                              "quality filter resampling or extra attempts are unsupported")
-        raw, receipts = self.runner.design_proposal_bank({
-            "name": assembly,
-            "masked_sequence": self._masked_sequence(sequence, mask_positions),
-            "num_samples": num_samples,
-        }, seed=seed)
+        request = DPLMGenerationRequest(
+            task={
+                "name": assembly,
+                "masked_sequence": self._masked_sequence(sequence, mask_positions),
+                "num_samples": num_samples,
+            },
+            seed=seed,
+        )
+        raw, receipts = self.runner.generate(request)
         if len(raw) > num_samples:
             raise ValueError(f"{self.alias}: DPLM returned more draws than requested")
         retained, stats = list(enumerate(raw)), None

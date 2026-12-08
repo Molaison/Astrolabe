@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 
+from astrolabe.generation import NativeGenerator
 from astrolabe.mutators.rfd4_types import GeneratedStructure, GenerationRequest
 
 _PROTOCOL = "astrolabe-rfd4-native-v1"
@@ -113,7 +114,10 @@ def validate_generation(generation=None):
     return values
 
 
-class RFD4Backend:
+class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
+    generation_backend = "rfd4"
+    generation_request_type = GenerationRequest
+
     def __init__(self, *, python_bin, source_dir, model_dir, cache_dir, generation=None,
                  max_fixed_atom_rmsd=0.5, request_timeout=1800):
         self.python_bin = str(Path(python_bin).absolute())
@@ -199,7 +203,8 @@ class RFD4Backend:
             model = {str(path.relative_to(self.model_dir)): self._identity_file(path)
                      for path in sorted(self.model_dir.rglob("*")) if path.is_file()}
             adapter = {str(path.relative_to(_REPO)): self._identity_file(path) for path in
-                       (_WORKER, Path(__file__), _REPO / "astrolabe/mutators/rfd4_types.py",
+                       (_WORKER, Path(__file__), _REPO / "astrolabe/generation.py",
+                        _REPO / "astrolabe/mutators/rfd4_types.py",
                         _REPO / "astrolabe/model_execution.py", _REPO / "astrolabe/model_daemon.py",
                         *sorted(_WORKER.parent.glob("rfd4_*worker.py")))}
             device = {key: os.environ.get(key) for key in
@@ -341,7 +346,7 @@ class RFD4Backend:
         except Exception as error:
             raise RuntimeError(f"Invalid RFD4 cache entry preserved at {root}: {error}") from error
 
-    def generate(self, request: GenerationRequest) -> GeneratedStructure:
+    def _generate_native(self, request: GenerationRequest) -> GeneratedStructure:
         record, source = self._request(request)
         with self._mutex:
             identity = self.fingerprint()

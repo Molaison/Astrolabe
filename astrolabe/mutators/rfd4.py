@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 
 from astrolabe.core import global_config
+from astrolabe.generation import generator_capabilities
 from astrolabe.mutators.state_protocol import (
     ScientificState, digest, fields, natural, file_reference, validate_reference,
 )
@@ -203,6 +204,14 @@ class RFD4Mutator(Mutator):
                     or self.backend.generation.get("mode") != "inpaint" or position_selector is not None):
                 raise ValueError("Variable reconstruction requires dynamic feedback, inpaint and no position selector")
 
+    @property
+    def generation_capabilities(self):
+        return getattr(
+            self.backend,
+            "generation_capabilities",
+            generator_capabilities("rfd4", role="mutator"),
+        )
+
     def declare_variable_topology(self):
         """Declare the bounded logical variable before the design System exists."""
         config = self.feedback.get("reconstruction")
@@ -212,17 +221,20 @@ class RFD4Mutator(Mutator):
         bounds = reconstruction_bounds(dict(config))
         if len(self.binder_chains) != 1 or len(set(self.assembly)) != len(self.assembly):
             raise ValueError("Variable reconstruction requires one nonrepeated protein binder")
-        uses = Counter(id(global_config.design_state.segments[component])
-                       for proto in global_config.design_state.protomers.values() for component in proto.components)
+        design_state = global_config.design_state
+        all_protomers = design_state.protomers
+        all_segments = design_state.segments
+        uses = Counter(id(all_segments[component])
+                       for proto in all_protomers.values() for component in proto.components)
         binder = None
         for index, name in enumerate(self.assembly, 1):
-            cid, proto = int_id_to_str_id(index), global_config.design_state.protomers[name]
+            cid, proto = int_id_to_str_id(index), all_protomers[name]
             if cid in self.binder_chains:
                 if (proto.type != ProtomerTypes.PROTEIN or len(proto.components) != 1
                         or proto.ptm_dict or proto.locked_positions or getattr(proto, "_homology", None)
                         or not all(proto.mutable_mask)):
                     raise ValueError("Variable binder must be one fully mutable unmodified segment without homology")
-                segment = global_config.design_state.segments[proto.components[0]]
+                segment = all_segments[proto.components[0]]
                 if uses[id(segment)] != 1 or segment.is_fixed:
                     raise ValueError("Variable binder cannot share a segment or fix sequence positions")
                 if not bounds[0] <= len(segment.sequence) <= bounds[1]:

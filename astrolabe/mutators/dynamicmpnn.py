@@ -4,7 +4,13 @@ from dataclasses import replace
 from typing import Any, Dict
 
 from astrolabe.mutators.base import Mutator
-from astrolabe.mutators.ligandmpnn import GroupedLigandMPNNMutator, LigandMPNNMutator
+from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
+from astrolabe.mutators.mpnn_common import (
+    primary_features,
+    split_residue_tokens,
+    strip_private_features,
+    write_group_json,
+)
 
 
 class _NoSequenceRunner:
@@ -23,16 +29,13 @@ class DynamicMPNNMutator(Mutator):
 
     name = "DynamicMPNN"
     capabilities = replace(
-        GroupedLigandMPNNMutator.capabilities,
+        LigandMPNNMutator.capabilities,
         supports_initialization_from_structure=False,
     )
 
     def __init__(self, sequence_model_runner, **kwargs):
         self.runner = sequence_model_runner
         self._feature_helper = LigandMPNNMutator(
-            sequence_model_runner=_NoSequenceRunner(), **kwargs
-        )
-        self._group_helper = GroupedLigandMPNNMutator(
             sequence_model_runner=_NoSequenceRunner(), **kwargs
         )
         self.aa_order = self._feature_helper.aa_order
@@ -69,12 +72,12 @@ class DynamicMPNNMutator(Mutator):
             return budget
 
     def compute_mutation(self, mutation_input_features):
-        primary_features = {
-            oligo_name: self._group_helper._primary_features(input_feat)
+        primary_map = {
+            oligo_name: primary_features(input_feat)
             for oligo_name, input_feat in mutation_input_features.items()
         }
         outputs = {}
-        for group in self._group_helper._group_shared_protomer_features(primary_features):
+        for group in self._feature_helper._group_shared_protomer_features(primary_map):
             if len(group) == 1:
                 raise ValueError(
                     "DynamicMPNN requires at least two synchronized conformations. "
@@ -85,7 +88,7 @@ class DynamicMPNNMutator(Mutator):
             output.update(
                 {
                     "name": oligo_name,
-                    "feature_dict": primary_features[oligo_name],
+                    "feature_dict": primary_map[oligo_name],
                 }
             )
         return outputs
@@ -95,7 +98,7 @@ class DynamicMPNNMutator(Mutator):
         builtin = self.runner.builtin_multichain
         if builtin:
             prepared = dict(sorted(prepared.items()))
-        for group in self._group_helper._group_shared_protomer_features(prepared):
+        for group in self._feature_helper._group_shared_protomer_features(prepared):
             names = tuple(name for name, _ in group)
             if len(group) < 2:
                 raise ValueError(f"DynamicMPNN state {names[0]!r} has no synchronized conformer")
@@ -123,19 +126,15 @@ class DynamicMPNNMutator(Mutator):
     ) -> dict[str, dict[str, object]]:
         pdb_paths = [str(features["pdb_path"]) for _, features in group]
         fixed_residues = {
-            path: self._group_helper._split_residue_string(
-                features.get("fixed_residues", "")
-            )
+            path: split_residue_tokens(features.get("fixed_residues", ""))
             for path, (_, features) in zip(pdb_paths, group)
         }
         redesigned_residues = {
-            path: self._group_helper._split_residue_string(
-                features.get("redesigned_residues", "")
-            )
+            path: split_residue_tokens(features.get("redesigned_residues", ""))
             for path, (_, features) in zip(pdb_paths, group)
         }
 
-        multi_features = self._group_helper._runner_features(group[0][1])
+        multi_features = strip_private_features(group[0][1])
         for key in (
             "pdb_path",
             "pdb_path_multi",
@@ -157,16 +156,16 @@ class DynamicMPNNMutator(Mutator):
             if any(redesigned_residues.values()):
                 multi_features["redesigned_residues_multi"] = redesigned_residues
         else:
-            payload_dir = self._group_helper._multi_state_payload_dir()
-            group_name = self._group_helper._safe_group_name("_".join(oligo for oligo, _ in group))
-            multi_features["pdb_path_multi"] = str(self._group_helper._write_group_json(
+            payload_dir = self._feature_helper._multi_state_payload_dir(name=self.name)
+            group_name = self._feature_helper._safe_group_name("_".join(oligo for oligo, _ in group))
+            multi_features["pdb_path_multi"] = str(write_group_json(
                 payload_dir, group_name, "pdb_paths", pdb_paths
             ))
-            multi_features["fixed_residues_multi"] = str(self._group_helper._write_group_json(
+            multi_features["fixed_residues_multi"] = str(write_group_json(
                 payload_dir, group_name, "fixed_residues", fixed_residues
             ))
             if any(redesigned_residues.values()):
-                multi_features["redesigned_residues_multi"] = str(self._group_helper._write_group_json(
+                multi_features["redesigned_residues_multi"] = str(write_group_json(
                     payload_dir, group_name, "redesigned_residues", redesigned_residues
                 ))
         if proposal is not None:

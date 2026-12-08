@@ -12,6 +12,7 @@ from astrolabe.core.protomer_config_parser import ProtomerTypes, get_aa_order
 from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_RNA_DNA, MutatorCapabilities
+from astrolabe.mutators.mpnn_common import preserve_selector_score_ledger
 from astrolabe.mutators.utils import (
     aggregate_per_proto_scores,
     collect_blended_proto_probabilities,
@@ -140,13 +141,15 @@ class NAMPNNMutator(Mutator):
                 evaluation_scores,
             )
 
+        all_protomers = global_config.design_state.protomers
         excluded_positions = prepare_exclude_sites(
             self.position_selector,
             evaluation_scores,
             protomers,
-            runtime_config={
-                **(runtime_config or {}), "proposal_selector_protomers": global_config.design_state.protomers,
-            },
+            runtime_config=preserve_selector_score_ledger(
+                runtime_config,
+                extra={"proposal_selector_protomers": all_protomers},
+            ),
             mutator_alias=getattr(self, "alias", self.name),
         )
         ignored = set(global_config.current_run_state.ignored_complexes or [])
@@ -160,7 +163,7 @@ class NAMPNNMutator(Mutator):
             if complex_path is None:
                 raise ValueError(f"NAMPNN requires structure_path for oligomer {oligo_name!r}.")
 
-            participants = {name: global_config.design_state.protomers[name] for name in oligo_name}
+            participants = {name: all_protomers[name] for name in oligo_name}
             if any(proto.type not in self.supported_types for proto in participants.values()):
                 raise ValueError("NAMPNN only supports protein/RNA/DNA protomers.")
             if len(participants) != len(oligo_name):
@@ -224,9 +227,9 @@ class NAMPNNMutator(Mutator):
             )
         if self.predocker is not None:
             scores = run_nested_predocker_on_scores(self.predocker, scores)
-        ignored = set(request.runtime.get("ignored_complexes") or ())
-        ignored.update(request.runtime.get("negative_design_complexes") or ())
-        active = scores.filter_by_oligomer([name for name in scores.names if name not in ignored])
+        active = scores.filter_by_oligomer(
+            self.structure_input_assemblies(scores, request.runtime)
+        )
         protomers = base.mutable_protomers
         selected_exclusions = prepare_exclude_sites(
             self.position_selector, active, protomers, runtime_config=request.runtime,
@@ -393,9 +396,6 @@ class NAMPNNMutator(Mutator):
         )
         logger.info("Queued %d NAMPNN-driven mutations.", queued_total)
         return None
-
-    def n_mutations(self):
-        return super().n_mutations()
 
     def _collect_proto_names(self, mutation_output) -> set[str]:
         names: set[str] = set()

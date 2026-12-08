@@ -1,18 +1,19 @@
 """An intact native NeMO sequence proposal on one selected protein chain."""
 from __future__ import annotations
 
-from collections import Counter
-
 import numpy as np
 
 from astrolabe.core import global_config
-from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
+from astrolabe.mutators.mpnn_common import (
+    preserve_selector_score_ledger,
+    resolve_single_designable_protein_chain,
+    segment_use_counts,
+)
 from astrolabe.mutators.utils import prepare_exclude_sites
 from astrolabe.nemo_assets import ALPHABET
-from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 
 class NeMOMutator(Mutator):
@@ -30,28 +31,29 @@ class NeMOMutator(Mutator):
     def prepare_mutation_input(self, protomers, evaluation_scores, runtime_config):
         self.last_mutation_telemetry = {}
         runtime_config = runtime_config if runtime_config is not None else {}
-        ignored = set(runtime_config.get("ignored_complexes") or [])
-        ignored.update(runtime_config.get("negative_design_complexes") or [])
-        names = [name for name in evaluation_scores.names if name not in ignored]
+        names = self.structure_input_assemblies(evaluation_scores, runtime_config)
         if len(names) != 1:
             raise ValueError("NeMO requires exactly one active backbone assembly")
+        design_state = global_config.design_state
+        all_protomers = design_state.protomers
+        segments = design_state.segments
         assembly = names[0]
-        chains = [
-            (int_id_to_str_id(index), name)
-            for index, name in enumerate(assembly, 1)
-            if global_config.design_state.protomers[name].type == ProtomerTypes.PROTEIN
-        ]
-        if len(chains) != 1 or chains[0][1] not in protomers:
-            raise ValueError("NeMO needs one designable protein chain in the active assembly")
-        chain, name = chains[0]
+        chain, name = resolve_single_designable_protein_chain(
+            assembly,
+            all_protomers=all_protomers,
+            mutable_protomers=protomers,
+            error_message="NeMO needs one designable protein chain in the active assembly",
+        )
         protomer = protomers[name]
-        scores = evaluation_scores.filter_by_oligomer(names) if ignored else evaluation_scores
-        selector_runtime = {**runtime_config, "proposal_selector_protomers": global_config.design_state.protomers}
-        # Preserve the caller's shared selector score ledger when using a richer context.
-        if runtime_config.get("record_mutator_selector_scores"):
-            selector_runtime["mutator_selector_score_contexts"] = runtime_config.setdefault(
-                "mutator_selector_score_contexts", [],
-            )
+        scores = (
+            evaluation_scores.filter_by_oligomer(names)
+            if len(names) != len(evaluation_scores.names)
+            else evaluation_scores
+        )
+        selector_runtime = preserve_selector_score_ledger(
+            runtime_config,
+            extra={"proposal_selector_protomers": all_protomers},
+        )
         excluded = prepare_exclude_sites(
             self.position_selector, scores, {name: protomer}, runtime_config=selector_runtime,
             mutator_alias=self.alias, fallback_to_all_mutable_if_selector_empty=False,
@@ -74,12 +76,9 @@ class NeMOMutator(Mutator):
                 f"NeMO selected {len(editable)} editable sites with a stage allocation of {budget}; "
                 "narrow position_selector or allocate the full mask",
             )
-        segment_uses = Counter(
-            id(global_config.design_state.segments[component])
-            for protein in global_config.design_state.protomers.values() for component in protein.components
-        )
+        segment_uses = segment_use_counts(all_protomers, segments)
         for component, region in zip(protomer.components, protomer.components_slices, strict=True):
-            if segment_uses[id(global_config.design_state.segments[component])] != 1 and editable.intersection(
+            if segment_uses[id(segments[component])] != 1 and editable.intersection(
                 range(region.start, region.stop)
             ):
                 raise ValueError("NeMO does not edit tied or shared Segment positions")
