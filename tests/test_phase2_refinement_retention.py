@@ -27,13 +27,11 @@ from astrolabe.design.native_refinement import (
     NativeMeasurement,
     NativeProposal,
     NativeRefinementSpec,
-    run_native_refinement,
-)
-from astrolabe.design.native_scores import NATIVE_SCORES_ENVELOPE_CODEC, restore_scores, snapshot_scores
-from astrolabe.design.parallel_refinement import (
     ParallelRefinementOwner,
+    run_native_refinement,
     run_parallel_native_refinement,
 )
+from astrolabe.design.native_scores import NATIVE_SCORES_ENVELOPE_CODEC, restore_scores, snapshot_scores
 from astrolabe.design.refinement_finalization import finalize_run
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.retention import (
@@ -771,7 +769,7 @@ def test_resume_refuses_silent_replay_of_unknown_evaluation_outcome(tmp_path, mo
 def test_parallel_refinement_wires_worker_initializer_and_avoids_check_dirs(
     tmp_path, monkeypatch
 ):
-    import astrolabe.design.parallel_refinement as parallel_mod
+    import astrolabe.design.native_refinement as native_mod
     from test_native_refinement_recovery import PROTOCOL, _case
 
     case = _case(tmp_path, max_evaluations=2)
@@ -791,7 +789,7 @@ def test_parallel_refinement_wires_worker_initializer_and_avoids_check_dirs(
         def shutdown(self, *args, **kwargs):
             return None
 
-    monkeypatch.setattr(parallel_mod, "ProcessPoolExecutor", _FakePool)
+    monkeypatch.setattr(native_mod, "ProcessPoolExecutor", _FakePool)
     # Short-circuit after pool creation by injecting an expected stop in bootstrap.
     monkeypatch.setattr(
         ParallelRefinementOwner,

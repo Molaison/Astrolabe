@@ -2503,15 +2503,17 @@ def _run_configured_refinement_locked(
 
     from astrolabe.app import _load_run_module
     from astrolabe.argparser import set_random_seeds
-    from astrolabe.core import global_config
+    from astrolabe.core.runtime_context import reset_runtime_context, resolve_runtime_context
     from astrolabe.design.branching import BranchingPolicy
     from astrolabe.design.legacy import LegacyContext
     from astrolabe.design.native_refinement import (
+        DeferredEvaluator,
         NativeMeasurement,
         NativeProposal,
         NativeRefinementSpec,
         _PROPOSAL_CODEC,
         run_native_refinement,
+        run_parallel_native_refinement,
     )
     from astrolabe.design.runtime import ContractConflict, Runtime
     from astrolabe.design.store import DataStore
@@ -2521,7 +2523,7 @@ def _run_configured_refinement_locked(
     raw_retention = None
     succeeded = False
     completed_existing = False
-    global_config.reset()
+    reset_runtime_context()
     run_module = _load_run_module()
 
     frozen_plan, sample_plan = _validate_static_preflight(run_module, run_cfg)
@@ -2733,7 +2735,7 @@ def _run_configured_refinement_locked(
             proposal_supplies = {}
             proposal_daemons = ProposalDaemonPool()
             proposal_router = ProposalSupplyRouter()
-            global_config.components.proposal_supply = proposal_router
+            resolve_runtime_context().components.proposal_supply = proposal_router
         translated_assembly_names = tuple(
             str(item.identity) for item in translation.assemblies
         )
@@ -2762,8 +2764,6 @@ def _run_configured_refinement_locked(
             if search.execution_mode == "isolated" and (
                 search.model_sharing == "replicated" or root_score_only
             ):
-                from .parallel_refinement import DeferredEvaluator
-
                 def deferred_factory(*_args, **_kwargs):
                     return {alias: DeferredEvaluator(alias) for alias in selected_evaluators}
 
@@ -2792,7 +2792,7 @@ def _run_configured_refinement_locked(
                 raise ValueError(
                     "loaded stage evaluator differs from the prepared configuration"
                 )
-            mutator_state.restore(global_config.components.mutators)
+            mutator_state.restore(resolve_runtime_context().components.mutators)
             session_holder["session"] = session
             return _OwnedComponent(session.stage_manager.current_mutators)
 
@@ -2820,7 +2820,7 @@ def _run_configured_refinement_locked(
             del output
             set_random_seeds(seed)
             runtime_config["proposal_seed"] = seed
-            global_config.current_run_state.step = int(step)
+            resolve_runtime_context().current_run_state.step = int(step)
             try:
                 session = session_holder["session"]
             except KeyError:
@@ -2893,11 +2893,11 @@ def _run_configured_refinement_locked(
                     if slot is not None:
                         proposal_router.register(supply, slot["slot_id"])
                     if supply.last_refilled:
-                        mutator_state.commit(global_config.components.mutators, step=int(step))
+                        mutator_state.commit(resolve_runtime_context().components.mutators, step=int(step))
                         mutator_state_committed = True
                     if isinstance(rejection, ProposalInfeasible):
                         raise rejection
-                    global_config.design_state.segment_manager.apply_mutations()
+                    resolve_runtime_context().design_state.segment_manager.apply_mutations()
                     runtime_config.pop("producer_candidate_binding", None)
                     retain_producer_scores(int(step))
                     proposal_runtime_contexts[int(step)] = copy.deepcopy(runtime_config)
@@ -2915,7 +2915,7 @@ def _run_configured_refinement_locked(
             except BaseException as error:
                 if not mutator_state_committed:
                     try:
-                        mutator_state.commit(global_config.components.mutators, step=int(step))
+                        mutator_state.commit(resolve_runtime_context().components.mutators, step=int(step))
                     except BaseException as state_error:
                         error.outcome_unknown = True
                         error.scientific_state_error = state_error
@@ -2924,10 +2924,10 @@ def _run_configured_refinement_locked(
             else:
                 # Consumption belongs to the proposal call, including a
                 # rejected proposal; mutation acceptance must not rewind it.
-                mutator_state.commit(global_config.components.mutators, step=int(step))
+                mutator_state.commit(resolve_runtime_context().components.mutators, step=int(step))
             # Mutators queue whole-step changes.  Apply them before translating
             # the child Candidate; pre-update stacks remain explicitly rejected.
-            global_config.design_state.segment_manager.apply_mutations()
+            resolve_runtime_context().design_state.segment_manager.apply_mutations()
             runtime_config.pop("producer_candidate_binding", None)
             retain_producer_scores(int(step))
             proposal_runtime_contexts[int(step)] = copy.deepcopy(runtime_config)
@@ -2975,7 +2975,7 @@ def _run_configured_refinement_locked(
                 raise ValueError("native prediction assemblies changed during the run")
             if search.prediction_rng == "fixed_request":
                 set_random_seeds(seed)
-            global_config.current_run_state.step = int(step)
+            resolve_runtime_context().current_run_state.step = int(step)
             try:
                 session = session_holder["session"]
             except KeyError:
@@ -3186,8 +3186,6 @@ def _run_configured_refinement_locked(
                     required_pair_metrics=required_pair_metrics,
                 )
                 if search.execution_mode == "isolated":
-                    from .parallel_refinement import run_parallel_native_refinement
-
                     result = run_parallel_native_refinement(
                         spec, policy=policy, protocol=protocol, runtime=runtime,
                         config_yaml=_worker_config_yaml(run_cfg),
@@ -3446,7 +3444,7 @@ def _run_configured_refinement_locked(
                         if runtime is not None:
                             runtime.close()
                     finally:
-                        global_config.reset()
+                        reset_runtime_context()
 
 
 __all__ = ["run_configured_refinement"]

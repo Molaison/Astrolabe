@@ -14,16 +14,19 @@ import pytest
 
 from astrolabe.app import Astrolabe
 from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.branch_types import BranchAction, BranchEvent, BranchJob, BranchProposal, BranchTerminal, BranchingState, branch_codec
 from astrolabe.design.branching import BranchingPolicy
 from astrolabe.design.composition import ControlRun
 from astrolabe.design.native_scores import snapshot_scores
 from astrolabe.design.native_refinement import (
     NativeMeasurement,
+    ParallelRefinementOwner,
     ScoreReceipt,
+    _PredictionPool,
     _SCORE_RECEIPT_CODEC,
+    _ScoreHandoff,
 )
-from astrolabe.design.parallel_refinement import ParallelRefinementOwner, _PredictionPool, _ScoreHandoff
 from astrolabe.design.store import DataStore, JSONCodec, design_codec
 from astrolabe.design.types import History, Key, key_for
 from astrolabe.evaluators.scores import Scores
@@ -41,8 +44,9 @@ def clean_globals():
 
 def _owner(case, pool, worker):
     case.spec = replace(case.spec, width=2, proposals_per_parent=2)
-    global_config.init_const("raw_model_results_dir", case.root / "parent-raw")
-    global_config.init_const("out_dir", case.root / "parent-output")
+    runtime_resources = resolve_runtime_context().runtime_resources
+    runtime_resources.raw_model_results_dir = case.root / "parent-raw"
+    runtime_resources.out_dir = case.root / "parent-output"
     return ParallelRefinementOwner(
         case.spec, case.runtime, protocol=PROTOCOL, pool=pool, worker=worker,
         worker_output=case.root / "workers",
@@ -177,9 +181,10 @@ def test_batch_predictions_overlap_but_candidates_and_measurements_are_isolated(
             assert [owner.metrics(owner.member(member))["active_sequence"]
                     for member in final.records] == ["AC", "GC", "GU"]
             assert not any(row[0] == "measure" for row in case.recorder.calls)
-            assert global_config.protomers["A"].sequence == "AC"
-            assert global_config.raw_model_results_dir == tmp_path / "parent-raw"
-            assert global_config.out_dir == tmp_path / "parent-output"
+            runtime_ctx = resolve_runtime_context()
+            assert runtime_ctx.protomers["A"].sequence == "AC"
+            assert runtime_ctx.runtime_resources.raw_model_results_dir == tmp_path / "parent-raw"
+            assert runtime_ctx.runtime_resources.out_dir == tmp_path / "parent-output"
             assert len(case.recorder.loads) == 2
             assert all(row[0] != "evaluate" for row in case.recorder.calls)
             root = owner.root_job(protocol=PROTOCOL)

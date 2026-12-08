@@ -283,7 +283,7 @@ class _Worker:
                  required_pair_metrics: tuple[str, ...] = ()):
         from omegaconf import OmegaConf, open_dict
         from astrolabe.app import _load_run_module
-        from astrolabe.core import global_config
+        from astrolabe.core.runtime_context import reset_runtime_context, resolve_runtime_context
 
         started = time.perf_counter()
         started_unix = time.time()
@@ -317,7 +317,7 @@ class _Worker:
         for codec in self.codecs.values():
             self.data.register(codec)
         self.run = _load_run_module()
-        global_config.reset()
+        reset_runtime_context()
         self.session_root = self.root / "workers" / str(self.pid)
         self.session_root.mkdir(parents=True, exist_ok=True)
         cfg = OmegaConf.create(config_yaml)
@@ -345,13 +345,13 @@ class _Worker:
             try:
                 prepared = self.run.prepare_pipeline_state(self.args, apply_initialization=False)
             finally:
-                self.pipeline_owner = global_config.build_runtime_context().components.resource_owner
+                self.pipeline_owner = resolve_runtime_context().components.resource_owner
                 if self.pipeline_owner is not None:
                     self._cleanup.add(SimpleNamespace(shutdown=self._close_pipeline), "worker.pipeline")
             # requires_mutators initializers report pending even when replay was
             # disabled. Deliberately bypass load_pipeline_components/initializer.
             if prepared.initializer_pending:
-                global_config.initializer_state.result = None
+                resolve_runtime_context().initializer_state.result = None
             self.loss, self.stages = self.run._initialize_pipeline_math(self.args, prepared)
             if tuple(self.stages.current_oligo) != self.assemblies:
                 raise ContractConflict("worker assemblies differ from configured stage")
@@ -368,7 +368,7 @@ class _Worker:
                     enabled_aliases=list(aliases),
                 )
                 self.constructor_count += 1
-                global_config.components.evaluators = self.evaluators
+                resolve_runtime_context().components.evaluators = self.evaluators
                 self.evaluator = self.stages.current_evaluator
             self.run._initialize_pipeline_inputs(
                 self.args, self.loss, self.stages, include_predockers=role != "score",
@@ -457,19 +457,20 @@ class _Worker:
     def _output(self, root: Path, seed: int):
         """Redirect global and evaluator-held output paths without model reload."""
         from omegaconf import open_dict
-        from astrolabe.core import global_config
+        from astrolabe.core.runtime_context import resolve_runtime_context
 
         raw = root / "raw_model_results"
         for directory in (raw, root / "structures", root / "sequences"):
             directory.mkdir(parents=True, exist_ok=True)
         previous = (self.args.out_dir, self.args.raw_model_results_dir, self.args.seed)
-        global_previous = (global_config.runtime_resources.out_dir, global_config.runtime_resources.raw_model_results_dir)
+        runtime_resources = resolve_runtime_context().runtime_resources
+        global_previous = (runtime_resources.out_dir, runtime_resources.raw_model_results_dir)
         paths = []
         try:
             with open_dict(self.args):
                 self.args.out_dir, self.args.raw_model_results_dir, self.args.seed = root, raw, seed
-            global_config.runtime_resources.out_dir = root
-            global_config.runtime_resources.raw_model_results_dir = raw
+            runtime_resources.out_dir = root
+            runtime_resources.raw_model_results_dir = raw
             # Native evaluator implementations retain their constructor output_dir.
             # Preserve backend-specific suffixes inside the request directory.
             for evaluator in self.evaluators.values():
@@ -490,8 +491,8 @@ class _Worker:
                 setattr(evaluator, attribute, value)
             with open_dict(self.args):
                 self.args.out_dir, self.args.raw_model_results_dir, self.args.seed = previous
-            global_config.runtime_resources.out_dir = global_previous[0]
-            global_config.runtime_resources.raw_model_results_dir = global_previous[1]
+            runtime_resources.out_dir = global_previous[0]
+            runtime_resources.raw_model_results_dir = global_previous[1]
 
     def _read(self, path, task):
         try:
@@ -561,7 +562,7 @@ class _Worker:
             return self._compute_score(task, raw_receipt, complete)
 
     def _compute_score(self, task, raw_receipt, complete):
-        from astrolabe.core import global_config
+        from astrolabe.core.runtime_context import resolve_runtime_context
         from astrolabe.model_execution import capture_random_state, restore_random_state
         from .configured_refinement import measure_configured_scores
 
@@ -644,7 +645,7 @@ class _Worker:
             with self.context.activate(candidate, translation=self.translation, data=self.data):
                 with self._output(root, task["seed"]):
                     restore_random_state(self.data.get(_blob(raw_receipt["prediction_after_rng"]), design_codec))
-                    global_config.current_run_state.step = task["step"]
+                    resolve_runtime_context().current_run_state.step = task["step"]
                     self.run._ensure_evaluation_complex_poses(self.args, scores, self.loss)
                     try:
                         measurement = measure_configured_scores(
@@ -676,7 +677,7 @@ class _Worker:
     @profiled("refinement.worker")
     def execute(self, task):
         from astrolabe.argparser import set_random_seeds
-        from astrolabe.core import global_config
+        from astrolabe.core.runtime_context import resolve_runtime_context
         from astrolabe.model_execution import capture_random_state
 
         started = time.perf_counter()
@@ -740,7 +741,7 @@ class _Worker:
                 with self.context.activate(candidate, translation=self.translation, data=self.data):
                     with self._output(self.root / "requests" / request_hash, task["seed"]) as raw:
                         set_random_seeds(task["seed"])
-                        global_config.current_run_state.step = task["step"]
+                        resolve_runtime_context().current_run_state.step = task["step"]
                         evaluation_started = time.perf_counter()
                         skip_poses = self.args.skip_complex_poses
                         try:
