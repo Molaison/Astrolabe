@@ -13,9 +13,11 @@ H–H/H–K/H–R 库、几何门槛、窗口 6.0–7.4 和突变预算 5。core
 | 普通 Trial，同父 5 次拒绝 | 批容量 3。实际供应 `(supply_step, draw)` 为 `(1,0) (1,1) (1,2) (4,0) (4,1)`；第二批命中同一 daemon 的几何池。一次真正扫描，5 次按序派发的放置各异，没有评估第六个已准备但未领取的方案。 |
 | 普通 Trial，第 1 步接受 | 旧批只派发 draw 0；第 2 步从修订 1、不同的 Evaluator 证据重新扫描，不能领取旧父的 draw 1/2。 |
 
-普通 Trial 回放用 `vdm_bank_intake.py` 控制 **Evaluator 输入验证**：原有 Sequence
-Evaluator 在步 0 采用已保留结构，后续只读 Trial 已派发方案的 vdM 坐标，并检查坐标序列
+当前 `vdm_bank_intake.py` 包装 `stages.default.evaluator=[]` 的候选来源入口：
+步 0 采用已保留结构，后续只读 Trial 已派发方案的 vdM 坐标，并检查坐标序列
 等于实际派发序列。Mutator、Trial、接受判定和分时回执均为原生。拒绝用显式接受 gate，
 接受用同分 Metropolis。该控制**不是**重折叠，也不证明与 GPU Evaluator 有异步时间重叠。
 看各 `001_run/proposal_steps/{supply,step}-*.json` 和 `execution_audit.json`，不要根据
 待派发候选数推断实际 Evaluator 调用数。
+该辅助入口不覆盖显式结构来源，也不生成模型样本或结构来源发布回执；上表保留的是
+原运行的历史结果，本次接口迁移没有重跑这些 vdM 批次。

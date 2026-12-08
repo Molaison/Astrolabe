@@ -25,7 +25,9 @@ from astrolabe.design.runtime import ContractConflict, OutcomeUnknown
 from astrolabe.design.store import DataStore, design_codec
 from astrolabe.design.types import Assignment, Blob, Key, Polymer
 from astrolabe.evaluators.registry import EvaluatorRegistry
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import CoreExecution, EvaluatorContract
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
 
 
@@ -39,7 +41,7 @@ def _config():
         "raw_model_results_dir": "/unused", "seqs": {"A": "AC", "B": "GG", "C": "+GG"},
         "types": {"A": "protein", "B": "protein", "C": "protein"},
         "homologies": {}, "named_files": {}, "debug": False,
-        "exclude_AA": "", "initializer": {"mode": "random"},
+        "exclude_AA": "", "initializer": {"kind": "sequence_sampling", "sampling": {"method": "random"}},
         "enable_pyrosetta": False, "skip_complex_poses": True,
         "per_residue_scores": None, "post_eval_hooks": None,
         "structure_start": None, "obabel_path": None, "predocker": {"predocker_terms": {}},
@@ -54,7 +56,9 @@ def _config():
     }))
 
 
-class _Evaluator:
+class _Evaluator(Evaluator):
+    core_contract = EvaluatorContract(frozenset(), CoreExecution.LOCAL)
+
     def __init__(self, output_dir, calls):
         self.output_dir = Path(output_dir)
         self.calls = calls
@@ -68,7 +72,7 @@ class _Evaluator:
         sequences = {name: [chain.sequence for chain in value.chains]
                      for name, value in inputs.items()}
         draw = [random.random(), float(np.random.random())]
-        self.calls.append({"sequences": sequences, "step": global_config.step,
+        self.calls.append({"sequences": sequences, "step": global_config.current_run_state.step,
                            "seeds": {name: list(value.rng_seeds) for name, value in inputs.items()},
                            "output": str(self.output_dir), "draw": draw})
         if self.fail:
@@ -76,12 +80,12 @@ class _Evaluator:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         content = json.dumps(sequences, sort_keys=True)
         (self.output_dir / "confidence.json").write_text(content)
-        structure = Path(global_config.out_dir) / "structures" / f"step_{global_config.step}.cif"
+        structure = Path(global_config.runtime_resources.out_dir) / "structures" / f"step_{global_config.current_run_state.step}.cif"
         structure.write_text(content)
         # Exercise restoration even when an evaluator mutates legacy state.
-        global_config.protomers["A"].sequence  # real native projection above
-        next(iter(global_config.segments.values())).sequence = "YY"
-        scores = StandardScores(
+        global_config.design_state.protomers["A"].sequence  # real native projection above
+        next(iter(global_config.design_state.segments.values())).sequence = "YY"
+        scores = Scores(
             names=list(inputs),
             plddt={name: [np.asarray(draw, dtype=np.float32)] for name in inputs},
             complex_paths={next(iter(inputs)): structure},
@@ -272,7 +276,7 @@ def test_unknown_never_replays_and_preserves_issued(session, monkeypatch, phase)
     with pytest.raises(ContractConflict):
         worker.execute({**task, "sequence": "changed"})
     assert len(calls) == 1
-    assert global_config.protomers["A"].sequence == "AC"
+    assert global_config.design_state.protomers["A"].sequence == "AC"
 
 
 @pytest.mark.parametrize("damage", ["truncated", "missing-score", "sidecar", "missing-rng"])
@@ -334,20 +338,20 @@ def _spawn_scoring_initialize(args, barrier, parent_pid):
     owner = worker._WORKER
     original = owner.loss.compute_loss
 
-    def compute(scores, runtime_config):
+    def compute(scores, runtime_config, **identities):
         assert os.getpid() != parent_pid
-        request = Path(global_config.out_dir).name
+        request = Path(global_config.runtime_resources.out_dir).name
         assert (owner.receipts / f"{request}.json").is_file()
         assert not (owner.receipts / f"{request}.score.json").exists()
         started = time.monotonic()
         barrier.wait(timeout=30)
         value = sum(index * index for index in range(200000))
-        result = original(scores, runtime_config)
-        (global_config.raw_model_results_dir / "derived.txt").write_text(str(value))
+        result = original(scores, runtime_config, **identities)
+        (global_config.runtime_resources.raw_model_results_dir / "derived.txt").write_text(str(value))
         scores.score_test_extension = {
             "pid": os.getpid(), "started": started, "finished": time.monotonic(),
             "draw": [random.random(), float(np.random.random())],
-            "active": global_config.protomers["A"].mutated_sequence,
+            "active": global_config.design_state.protomers["A"].mutated_sequence,
             "term_order": list(owner.loss.loss_specs),
             "context": runtime_config,
         }
@@ -404,7 +408,12 @@ def test_spawn_cpu_scores_overlap_and_raw_only_recovery_never_predicts(session):
     engine.loss_specs = {name: engine.loss_specs[name] for name in first["loss_order"]}
     engine.loss_names = first["loss_order"]
     from astrolabe.design.configured_refinement import measure_configured_scores
-    serial = measure_configured_scores(engine, raw_scores, {}, ASSEMBLIES)
+    serial = measure_configured_scores(
+        engine, raw_scores, {}, ASSEMBLIES,
+        candidate_id=first["candidate_identity"],
+        system_id=first["system_identity"],
+        request_id=first["_request_hash"],
+    )
     assert score_receipts[0].measurement.score == score_receipts[1].measurement.score == serial.score
     assert score_receipts[0].measurement.metrics["loss"] == score_receipts[1].measurement.metrics["loss"] == serial.metrics["loss"]
     assert all(view.score_test_extension["term_order"] == ["right", "left"] for view in views)

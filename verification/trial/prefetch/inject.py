@@ -9,8 +9,8 @@ from threading import Lock
 import time
 
 from astrolabe import model_daemon
+from astrolabe.design import native_core_prediction
 from astrolabe.evaluators.dummy import DummyEvaluator
-from astrolabe.evaluators.sequence import SequenceEvaluator
 
 
 def main():
@@ -59,16 +59,24 @@ def main():
     def delay_evaluation(evaluate):
         @wraps(evaluate)
         def timed_evaluate(*positional, **keyword):
-            # Already inside the original evaluator.evaluate span. Keep the
-            # original dispatch, computation and returned StandardScores.
+            # Keep the original dispatch, computation and returned Scores.
             result = evaluate(*positional, **keyword)
             time.sleep(args.evaluate_ms / 1000)
             return result
 
         return timed_evaluate
 
+    evaluate_source = native_core_prediction.evaluate_candidate_source
+
+    @wraps(evaluate_source)
+    def delayed_source(source, request, *, step):
+        scores = evaluate_source(source, request, step=step)
+        if source is None:
+            time.sleep(args.evaluate_ms / 1000)
+        return scores
+
     model_daemon._read_frame = timed_read_frame
-    SequenceEvaluator.evaluate = delay_evaluation(SequenceEvaluator.evaluate)
+    native_core_prediction.evaluate_candidate_source = delayed_source
     DummyEvaluator.evaluate = delay_evaluation(DummyEvaluator.evaluate)
     sys.argv = ["astrolabe", *args.cli[1:]]
     runpy.run_module("astrolabe", run_name="__main__")

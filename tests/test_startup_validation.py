@@ -11,8 +11,8 @@ from astrolabe.startup_validation import StartupValidationError, validate_startu
 def config(**updates):
     value = {
         "seed": 17, "steps": 2,
-        "evaluator": {"evaluator_terms": {"first": {"_type": "sequence"}}},
-        "mutator": {"mutator_terms": {"m": {"_type": "mcmc"}}},
+        "evaluator": {"alphafold3": {}, "evaluator_terms": {"first": {"_type": "alphafold3"}}},
+        "mutator": {"MCMC": {}, "mutator_terms": {"m": {"_type": "mcmc"}}},
         "stages": {"default": {"evaluator": "first", "mutators": ["m"],
                                "weighted_score_expression": "0", "mutation_num": 1}},
     }
@@ -102,7 +102,7 @@ def test_predocker_consumer_merges_selected_alias_before_resolve(monkeypatch):
     global_config.reset()
     try:
         initialize_predockers(cfg.predocker)
-        assert global_config.predockers["p"].value == 7
-        assert set(global_config.predockers) == {"p"}
+        assert global_config.components.predockers["p"].value == 7
+        assert set(global_config.components.predockers) == {"p"}
     finally:
         global_config.reset()

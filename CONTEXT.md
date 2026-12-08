@@ -1,6 +1,6 @@
 # Project Context
 
-Updated: 2026-12-07
+Updated: 2026-12-08
 
 ## Goal And Success Criteria
 
@@ -51,6 +51,13 @@ Keep scientific inputs, seeds, budgets and model identity explicit. Runtime setu
 and import validation do not authorize or replace inference acceptance.
 
 ## Task Tracker And Evidence Locations
+
+The P0 Cluster C/D fixture migration and retired verification-script cleanup
+are complete on `codex/p0-cd`, based on `732b02ca`, for parent integration. The
+[acceptance record](docs/architecture_convergence.md#p0-cluster-cd-test-migration-and-retired-verification-scripts-2026-12-08)
+records the combined 60-test pass, unchanged-ceiling architecture ratchet and
+two real CPU script-entry controls. No production code or GPU qualification
+changed; the branch is retained without merge or push.
 
 AF3 SIF acceptance remains owned by `Astrolabe-5nt`. The
 [final local GPU capacity check](docs/architecture_convergence.md#af3-sif-final-gpu-capacity-check-2026-12-07)

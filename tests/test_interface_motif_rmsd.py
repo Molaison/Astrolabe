@@ -1,9 +1,8 @@
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
 from Bio.PDB import Atom, Chain, Model, PDBIO, Residue, Structure
 
+from astrolabe.evaluators.scores import Scores, ScoreArtifacts
 from astrolabe.losses.interface_motif import (
     interface_motif_rmsd, interface_motif_rmsd_norm, reference_interface_positions,
 )
@@ -41,7 +40,7 @@ def case(tmp_path):
 
 
 def evaluate(ref,pred,**kwargs):
-    result=SimpleNamespace(names=['A'],complex_paths={'A':str(pred)})
+    result=Scores(names=['A'],artifacts=ScoreArtifacts(structures={'A':pred}))
     params=dict(reference_complex=str(ref),binder_chain='A',reference_target_chains=['B'],contact_cutoff=2.)
     params.update(kwargs)
     return interface_motif_rmsd(result,**params)['A'],interface_motif_rmsd_norm(result,**params)['A']

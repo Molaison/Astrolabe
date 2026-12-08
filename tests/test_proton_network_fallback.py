@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
 
+from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.proton_network_geometry import (
     NetworkProposalParameters,
     _best_effort_pair_preferences,
@@ -65,7 +64,7 @@ def test_abcd_score_uses_a_to_bcd_interfaces_and_a_chain_ptm(target_internal_ipt
         [0.2, target_internal_iptm, 0.0, target_internal_iptm],
         [0.3, target_internal_iptm, target_internal_iptm, 0.0],
     ])
-    evaluation = SimpleNamespace(names=["ABCD"], chain_pair_scores={"ABCD": {
+    evaluation = Scores(names=["ABCD"], chain_pair_scores={"ABCD": {
         "chain_pair_iptm": [matrix],
         "chain_ptm": [np.array([0.65, 0.95, 0.95, 0.95])],
     }})

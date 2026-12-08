@@ -5313,3 +5313,127 @@ For `Astrolabe-4o9.5`, the two previously recorded internal OutcomeUnknown
 attempts must also be reconciled by their original RuntimeState owner before
 any replay; the SIF acceptance does not clear them. No automatic retry,
 background monitor or remote push is created.
+
+
+## P0 Cluster C/D test migration and retired verification scripts (2026-12-08)
+
+Scope: baseline `732b02ca`, branch `codex/p0-cd`, worktree
+`/tmp/zpzeng/worktrees/p0-cd`. This branch remains active for integration by
+the parent owner; no merge or push is part of this delivery. Only the eight
+assigned tests, the three assigned verification scripts and their acceptance
+records/context changed. No production file under `astrolabe/` changed.
+
+The fixtures now use typed runtime owners, canonical `Scores` and
+`ScoreArtifacts`, the registered RNA search algorithm and the real component
+config merge. Refinement's local fake declares an Evaluator contract and forwards
+Loss publication identities; the serial comparison supplies the same Candidate,
+System and request identities as the spawned workers. Native-score restoration
+compares all canonical fields as well as the historical wire projection,
+including array dtype/shape and nested scopes. Corruption checks remove a required
+wire field or insert a reserved extension in sorted order, so each still reaches
+its intended rejection boundary. PyRosetta is required rather than skipped.
+
+The historical `verification/domain_identity/replay.py` is removed; its
+acceptance record now marks its commands as historical. Scoped caller inspection
+found no executable caller of that replay. The still-used
+`verification/trial/prefetch/inject.py` and
+`verification/trial/vdm_bank_intake.py` wrap
+`design.native_core_prediction.evaluate_candidate_source(source, request, *, step)`.
+The first retains MCMC reply loss and Dummy delay injection and delays the empty
+Evaluator selection at the candidate-source boundary. The second checks retained
+coordinates against the actual input sequence, uses the explicit step and typed
+output owner, and writes only `Scores.artifacts.structures`. Explicit structure
+sources retain their original behavior. Neither script creates model samples or
+claims a generated-source publication receipt. The old prefetch timing report
+remains historical because its Evaluator span does not measure the new sequence
+candidate-source delay.
+
+Acceptance used the supplied a13 SIF, Python 3.11 and read-only pytest/runtime
+dependency overlays, always binding this worktree to `/work`. The exact combined
+command was:
+
+```bash
+rtk proxy env PATH="/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin:/usr/bin:/bin" \
+  apptainer exec --cleanenv \
+  -B /tmp/zpzeng/worktrees/p0-cd:/work \
+  -B /tmp/zpzeng/py311-pytest-site:/opt/pytest-site:ro \
+  -B /xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106:/opt/astrolabe-runtime-deps:ro \
+  --pwd /work \
+  --env PYTHONPATH=/work:/opt/pytest-site:/opt/astrolabe-runtime-deps \
+  /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif \
+  python -m pytest -q tests/test_rna_beam.py tests/test_refinement_worker.py \
+  tests/test_startup_validation.py tests/test_ph_sensitive_losses.py \
+  tests/test_proton_network_fallback.py tests/test_interface_motif_rmsd.py \
+  tests/test_design_native_scores.py tests/test_evidence_boundaries.py
+```
+
+Exit 0: **`60 passed, 2 warnings in 52.17s`**, with no failures, errors, skips or
+xfails. The two warnings are the installed anyio pytest-plugin deprecation and an
+unchanged production import of the deprecated score alias. Retained local output:
+`.pytest_cache/p0-cd/01_pytest.log`. Before repair, collection failed on the
+nonexistent `CoreExecution.STATELESS`; subsequent runs exposed missing RNA
+source identity, an obsolete merge spy, missing Loss identity forwarding and
+stale wire-field expectations. These were fixture defects, not reasons to add
+production compatibility shims or relax assertions. A gateway interruption lost
+two local result handles; no matching Python verification process remained, and
+the final commands above/below were rerun to collect explicit terminal results.
+
+`rtk proxy python3 scripts/validation/architecture_ratchet.py` exited 0:
+`PASS (1 metric(s) improved; run with --tighten to lock in).` All ceilings were
+preserved; score-alias test files decreased from the ceiling of 26 to 22. Output:
+`.pytest_cache/p0-cd/02_ratchet.log`.
+
+Two actual CLI controls used the same Apptainer prefix through `python` above:
+
+```bash
+verification/trial/prefetch/inject.py --request-ms 0 --evaluate-ms 1 -- \
+  run --standalone verification/trial/prefetch/task.yaml --no-chdir -- \
+  out_dir=/work/.pytest_cache/p0-cd/prefetch-cli \
+  raw_model_results_dir=/work/.pytest_cache/p0-cd/prefetch-raw steps=2
+
+verification/trial/vdm_bank_intake.py \
+  --reference /work/verification/domain_identity/input.pdb \
+  --sequence-only-candidates -- \
+  run --standalone verification/trial/prefetch/task.yaml --no-chdir -- \
+  out_dir=/work/.pytest_cache/p0-cd/vdm-intake-cli \
+  raw_model_results_dir=/work/.pytest_cache/p0-cd/vdm-intake-raw \
+  steps=2 seqs.A=ADK 'seqs.B=+GG' 'stages.default.oligo=[A]' \
+  "mutator.mutator_terms.MCMC.position_selector.expression=positions(1, chain='A')"
+```
+
+Both exited 0 after an initial observation and one real MCMC proposal, rejected
+by the configured gate. Seed 17 and mutation budget 1 came from the retained
+prefetch task. The first produced a real `replay_frame` read/returned pair and
+WFrac 0 -> 1/13. The second checked the constructed ADK reference at step 0 and
+used the requested sequence-only candidate branch at step 1 (WFrac 0 -> 1/3).
+Their saved config, scores, proposal receipts and execution audit are under
+`.pytest_cache/p0-cd/{prefetch-cli,vdm-intake-cli}/trial_prefetch/001_run/`.
+The first vdM control command tried deleting B while changing A, leaving B's
+shared-segment reference unresolved; startup rejected it with exit 2 before a
+run. The corrected command above explicitly fixes B as GG. These are CPU entry
+checks, not a vdM bank rescan, GPU prediction, recovery qualification for a native
+model, or a new prefetch performance comparison.
+
+| Checklist ID | Status | Actual entry, result and boundary |
+|---|---|---|
+| A2 | PASS | Canonical score/artifact and original-sibling evidence checks in the combined suite; no new model-output claim. |
+| A5 | PASS | Cold native-score restoration, canonical scopes and corruption rejection in `test_design_native_scores.py`. |
+| A6 | PASS | Fixed-seed RNA controls preserve evaluations, proposals, resumed beam and RNG in `test_rna_beam.py`. |
+| B1 | PASS | Existing diff, branch/worktree inventory, registries, source owner and scoped callers inspected; existing owners reused. |
+| B3 | PASS | Verification helpers delegate to the existing candidate-source owner and real CLI; no search/budget owner added. |
+| B5 | PASS | Historical replay removed, two active helpers migrated; `rg -n -e SequenceEvaluator -e astrolabe.evaluators.sequence verification --glob '*.py'` returns no matches (exit 1). |
+| C6 | PASS | Startup fail-fast tests and the rejected malformed CLI input; valid controls reach the real pipeline. |
+| C7 | PASS | Refinement receipt/unknown fencing, raw-only recovery and RNA resume assertions pass within the CPU suite. |
+| D1 | PASS | Both retained helper scripts invoke the real `astrolabe` CLI; the obsolete standalone replay is removed. |
+| F1 | PASS | Candidate-source dispatch remains in the existing owner; production code is unchanged. |
+| F3 | PASS | `git diff --check` exits 0; changed tests are exactly the assigned eight; runtime outputs remain ignored. |
+| F4 | PASS | Updated helper descriptions and historical acceptance notices match their current dispatch boundaries. |
+| F5 | PASS | Exact combined pytest, real CPU script entries and unchanged-ceiling architecture ratchet as recorded above. |
+| F6 | PASS | All requested files handled; no requested implementation remains pending. Broader historical coverage is not requalified. |
+| G1 | PASS | Working edits and executed verification delivered on `codex/p0-cd`. |
+| G2 | PASS | All eight assigned fixtures and all Python references to the retired class in `verification/` audited. |
+| G3 | PASS | Reproduced fixture failures corrected at their current contracts; no skip/xfail, swallowed exception or weakened assertion added. |
+| G4 | PASS | One read-only V1 child inspected only the three script owners/callers; parent owns all edits and local immediate CPU runs. |
+| G5 | PASS | Lost local handles reconciled before rerun; no production attempt or unknown model request resubmitted. |
+| G6 | PASS | Exact summaries, inputs, environments, evidence paths and unverified boundaries recorded here and linked from context. |
+| A1, A3, A4, B2, B4, C1-C5, D2-D7, E1-E9, F2 | N/A | No production input/proposal/backend/cache/resource/CLI/schema/install/scientific change, performance claim, or branch creation/integration/retirement. |

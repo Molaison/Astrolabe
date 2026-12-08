@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import fields, replace
+from dataclasses import fields, is_dataclass, replace
 import math
 
 import numpy as np
@@ -16,7 +16,7 @@ from astrolabe.design.native_scores import (
     snapshot_scores,
 )
 from astrolabe.design.store import DataStore
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import LEGACY_SCORE_FIELDS, Scores
 from astrolabe.score_contributions import ScoreContribution
 
 
@@ -37,7 +37,7 @@ def _equal_native(left, right) -> None:
         assert left.dtype == right.dtype
         np.testing.assert_equal(left, right)
         return
-    if isinstance(left, StandardScores):
+    if isinstance(left, Scores):
         assert type(left) is type(right)
         _assert_scores_equal(left, right)
         return
@@ -53,10 +53,10 @@ def _equal_native(left, right) -> None:
         for left_item, right_item in zip(left, right):
             _equal_native(left_item, right_item)
         return
-    if isinstance(left, ScoreContribution):
+    if is_dataclass(left):
         assert type(left) is type(right)
-        for name in left.__dataclass_fields__:
-            _equal_native(getattr(left, name), getattr(right, name))
+        for member in fields(left):
+            _equal_native(getattr(left, member.name), getattr(right, member.name))
         return
     if isinstance(left, float) and math.isnan(left):
         assert isinstance(right, float) and math.isnan(right)
@@ -65,9 +65,21 @@ def _equal_native(left, right) -> None:
     assert left == right
 
 
-def _assert_scores_equal(left: StandardScores, right: StandardScores) -> None:
+def _assert_scores_equal(left: Scores, right: Scores) -> None:
     assert list(left.__dataclass_fields__) == list(right.__dataclass_fields__)
-    for field in left.__dataclass_fields__:
+    for member in fields(Scores):
+        if member.name == "artifacts":
+            # Delivery paths relocate; their frozen bytes are checked below.
+            assert list(left.artifacts.structures) == list(right.artifacts.structures)
+            for artifact_field in fields(left.artifacts):
+                if artifact_field.name != "structures":
+                    _equal_native(
+                        getattr(left.artifacts, artifact_field.name),
+                        getattr(right.artifacts, artifact_field.name),
+                    )
+        else:
+            _equal_native(getattr(left, member.name), getattr(right, member.name))
+    for field in LEGACY_SCORE_FIELDS:
         if field == "complex_paths":
             assert list(left.complex_paths) == list(right.complex_paths)
             continue
@@ -95,7 +107,7 @@ def test_dynamic_extensions_and_nested_scores_survive_cold_restore(tmp_path):
     first_candidate_path.write_bytes(first_candidate_bytes)
     second_candidate_path.write_bytes(second_candidate_bytes)
 
-    first_candidate = StandardScores(
+    first_candidate = Scores(
         names=["A"],
         plddt={
             "A": [
@@ -107,9 +119,14 @@ def test_dynamic_extensions_and_nested_scores_survive_cold_restore(tmp_path):
         ptm={"A": [0.8]},
     )
     first_candidate.plddt["A"].append(np.asarray([25.0], dtype=np.float64))
-    second_candidate = StandardScores(
+    second_candidate = Scores(
         names=["AB"],
         plddt={
+            "AB": [
+                np.asarray([0.1, 0.2, 0.3, 0.4], dtype=np.float32)
+            ]
+        },
+        pae={
             "AB": [
                 np.asarray([[0.1, 0.2], [0.3, 0.4]], dtype=np.float32)
             ]
@@ -117,7 +134,7 @@ def test_dynamic_extensions_and_nested_scores_survive_cold_restore(tmp_path):
         complex_paths={"AB": second_candidate_path},
         iptm={"AB": [0.6]},
     )
-    scores = StandardScores(
+    scores = Scores(
         names=["A", "AB"],
         plddt={
             "A": [np.asarray([0.4, 0.6], dtype=np.float32)],
@@ -147,7 +164,7 @@ def test_dynamic_extensions_and_nested_scores_survive_cold_restore(tmp_path):
     data = DataStore(store)
     blob = snapshot_scores(scores, data)
     envelope = data.get(blob, NATIVE_SCORES_ENVELOPE_CODEC)
-    declared = tuple(field.name for field in fields(StandardScores))
+    declared = LEGACY_SCORE_FIELDS
     extension_names = tuple(row.name for row in envelope.fields[len(declared) :])
     assert tuple(row.name for row in envelope.fields[: len(declared)]) == declared
     assert extension_names == tuple(sorted(extension_names))
@@ -156,6 +173,7 @@ def test_dynamic_extensions_and_nested_scores_survive_cold_restore(tmp_path):
         "pre_eval_hook_reports",
         "report_path",
         "rosetta_metrics",
+        "scoped_score_contract",
     }
     assert NATIVE_SCORES_ENVELOPE_CODEC.identity.endswith("/v2")
     assert NATIVE_SCORES_FIELD_CODEC.identity.endswith("/v2")
@@ -190,7 +208,7 @@ def test_dynamic_extensions_and_nested_scores_survive_cold_restore(tmp_path):
 
 
 def test_unsupported_dynamic_extension_is_not_silently_dropped(tmp_path):
-    scores = StandardScores(
+    scores = Scores(
         names=["A"],
         plddt={"A": [np.asarray([0.5])]},
         complex_paths={},
@@ -207,7 +225,7 @@ def test_unsupported_dynamic_extension_is_not_silently_dropped(tmp_path):
 
 
 def test_restore_rejects_missing_colliding_and_dunder_extension_rows(tmp_path):
-    scores = StandardScores(
+    scores = Scores(
         names=["A"],
         plddt={"A": [np.asarray([0.5])]},
         complex_paths={},
@@ -216,7 +234,7 @@ def test_restore_rejects_missing_colliding_and_dunder_extension_rows(tmp_path):
     blob = snapshot_scores(scores, data)
     envelope = data.get(blob, NATIVE_SCORES_ENVELOPE_CODEC)
 
-    missing = replace(envelope, fields=envelope.fields[:-1])
+    missing = replace(envelope, fields=envelope.fields[1:])
     missing_blob = data.put(missing, NATIVE_SCORES_ENVELOPE_CODEC)
     with pytest.raises(UnsupportedNativeScoresState, match="field names/order"):
         restore_scores(missing_blob, data, tmp_path / "missing")
@@ -237,13 +255,11 @@ def test_restore_rejects_missing_colliding_and_dunder_extension_rows(tmp_path):
 
     reserved = replace(
         envelope,
-        fields=envelope.fields
-        + (
-            NativeScoreField(
-                name="__unsafe__",
-                value=envelope.fields[0].value,
-            ),
-        ),
+        fields=envelope.fields[:len(LEGACY_SCORE_FIELDS)] + tuple(sorted(
+            (*envelope.fields[len(LEGACY_SCORE_FIELDS):],
+             NativeScoreField(name="__unsafe__", value=envelope.fields[0].value)),
+            key=lambda row: row.name,
+        )),
     )
     reserved_blob = data.put(reserved, NATIVE_SCORES_ENVELOPE_CODEC)
     with pytest.raises(UnsupportedNativeScoresState, match="reserved"):
@@ -251,7 +267,7 @@ def test_restore_rejects_missing_colliding_and_dunder_extension_rows(tmp_path):
 
 
 def test_missing_source_structure_fails_instead_of_fabricating_content(tmp_path):
-    scores = StandardScores(
+    scores = Scores(
         names=["A"],
         plddt={"A": [np.asarray([0.5])]},
         complex_paths={"A": tmp_path / "missing.cif"},
@@ -264,7 +280,7 @@ def test_missing_source_structure_fails_instead_of_fabricating_content(tmp_path)
 def test_restore_refuses_to_overwrite_different_destination_bytes(tmp_path):
     source = tmp_path / "source.cif"
     source.write_bytes(b"immutable source")
-    scores = StandardScores(
+    scores = Scores(
         names=["A"],
         plddt={"A": [np.asarray([0.5])]},
         complex_paths={"A": source},

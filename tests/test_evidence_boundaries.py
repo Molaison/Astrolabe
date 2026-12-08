@@ -11,12 +11,12 @@ from astrolabe.evaluators.evidence import (
     merge_evidence_metadata,
     observe_evaluation_inputs,
 )
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.post_eval_hooks import rosetta_minimize
 
 
 def scores(*names):
-    return StandardScores(names=list(names), plddt={n: [0.8] for n in names},
+    return Scores(names=list(names), plddt={n: [0.8] for n in names},
                           complex_paths={n: Path(n + '.cif') for n in names})
 
 
@@ -42,7 +42,7 @@ def test_hook_failure_does_not_publish_partial_metadata(monkeypatch, tmp_path):
 
 def test_single_dispatch_selected_candidate_keeps_all_original_sibling_paths(monkeypatch):
     from types import SimpleNamespace
-    from astrolabe import structure_start
+    from astrolabe import reference_selection
     from astrolabe.core import global_config
 
     first, second = scores('AB', 'AC'), scores('AB', 'AC')
@@ -67,14 +67,16 @@ def test_single_dispatch_selected_candidate_keeps_all_original_sibling_paths(mon
     assert wrapper.candidate_scores == [first, second]
 
     def gate(candidate, **kwargs):
-        return structure_start.ReferenceGateResult(
+        return reference_selection.ReferenceGateResult(
             gate_active=True, score=float(candidate is second), threshold=0,
             passed=True, comparisons={})
-    monkeypatch.setattr(structure_start, 'evaluate_structure_start_gate', gate)
+    monkeypatch.setattr(reference_selection, 'evaluate_reference_gate', gate)
     global_config.reset()
-    global_config.init_const('structure_start', SimpleNamespace(config=SimpleNamespace(mode='soft_select')))
+    global_config.initializer_state.reference_selection = SimpleNamespace(
+        config=SimpleNamespace(mode='soft_select', gate_timing=('step0',))
+    )
     try:
-        selected, decision = structure_start.select_structure_start_candidate(wrapper, timing='step0')
+        selected, decision = reference_selection.select_reference_candidate(wrapper, timing='step0')
     finally:
         global_config.reset()
     assert selected is second and decision.selected_candidate_index == 1

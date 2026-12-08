@@ -1,5 +1,11 @@
 # Scientific identity migration acceptance
 
+Historical record: the component replay script was retired on 2026-12-08 with
+the old sequence evaluator. The commands below describe the recorded source
+revisions and are not runnable acceptance commands for the current checkout.
+Removing that script does not establish replacement coverage for its identity,
+mapping or condition-dispatch checks.
+
 Task: `Astrolabe-8pm.2.1`; branch: `codex/arch-six-domain`; base: `7aa2924`.
 Date: 2026-12-04. Worktree: `/tmp/astrolabe-six/domain`.
 Scope: the [canonical graph and mapping rules](../../docs/repository_mental_model.md#分子身份层级与兼容边界),

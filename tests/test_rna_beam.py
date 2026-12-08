@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from astrolabe.design.repeats import RepeatRun
+from astrolabe.evaluators.scores import Scores
 from astrolabe.rna_beam import (
     _expand_repeated_protomer,
     _normalize_bivalent_sequence_statement,
@@ -50,7 +51,7 @@ def test_archived_factory_rejects_ignored_or_conflicting_controls(tmp_path, monk
     if entry == "factory":
         monkeypatch.setattr(module, "_run_rna_scientific_composition", unexpected)
     cfg = OmegaConf.create({"search": {
-        "algorithm": "branching", "owner": "archived_refinement",
+        "algorithm": "rna_beam",
         "width": 1, "proposals_per_parent": 1, "max_evaluations": 3,
         "measurement": "confidence", **extra,
     }})
@@ -72,6 +73,9 @@ def _fake_rna_config(tmp_path, *, max_evaluations=3):
     nampnn_checkpoint = tmp_path / "models" / "nampnn.pt"
     nampnn_checkpoint.parent.mkdir(parents=True, exist_ok=True)
     nampnn_checkpoint.write_bytes(b"fake NAMPNN asset")
+    nampnn_repo = tmp_path / "nampnn-source"
+    nampnn_repo.mkdir(exist_ok=True)
+    (nampnn_repo / "sample.py").write_text("# Synthetic NA-MPNN source identity\n")
     sequence = "ACGU" * 21 + "ACG"
     return OmegaConf.create(
         {
@@ -79,8 +83,7 @@ def _fake_rna_config(tmp_path, *, max_evaluations=3):
             "oligo": ["AAAA"],
             "structure_start": None,
             "search": {
-                "algorithm": "branching",
-                "owner": "archived_refinement",
+                "algorithm": "rna_beam",
                 "width": 1,
                 "proposals_per_parent": 1,
                 "max_evaluations": max_evaluations,
@@ -100,7 +103,10 @@ def _fake_rna_config(tmp_path, *, max_evaluations=3):
             },
             "mutator": {
                 "mutator_terms": {"MPNN": {"_type": "nampnn"}},
-                "NAMPNN": {"checkpoint": str(nampnn_checkpoint)},
+                "NAMPNN": {
+                    "repo_path": str(nampnn_repo),
+                    "checkpoint": str(nampnn_checkpoint),
+                },
             },
         }
     )
@@ -116,12 +122,11 @@ def _install_fake_rna_components(
     shutdowns,
     proposals,
     evaluations,
-    af3_num_samples=1,
-    af3_num_recycles=10,
     merge_calls=None,
 ):
     from astrolabe.core import global_config
     from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
+    import astrolabe.component_config as component_config
     import astrolabe.evaluators.utils as evaluator_utils
     import astrolabe.mutators.base as mutator_base
     import astrolabe.utils.base as utils_base
@@ -132,14 +137,10 @@ def _install_fake_rna_components(
 
     def setup(_args):
         global_config.reset()
-        global_config.init_const("segments", {})
-        global_config.init_const("protomers", {})
-        global_config.init_const("mutable_protomers", {})
-        global_config.init_const("segment_manager", SegmentManager())
-        global_config.init_const("named_files", {})
+        global_config.design_state.segment_manager = SegmentManager()
         protomer = Protomer("A", sequence + "@shared", "rna")
-        global_config.protomers["A"] = protomer
-        global_config.mutable_protomers["A"] = protomer
+        global_config.design_state.protomers["A"] = protomer
+        global_config.design_state.mutable_protomers["A"] = protomer
 
     class Mutator:
         def __init__(self):
@@ -154,7 +155,7 @@ def _install_fake_rna_components(
 
         def mutate(self, protomers, scores, runtime_config):
             proposals[0] += 1
-            segment = global_config.segments["shared"]
+            segment = global_config.design_state.segments["shared"]
             position = proposals[0] - 1
             token = segment.sequence[position]
             replacement = next(item for item in "ACGU" if item != token)
@@ -171,7 +172,7 @@ def _install_fake_rna_components(
 
     class Evaluator:
         def evaluate(self, inputs, runtime_config):
-            step = int(global_config.get_variable("step"))
+            step = global_config.current_run_state.step
             evaluations.append(step)
             assembly = inputs[0][0]
             model = output / "raw_model_results" / "fake" / f"{step}.cif"
@@ -182,10 +183,7 @@ def _install_fake_rna_components(
                 [0.4 + step / 10 + offset + np.random.random() / 1000, 0.6 + step / 10],
                 dtype=np.float32,
             )
-            return __import__(
-                "astrolabe.evaluators.utils",
-                fromlist=["StandardScores"],
-            ).StandardScores(
+            return Scores(
                 names=[assembly],
                 plddt={assembly: [value]},
                 complex_paths={assembly: model},
@@ -202,14 +200,13 @@ def _install_fake_rna_components(
         def shutdown(self):
             return None
 
+    original_merge = component_config.merge_component_config
+
     def merge(*args, **kwargs):
-        if merge_calls is not None:
-            merge_calls.append((args[0], args[2]))
-        return SimpleNamespace(
-            num_seeds=1,
-            num_samples=af3_num_samples,
-            num_recycles=af3_num_recycles,
-        )
+        effective = original_merge(*args, **kwargs)
+        if merge_calls is not None and kwargs.get("family") == "evaluator":
+            merge_calls.append((args[0], effective))
+        return effective
 
     def build_mutators(*args, **kwargs):
         constructor_config_exists.append((output / "04_config.yaml").is_file())
@@ -225,7 +222,7 @@ def _install_fake_rna_components(
 
     monkeypatch.setattr(run_module, "initialize_global_config", initialize)
     monkeypatch.setattr(run_module, "setup_protomers", setup)
-    monkeypatch.setattr(evaluator_utils, "_merge_conf_with_defaults", merge)
+    monkeypatch.setattr(component_config, "merge_component_config", merge)
     monkeypatch.setattr(evaluator_utils, "construct_evaluators", construct_evaluators)
     monkeypatch.setattr(mutator_base, "build_mutators", build_mutators)
     monkeypatch.setattr(
@@ -263,8 +260,6 @@ def test_rna_two_evaluation_cpu_run_preserves_sample_and_recycle_settings(
         shutdowns=shutdowns,
         proposals=proposals,
         evaluations=evaluations,
-        af3_num_samples=5,
-        af3_num_recycles=10,
         merge_calls=merge_calls,
     )
 
@@ -337,7 +332,7 @@ def test_rna_resume_rejects_changed_identity_before_model_construction(
             monkeypatch.setattr(
                 module,
                 "_rna_source_content",
-                lambda: ("changed scientific source",),
+                lambda selected_config: ("changed scientific source",),
             )
         with open_dict(cfg.search):
             cfg.search.resume = True

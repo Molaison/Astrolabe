@@ -1,4 +1,4 @@
-"""Drive the real Trial with a sequence-only evaluator and retained vdM geometry.
+"""Drive the real Trial with evaluator: [] and retained vdM geometry.
 
 This control exercises dispatch and parent changes without folding. It does not
 generate new coordinates or replace either the Mutator or the Decision.
@@ -11,7 +11,7 @@ from pathlib import Path
 from astrolabe.cli import main
 from astrolabe.core import global_config
 from astrolabe.core.folding_input import Ligand
-from astrolabe.evaluators.sequence import SequenceEvaluator
+from astrolabe.design import native_core_prediction
 from astrolabe.mutators.vdm import _structure_sequences
 
 
@@ -23,16 +23,18 @@ def run():
     parser.add_argument("native_args", nargs=argparse.REMAINDER)
     options = parser.parse_args()
     reference = options.reference.resolve(strict=True)
-    evaluate_sequence = SequenceEvaluator.evaluate
+    evaluate_source = native_core_prediction.evaluate_candidate_source
 
-    def evaluate(self, inputs, runtime_config):
-        scores = evaluate_sequence(self, inputs, runtime_config)
-        step = runtime_config.get("step", 0)
+    def intake_source(source, request, *, step):
+        scores = evaluate_source(source, request, step=step)
+        if source is not None:
+            return scores
+        inputs = request.inputs
         assembly, = inputs
         if step and options.sequence_only_candidates:
             return scores
         if step:
-            receipt = Path(global_config.out_dir) / "proposal_steps" / f"step-{step:06d}.json"
+            receipt = Path(global_config.runtime_resources.out_dir) / "proposal_steps" / f"step-{step:06d}.json"
             placement = json.loads(receipt.read_text())["candidate"]["structures"]["ph_placement"]
             path = Path(placement["path"])
         else:
@@ -43,10 +45,10 @@ def run():
         expected = {str(chain.id): str(chain.sequence) for chain in inputs[assembly].protein_chains}
         if observed != expected:
             raise RuntimeError("Intake control received geometry for a different sequence")
-        scores.complex_paths = {assembly: path}
+        scores.artifacts.structures = {assembly: path}
         return scores
 
-    SequenceEvaluator.evaluate = evaluate
+    native_core_prediction.evaluate_candidate_source = intake_source
     return main(options.native_args[1:] if options.native_args[:1] == ["--"] else options.native_args)
 
 

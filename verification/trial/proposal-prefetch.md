@@ -1,5 +1,11 @@
 # 普通 Trial：核验下一批 Mutator 提案的 CPU 预取
 
+当前 `prefetch/inject.py` 用 `stages.default.evaluator=[]` 的候选来源入口注入
+纯序列等待，Dummy 仍通过其真实 `evaluate` 注入等待。原生 MCMC 回复的延迟和
+扣留逻辑保持不变。纯序列等待不再位于 `evaluator.evaluate` span 内；下面固定旧
+提交的运行数据与 `report.py` 的 Evaluator 时间窗口口径属于历史证据，不能用来
+证明当前候选来源路径的时间重叠。
+
 使用真实的 `astrolabe run --standalone`、同一个常驻 MCMC CPU daemon、Sequence 与不写结构的 Dummy。回放比较同一候选源码的 `mutator.proposal_batch.prefetch: false/true`，另保留功能开发前的 `c490dfc` 同步对照。只执行即时 CPU；不排队、不启动结构预测、不使用 GPU。
 
 固定 seed 17、`steps=5`（步 0 初始评价，步 1–4 各消费一个 draw）、`unordered`、K=1、全局及 MCMC 预算各为一个共享 Segment 位点。Selector 以 `segment` 为 identity，只允许改 A/B 的第 8 位。两个 protomer 各 13 个残基，固定前后缀和其余位点不变；实际派发的两条序列在该共享位点改为 W 或 Y，算一个 edit。Sequence 的评分为 A 链 W/Y 比例 `WFrac`，根为 0，第一次评价的候选为 1/13。成功切换阶段时 DummyCPU 用 0.625 pLDDT 重评原父序列，不提交被拒绝的突变。

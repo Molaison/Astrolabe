@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
 
+from astrolabe.evaluators.scores import Scores, ScoreArtifacts
 from astrolabe.losses import ph_sensitive as ph
 
 
@@ -26,7 +25,6 @@ def test_published_twenty_term_formula():
 
 @pytest.fixture(scope="module")
 def rosetta():
-    pytest.importorskip("pyrosetta")
     return ph._pyrosetta()
 
 
@@ -68,7 +66,7 @@ def network_pose(rosetta):
 def network_scores(network_pose, tmp_path):
     path = tmp_path / "network.pdb"
     network_pose.dump_pdb(str(path))
-    return SimpleNamespace(names=["AB"], complex_paths={"AB": path})
+    return Scores(names=["AB"], artifacts=ScoreArtifacts(structures={"AB": path}))
 
 
 def test_real_network_hbond_energy_and_depth(network_scores):
@@ -117,7 +115,7 @@ def test_interface_backbone_rmsd_is_global_rigid_body_invariant(network_scores, 
             shifted.set_xyz(rosetta.rosetta.core.id.AtomID(atom, index), shifted.residue(index).xyz(atom) + shift)
     path = tmp_path / "shifted.pdb"
     shifted.dump_pdb(str(path))
-    scores = SimpleNamespace(names=["AB"], complex_paths={"AB": path})
+    scores = Scores(names=["AB"], artifacts=ScoreArtifacts(structures={"AB": path}))
     assert interface_backbone_rmsd(scores, reference, "A", "B")["AB"] < 0.002
     # A displacement of the target relative to the binder is not a global transform.
     for index in range(4, 7):
