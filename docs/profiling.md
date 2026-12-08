@@ -81,8 +81,9 @@ execution:
 
 ## 配置持久化与 Score/Mutator 流水线
 
-在同一份任务配置的 `search.execution` 中分别开启以下选项。默认关闭，
-可独立恢复原来的执行方式；不改变模型参数、科学评分或代际选择规则。
+在同一份任务配置的 `search.execution` 中设置以下选项。闭包复用默认开启，
+异步 Mutator 和独立 Score 队列默认关闭；可独立恢复原来的执行方式，
+不改变模型参数、科学评分或代际选择规则。
 也可使用 [`config/pipeline_overlap.yaml`](../config/pipeline_overlap.yaml)
 作为 `--overlay`；它保留原任务的 worker、CPU 和 GPU 配额。
 
@@ -103,9 +104,19 @@ execution:
 
 | 选项 | 生效范围和关闭方式 |
 | --- | --- |
-| `reuse_durable_closures` | 复用当前进程已成功落盘的内置 codec 成员证明；仍验证文件身份和引用链。自定义 codec 完整重验。设为 `false` 恢复严格重复校验与同步。 |
+| `reuse_durable_closures` | 默认开启；复用当前进程已成功落盘的内置 codec 成员证明，仍验证文件身份和引用链。自定义 codec 完整重验。设为 `false` 恢复严格重复校验与同步。 |
 | `async_mutator` | 在 isolated 模式中，将支持的原生 LigandMPNN 远端等待移出主线程，准备和结果应用仍按提案顺序执行。不支持的 mutation stack 或只能在主线程调用的 owner 同步回退。设为 `false` 关闭。 |
 | `score_queue_size` | 独立 Score 等待加运行总容量，须为非负整数；正值要求 isolated/shared。设为 `0` 恢复预测和 Score 共用在途额度。 |
+
+闭包复用的当前默认值经过 Python 3.11 CPU 成对控制流及持久化验收：比较
+完整候选、分数、结构字节、选择与 RNG，覆盖五个 refinement 恢复边界、
+文件/目录同步及 journal 提交前的进程退出，以及 warm/cold 缓存篡改和缺失。
+证明不跨进程保留；worker 恢复读取磁盘并完整校验引用闭包。损坏文件拒绝，
+缺失成员仅可从仍在内存中的已验证字节重新持久化；自定义 codec 完整重验。
+SQLite 对象存储保持原事务路径，不使用目录成员复用证明。
+这些检查没有执行 GPU 推理，不证明当前版本的 GPU 数值等价或任何提速；
+历史 GPU 测量仍仅适用于下文对应版本、模型和输入。详见
+[Astrolabe-uav 实施台账](architecture_convergence.md#astrolabe-uav-persistence-reuse)。
 
 启用独立 Score 队列后，`in_flight` 限制预测及等待进入 Score 的原始结果。
 原始结果可靠落盘后可移交 Score；Score 满时保留在有界的原始结果槽中。

@@ -350,7 +350,7 @@ class AlphaFold3Evaluator(Evaluator):
             )
             _, selected = max(ranking, key=lambda row: row[0], default=(None, None))
             coordinate_root = sample_directory / f"state-{state_index}"
-            coordinate_root.mkdir()
+            coordinate_root.mkdir(exist_ok=True)
             predictions.append(af3_state_prediction(
                 state, results, selected, {}, coordinate_root=coordinate_root,
                 shifted_token_indices=bool(self.query_residue_index_jumps),

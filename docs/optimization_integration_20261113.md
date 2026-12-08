@@ -17,7 +17,7 @@
 | 可配置模块 profiling | `feature/modular-profiling@109f286` | 合入诊断采集、模块计时和报告入口；默认关闭。profiling 本身不是已证明的提速方案。 |
 | AF3 PAE sidecar 定位 | `feature/profiling-pae-recovery@40fd7ea` | 合入按结构路径、预测标识及 evaluator alias 定位 confidence 的正确性修复，防止读取其他预测的文件。 |
 | 私有 Score 恢复 | `feature/profiling-native-score-recovery@336129f` | 合入原生结构路径及字节来源恢复，与 PAE 定位配套；保留私有目录和 assembly 检查。 |
-| 持久化复用、异步 Mutator、独立 Score 限额 | `cad170c`，交付 `418df6d` | 三项属于同一个 r58 方案，均以显式配置开启；保留原始顺序、RNG、持久化和失败处理边界。 |
+| 持久化复用、异步 Mutator、独立 Score 限额 | `cad170c`，交付 `418df6d` | 三项属于同一个 r58 方案，当时均以显式配置开启；当前默认值见下表，保留原始顺序、RNG、持久化和失败处理边界。 |
 | Mol-1 自动 base/Constraint 切换 | 主线 `5400e79`、`a29d316` | 保留主线现有实现、两套资产身份、输入路由及旧进程关闭行为；没有用优化分支覆盖这一功能。 |
 
 最近四个具名优化分支是一条连续历史：
@@ -37,9 +37,22 @@
 
 | 设置 | 默认值 | 开启后的作用 | 保留的约束 |
 | --- | --- | --- | --- |
-| `search.execution.reuse_durable_closures` | `false` | 复用同一 DataStore 中已经成功持久化的内置 codec 闭包证明 | 首次内容验证、fsync 和 journal 前屏障保留；自定义 codec 完整重验。 |
+| `search.execution.reuse_durable_closures` | `true` | 复用同一 DataStore 中已经成功持久化的内置 codec 闭包证明 | 首次内容验证、fsync 和 journal 前屏障保留；自定义 codec 完整重验；显式设为 `false` 恢复原严格路径。 |
 | `search.execution.async_mutator` | `false` | 让远端 transport/wait 与其他工作重叠 | 主线程按原顺序恢复 context/RNG 并应用结果；一个活跃提案；未知结果不自动重放。 |
 | `search.execution.score_queue_size` | `0` | 将预测额度与有界 Score 额度分开 | raw receipt 持久化后才释放预测额度；等待按 ID 发布的结果仍计入总容量；保留代际屏障和 drain。 |
+
+2026-12-07 的 Astrolabe-uav 收口将 configured refinement 和其 worker 的
+闭包复用默认设为 `true`，显式 `false` 仍走严格路径。此次依据是 Python 3.11
+CPU 上的真实控制器、DataStore、文件同步与 journal 验证：成对比较候选、分数、
+结构字节、选择和 RNG，覆盖五个 refinement 恢复边界、进程在文件/目录同步和
+journal 提交前退出、warm/cold 闭包篡改及缺失。复用证明只属于当前进程；
+worker 恢复从磁盘完整重验。缺失文件仅在仍有经过内容校验的内存字节时重写；
+磁盘冲突报错，冷恢复缺失报错，自定义 codec 仍完整重验。
+
+这些 CPU 检查没有运行 AF3/MPNN GPU 推理，也没有重新授予 GPU 数值等价、
+吞吐或提速资格；下方 r58/r59 耗时和数值结论保留其历史版本与工作负载范围。
+当前头的命令、测试结果与未验证边界记录在
+[Astrolabe-uav 实施台账](architecture_convergence.md#astrolabe-uav-persistence-reuse)。
 
 显式开启模板为 [`config/pipeline_overlap.yaml`](../config/pipeline_overlap.yaml)，
 其中 Score 队列为 4，要求 isolated/shared 执行。它不改任务已有的
@@ -55,7 +68,7 @@ Mol-1 与流水线修改共同涉及配置解析、资产身份、模型执行�
 ## 性能结论
 
 在统一分支 `10e97356a77b5d19bee671c7cba3a91081ad5e8c` 上完成了
-三开关的两轮完整矩阵。**三个开关均保持默认关闭**；没有组合通过事先
+三开关的两轮完整矩阵。**当时三个开关均保持默认关闭**；没有组合通过事先
 冻结的默认资格门槛，因此没有释放可选 BAAB 确认任务。SciPy 延迟导入
 保持现有行为，它的收益限于下面实测的启动窗口。
 

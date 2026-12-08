@@ -162,18 +162,18 @@ def af3_state_prediction(
                 selected_key = key
             path: Path | None = paths.get((seed, sample_index))
             if coordinate_root is not None:
-                # Loss owns this scratch directory. Only coordinates are written
-                # here; the existing archive policy still controls PAE and CIFs.
+                # The caller owns this coordinate directory. It is separate
+                # from the legacy archive and can outlive Loss preparation.
                 path = coordinate_root / f"seed-{seed}_sample-{sample_index}.cif"
-                contents = result.predicted_structure.to_mmcif()
+                contents = result.predicted_structure.to_mmcif().encode("utf-8")
                 try:
-                    with path.open("x", encoding="utf-8") as handle:
+                    with path.open("xb") as handle:
                         handle.write(contents)
                 except FileExistsError:
                     # A reentered publication may reuse the same immutable
                     # sample, but must never overwrite coordinates referenced
                     # by an earlier score snapshot or native observation.
-                    if path.read_text(encoding="utf-8") != contents:
+                    if path.read_bytes() != contents:
                         raise ValueError(
                             f"AF3 sample coordinates conflict with an existing publication: {path}"
                         ) from None

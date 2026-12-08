@@ -57,6 +57,7 @@ _SEARCH_KEYS = frozenset(
 )
 _WEIGHTED_SCORE_MEASUREMENTS = frozenset({None, "", "score", "loss", "weighted_score"})
 _FROZEN_AF3 = "af3_frozen_confidence"
+_DEFAULT_REUSE_DURABLE_CLOSURES = True
 _DURABLE_UNSAFE_INITIALIZERS = frozenset({"generator", "from_mutator"})
 _EXCLUDED_SCIENTIFIC_KEYS = frozenset(
     {
@@ -147,7 +148,7 @@ class _SearchSettings:
     model_sharing: str
     prediction_artifact: str | None = None
     retain_pde_matrix: bool = False
-    reuse_durable_closures: bool = False
+    reuse_durable_closures: bool = _DEFAULT_REUSE_DURABLE_CLOSURES
     async_mutator: bool = False
     score_queue_size: int = 0
     score_startup_timeout_s: float | None = None
@@ -357,8 +358,11 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         raise ValueError("Multiple evaluator workers require search.execution.mode='isolated'")
     if score_workers != workers and (mode != "isolated" or sharing != "shared"):
         raise ValueError("Independent score_workers requires isolated shared-model execution")
-    for name in ("reuse_durable_closures", "async_mutator"):
-        if type(execution.get(name, False)) is not bool:
+    for name, default in (
+        ("reuse_durable_closures", _DEFAULT_REUSE_DURABLE_CLOSURES),
+        ("async_mutator", False),
+    ):
+        if type(execution.get(name, default)) is not bool:
             raise ValueError(f"search.execution.{name} must be a boolean")
     if score_queue_size and (mode != "isolated" or sharing != "shared"):
         raise ValueError(
@@ -416,7 +420,9 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         model_sharing=sharing,
         prediction_artifact=prediction_artifact,
         retain_pde_matrix=retain_pde_matrix,
-        reuse_durable_closures=execution.get("reuse_durable_closures", False),
+        reuse_durable_closures=execution.get(
+            "reuse_durable_closures", _DEFAULT_REUSE_DURABLE_CLOSURES,
+        ),
         async_mutator=execution.get("async_mutator", False),
         score_queue_size=score_queue_size,
         max_generations=max_generations,
