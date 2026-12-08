@@ -15,6 +15,7 @@ from omegaconf import OmegaConf, open_dict
 
 from astrolabe.design.repeats import RepeatRun
 from .admission import ResourceBroker
+from .process_lifetime import ManagedProcess, spawn_managed_process
 from .session import (_allocation_config, _bound_visibility, _resolved_devices,
                       _terminate_group, _visibility_tokens)
 from .telemetry import NvidiaSMISampler
@@ -118,7 +119,7 @@ def run_gpu_repeats(cfg, repeats: tuple[RepeatRun, ...], selectors: tuple[str, .
     source_root = str(Path(__file__).resolve().parents[2])
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (source_root, env.get("PYTHONPATH"))))
-    children: list[tuple[str, subprocess.Popen]] = []
+    children: list[tuple[str, ManagedProcess[str]]] = []
     stop_signal = None
     force_stop = False
 
@@ -177,7 +178,7 @@ def run_gpu_repeats(cfg, repeats: tuple[RepeatRun, ...], selectors: tuple[str, .
             child_env = dict(env, CUDA_VISIBLE_DEVICES=device_by_selector[worker.gpu])
             if worker.gpu in brokers:
                 child_env["ASTROLABE_RESOURCE_SOCKET"] = brokers[worker.gpu]
-            child = subprocess.Popen(
+            child = spawn_managed_process(
                 [sys.executable, "-P", "-u", "-m", "astrolabe.runtime.repeat_workers"],
                 env=child_env,
                 stdin=subprocess.PIPE, text=True, encoding="utf-8", start_new_session=True,

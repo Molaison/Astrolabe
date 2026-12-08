@@ -17,6 +17,7 @@ from omegaconf import OmegaConf, open_dict
 from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.runtime import runtime_requirements
+from astrolabe.runtime.process_lifetime import spawn_managed_process, terminate_process_tree
 from astrolabe.dev_wrapper import default_local_env_path_for_config_dir
 from astrolabe.config.hydra_compose import (
     _apply_override_config_file,
@@ -143,7 +144,7 @@ def _probe_rapidock_daemon(
     if not daemon_path.exists():
         raise FileNotFoundError(f"RAPiDock daemon script not found: {daemon_path}")
 
-    proc = subprocess.Popen(
+    proc = spawn_managed_process(
         [
             str(python_bin),
             "-u",
@@ -182,10 +183,7 @@ def _probe_rapidock_daemon(
         proc.stdin.flush()
         proc.stdout.readline()
     finally:
-        try:
-            proc.terminate()
-        except Exception:
-            pass
+        terminate_process_tree(proc, timeout=5.0)
 
 
 def _classify_env_key_kind(key: str) -> str:

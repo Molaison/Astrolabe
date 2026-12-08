@@ -21,6 +21,7 @@ import uuid
 from astrolabe.runtime.evaluation import (
     AdaptiveEvaluationSettings, adaptive_settings, require_private_evaluator_owner,
 )
+from astrolabe.runtime.process_lifetime import spawn_managed_process
 
 
 @dataclass(frozen=True)
@@ -415,8 +416,13 @@ class OwnedAF3:
             self._write()
             self.log = self.log_path.open('ab', buffering=0)
             self.stderr = self.diagnostics_path.open('ab', buffering=0)
-            self.process = subprocess.Popen(command, env=self.environment, stdout=self.log,
-                                            stderr=self.stderr, start_new_session=True)
+            self.process = spawn_managed_process(
+                command,
+                env=self.environment,
+                stdout=self.log,
+                stderr=self.stderr,
+                start_new_session=True,
+            )
             self.state.update(status='starting', pid=self.process.pid, socket=str(self.socket_path), command=command,
                               pid_start_ticks=_process_identity(self.process.pid)['start_ticks'], boot_id=_boot_id(),
                               directory_inode=Path(self.socket_directory).stat().st_ino, uid=os.getuid(),

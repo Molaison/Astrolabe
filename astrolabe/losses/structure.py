@@ -331,13 +331,14 @@ def dssp_wrapper(file):
 
         try:
             cmd = [str(dssp_bin), "-i", dssp_input, "-o", out_path]
-            p = subprocess.Popen(
+            completed = subprocess.run(
                 cmd,
-                universal_newlines=True,
+                text=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                check=False,
             )
-            _stdout, err = p.communicate()
+            err = completed.stderr
             if err and err.strip():
                 warnings.warn(err)
 

@@ -7,55 +7,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import sys
-from types import MappingProxyType, ModuleType
-from uuid import uuid4
+from types import ModuleType
 
-from astrolabe.core.runtime_owners import create_run_owners
-
-OWNER_NAMES = (
-    "design_state",
-    "mutation_policy",
-    "input_factory",
-    "nonstandard_residues",
-    "initializer_state",
-    "runtime_resources",
-    "components",
-    "decision_policy",
-    "current_run_state",
-    "selector_state",
-)
-
-
-class RuntimeState:
-    """References registered for one run; contexts remain bound after reset."""
-
-    def __init__(self):
-        self._run_id = uuid4().hex
-        self._owners = create_run_owners()
-
-    @property
-    def owners(self):
-        """Read-only view of the fixed, typed owner registry."""
-        return MappingProxyType(self._owners)
-
-    @property
-    def run_id(self) -> str:
-        return self._run_id
-
-    def get_owner(self, name: str):
-        try:
-            return self._owners[name]
-        except KeyError as error:
-            raise ValueError(f"Unknown runtime owner {name!r}; expected one of {OWNER_NAMES}") from error
-
-    def register_owner(self, name: str, owner) -> None:
-        if name not in OWNER_NAMES:
-            raise ValueError(f"Unknown runtime owner {name!r}; expected one of {OWNER_NAMES}")
-        current = self._owners[name]
-        if type(current) is not type(owner):
-            raise TypeError(f"Runtime owner {name!r} must be {type(current).__name__}")
-        self._owners[name] = owner
-
+from astrolabe.core.runtime_owners import OWNER_NAMES, RuntimeState, create_run_owners
 
 _current_state = RuntimeState()
 

@@ -30,6 +30,8 @@ import traceback
 from typing import Any
 import uuid
 
+from astrolabe.runtime.process_lifetime import ManagedProcess, spawn_managed_process
+
 
 PROTOCOL = "astrolabe-model-daemon/1"
 MAX_FRAME_BYTES = 8 * 1024 * 1024
@@ -337,7 +339,7 @@ def _provider_environment_for_spec(spec: DaemonSpec) -> dict[str, str]:
     return {"ASTROLABE_MODEL_PROVIDERS": str(value)} if value is not None else {}
 
 
-def _signal_owned_group(proc: subprocess.Popen[bytes], sig: int) -> None:
+def _signal_owned_group(proc: ManagedProcess[bytes], sig: int) -> None:
     """Signal only the private session created for this owned child."""
     if hasattr(os, "killpg"):
         if proc.pid == os.getpgrp():
@@ -1420,7 +1422,7 @@ class OwnedModelDaemon:
         self.identity = model_identity(self.spec, max_pending=self.max_pending)
         self._attached = socket_path is not None
         self._socket_path = Path(socket_path).expanduser().resolve() if socket_path else None
-        self._proc: subprocess.Popen[bytes] | None = None
+        self._proc: ManagedProcess[bytes] | None = None
         self._log_handle = None
         self._start_lock = threading.Lock()
         self._shutdown_lock = threading.Lock()
@@ -1532,11 +1534,11 @@ class OwnedModelDaemon:
             environment = self._child_env()
 
             def launch_child() -> None:
-                proc: subprocess.Popen[bytes] | None = None
+                proc: ManagedProcess[bytes] | None = None
                 try:
                     from astrolabe.model_execution import execution_directory
 
-                    proc = subprocess.Popen(
+                    proc = spawn_managed_process(
                         command,
                         cwd=execution_directory(self.spec.cwd),
                         env=environment,

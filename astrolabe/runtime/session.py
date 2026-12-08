@@ -19,6 +19,7 @@ import time
 from typing import Mapping, Sequence
 
 from .admission import ResourceBroker, ResourceClient
+from .process_lifetime import spawn_managed_process
 
 
 def _visibility_tokens(visible):
@@ -374,8 +375,14 @@ def run_independent(commands: Sequence[IndependentCommand], *, max_trajectories:
             with lock:
                 if stop.is_set():
                     return {"identity": item.identity, "state": "cancelled_before_start"}
-                child = subprocess.Popen(item.argv, cwd=item.cwd, env=environment,
-                                         stdout=stdout, stderr=stderr, start_new_session=True)
+                child = spawn_managed_process(
+                    item.argv,
+                    cwd=item.cwd,
+                    env=environment,
+                    stdout=stdout,
+                    stderr=stderr,
+                    start_new_session=True,
+                )
                 children.add(child)
             try:
                 try:

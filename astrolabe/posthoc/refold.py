@@ -21,6 +21,7 @@ from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.design.collection import Job, JobResult
 from astrolabe.design.fixed_list import FixedTask, run_fixed_task_list
+from astrolabe.runtime.process_lifetime import spawn_managed_process
 from astrolabe.core.runtime_context import (
     reset_runtime_context,
     resolve_runtime_context,
@@ -1628,7 +1629,7 @@ def _run_refold_parallel(
         shard = job.payload
         if not isinstance(shard, _RefoldShardJob):
             raise TypeError("fixed refold shard job has the wrong payload")
-        process = subprocess.Popen(list(shard.command), text=True)
+        process = spawn_managed_process(list(shard.command), text=True)
         rc = process.wait()
         if rc != 0:
             return JobResult(

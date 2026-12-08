@@ -12,6 +12,7 @@ import time
 from omegaconf import OmegaConf
 
 from astrolabe.design.runtime import ContractConflict
+from astrolabe.runtime.process_lifetime import spawn_managed_process
 from astrolabe.experimental.candidate_batch_runner import (
     CHILD_RECEIPT_SCHEMA,
     CandidateExecutionSpec,
@@ -212,7 +213,7 @@ def run(*, receipt_path: Path, runner: Path, timeout_s: float | None) -> int:
         with stdout_path.open("w", encoding="utf-8") as stdout, stderr_path.open(
             "w", encoding="utf-8"
         ) as stderr:
-            process = subprocess.Popen(
+            process = spawn_managed_process(
                 command,
                 cwd=str(_repo_root()),
                 stdout=stdout,

@@ -12,9 +12,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from astrolabe.core import global_config
+from astrolabe.core.runtime_owners import RuntimeState
+
+RuntimeContext = global_config.RuntimeContext
 
 __all__ = [
     "ActiveRuntimeContext",
+    "RuntimeContext",
+    "RuntimeState",
     "_ACTIVE_RUNTIME_CONTEXT",
     "reset_runtime_context",
     "resolve_runtime_context",

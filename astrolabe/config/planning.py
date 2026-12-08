@@ -238,7 +238,8 @@ def _repeat_facts(cfg, repeat):
                      f"max Work including the root={policy.max_work}."),
         ]
 
-    from astrolabe.core.global_config import RuntimeContext, RuntimeState
+    from astrolabe.core.runtime_context import RuntimeContext
+    from astrolabe.core.runtime_owners import RuntimeState
     from astrolabe.stage_manager import StageManager
 
     class StagePlanView(StageManager):
