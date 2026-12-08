@@ -23,7 +23,7 @@ from astrolabe.design.native_scores import restore_scores
 from astrolabe.design.native_refinement_runtime import _SCORE_RECEIPT_CODEC
 from astrolabe.design.runtime import ContractConflict, OutcomeUnknown
 from astrolabe.design.store import DataStore, design_codec
-from astrolabe.design.types import Assignment, Blob, Key, Polymer
+from astrolabe.design.types import Assignment, Blob, Key, SequenceEntity
 from astrolabe.evaluators.registry import EvaluatorRegistry
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import CoreExecution, EvaluatorContract

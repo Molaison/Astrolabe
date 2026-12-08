@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.core import global_config
 from astrolabe.losses import ph_core
 
@@ -58,7 +58,7 @@ def _eval_result(
 ):
     path = tmp_path / filename
     path.write_text(content, encoding="utf-8")
-    result = StandardScores(names=["AB"], plddt={}, complex_paths={"AB": path})
+    result = Scores(names=["AB"], plddt={}, complex_paths={"AB": path})
     return result, path
 
 
@@ -163,7 +163,7 @@ def test_real_pyrosetta_no_histidine_is_evidence_based_and_backend_free(tmp_path
     pose.pdb_info(info)
     path = tmp_path / "no_his.pdb"
     pose.dump_pdb(str(path))
-    result = StandardScores(names=["AB"], plddt={}, complex_paths={"AB": path})
+    result = Scores(names=["AB"], plddt={}, complex_paths={"AB": path})
 
     def forbidden_backend(**_kwargs):
         raise AssertionError("no-histidine release must not call Proton")

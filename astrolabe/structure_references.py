@@ -234,7 +234,7 @@ class NamedStructureReference:
                 )
 
     def scores(self):
-        from astrolabe.evaluators.utils import StandardScores
+        from astrolabe.evaluators.scores import ScoreArtifacts, Scores
         from astrolabe.evaluators.evidence import StructureCoordinate
         source = self.source_path
         if self._scores is not None:
@@ -253,7 +253,10 @@ class NamedStructureReference:
             "chain_map": self.chain_map, "sequence_policy": self.sequence_policy,
             "normalized_path": str(path), "confidence": "missing; reference is not a prediction",
         }, indent=2) + "\n")
-        self._scores = StandardScores(names=[self.oligo], plddt={}, complex_paths={self.oligo: path})
+        self._scores = Scores(
+            names=[self.oligo],
+            artifacts=ScoreArtifacts(structures={self.oligo: path}),
+        )
         self._score_coordinate = StructureCoordinate.read(path)
         return self._scores
 
@@ -297,7 +300,7 @@ class StructureReferences:
         return _NamedStructurePaths(named_files, self.references)
 
     def scores_for(self, names):
-        from astrolabe.evaluators.utils import StandardScores
+        from astrolabe.evaluators.scores import ScoreArtifacts, Scores
         paths = {}
         for name in names:
             reference = self.resolve(name)
@@ -305,4 +308,4 @@ class StructureReferences:
             if set(paths).intersection(scores.names):
                 raise ValueError("A reference consumer cannot combine competing references for one oligomer")
             paths.update(scores.complex_paths)
-        return StandardScores(names=list(paths), plddt={}, complex_paths=paths)
+        return Scores(names=list(paths), artifacts=ScoreArtifacts(structures=paths))

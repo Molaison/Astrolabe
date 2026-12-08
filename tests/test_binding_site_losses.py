@@ -12,7 +12,7 @@ from astrolabe.losses.binding_site import (
     binding_site_framework_min_dist,
     dynamic_binding_site_allowed_min_dist,
 )
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 
 
 class _EvalResult:
@@ -72,7 +72,7 @@ class TestBindingSiteLosses(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = pathlib.Path(tmpdir) / "toy_dynamic_cache.pdb"
             path.write_text(pdb, encoding="utf-8")
-            eval_result = StandardScores(
+            eval_result = Scores(
                 names=["AB"],
                 plddt={"AB": [0.9]},
                 complex_paths={"AB": path},

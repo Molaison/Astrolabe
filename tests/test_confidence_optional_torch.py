@@ -10,10 +10,10 @@ def test_numpy_confidence_registration_without_torch():
 import sys
 sys.modules["torch"] = None
 import numpy as np
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.confidence import plddt, _to_numpy_float_array
 from astrolabe.losses.base import LossEngine
-scores = StandardScores(names=["A"], plddt={"A": [0.8]}, complex_paths={})
+scores = Scores(names=["A"], plddt={"A": [0.8]}, complex_paths={})
 assert plddt(scores) == {"A": 0.8}
 assert np.array_equal(_to_numpy_float_array([[1, 2]]), np.array([[1., 2.]]))
 engine = LossEngine({"loss_terms": {}})

@@ -740,19 +740,6 @@ def _build_rosetta_crystal_evaluator(
     )
 
 
-# Deprecated import boundary: there is no legacy score storage owner.
-from astrolabe.evaluators.scores import Scores
-
-
-def __getattr__(name):
-    if name == "StandardScores":
-        import warnings
-
-        warnings.warn("StandardScores is deprecated; use evaluators.scores.Scores", DeprecationWarning, stacklevel=2)
-        return Scores
-    raise AttributeError(name)
-
-
 # noinspection PyUnresolvedReferences
 @dataclass
 class ComplexPoses:

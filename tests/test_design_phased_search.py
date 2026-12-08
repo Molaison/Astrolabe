@@ -10,11 +10,11 @@ from astrolabe.design.types import (
     Assessment,
     Assignment,
     Blob,
-    Domain,
+    EditSpace,
     Evidence,
     History,
     InputManifest,
-    Polymer,
+    SequenceEntity,
     Proposal,
     Scored,
     TrialOutcome,
@@ -31,14 +31,14 @@ SYSTEM = make_system(
     variables=("chain",),
     occurrences=(),
     topology=TOPOLOGY,
-    domains=(Domain("chain", (0,), (), None),),
+    domains=(EditSpace("chain", (0,), (), None),),
 )
 
 
 def candidate(*tokens: str):
     return make_candidate(
         SYSTEM,
-        (Assignment("chain", Polymer("protein", tuple(tokens), ())),),
+        (Assignment("chain", SequenceEntity("protein", tuple(tokens), ())),),
     )
 
 

@@ -56,7 +56,7 @@ from astrolabe.design.types import (
     Work,
     key_for,
 )
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
 from astrolabe.score_contributions import ScoreContribution
 from astrolabe.stage_manager import StageManager
@@ -78,13 +78,13 @@ def _clean_global_config():
     global_config.reset()
 
 
-def _scores(tmp_path: Path, step: int, scripted: _ScriptedStep) -> StandardScores:
+def _scores(tmp_path: Path, step: int, scripted: _ScriptedStep) -> Scores:
     path = tmp_path / f"portable_step_{step:02d}.cif"
     path.write_text(
         f"data_portable_step_{step}\n# sequence={scripted.sequence}\n",
         encoding="utf-8",
     )
-    scores = StandardScores(
+    scores = Scores(
         names=["A"],
         plddt={"A": [np.asarray([1.0, 0.5], dtype=np.float32)]},
         complex_paths={"A": path},
@@ -668,7 +668,7 @@ def test_measured_score_extensions_survive_cut_and_rejected_step(
                     ]
                 }
             }
-            candidate = StandardScores(
+            candidate = Scores(
                 names=["A"],
                 plddt={
                     "A": [

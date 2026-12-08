@@ -15,12 +15,12 @@ from astrolabe.design.types import (
     Assignment,
     Blob,
     Chemical,
-    Domain,
+    EditSpace,
     Evidence,
     EvidenceUse,
     Key,
-    Occurrence,
-    Polymer,
+    SegmentPlacement,
+    SequenceEntity,
     key_for,
     make_candidate,
     make_system,
@@ -89,7 +89,7 @@ def _index_map(data: DataStore, labels: tuple[str, ...]) -> Blob:
 
 def _polymer_system(data: DataStore):
     topology = _topology(data)
-    occurrence = Occurrence(
+    occurrence = SegmentPlacement(
         identity=key_for("occurrence/A/1"),
         state="state",
         assembly="assembly",
@@ -106,13 +106,13 @@ def _polymer_system(data: DataStore):
         ("A", "B"),
         (occurrence,),
         topology,
-        (Domain("A", (0,), (), allowed), Domain("B", (1,), (), None)),
+        (EditSpace("A", (0,), (), allowed), EditSpace("B", (1,), (), None)),
     )
     candidate = make_candidate(
         system,
         (
-            Assignment("B", Polymer("protein", ("T", "G"), ())),
-            Assignment("A", Polymer("protein", ("A", "C"), ((1, "PTM1"),))),
+            Assignment("B", SequenceEntity("protein", ("T", "G"), ())),
+            Assignment("A", SequenceEntity("protein", ("A", "C"), ((1, "PTM1"),))),
         ),
     )
     return system, candidate, data
@@ -128,13 +128,13 @@ def test_system_edit_rejects_length_fixed_token_ptm_and_restriction_changes():
     with pytest.raises(ValueError, match="token count"):
         system.edit(
             base,
-            (Assignment("B", Polymer("protein", ("T",), ())),),
+            (Assignment("B", SequenceEntity("protein", ("T",), ())),),
             data=data,
         )
     with pytest.raises(ValueError, match="fixed token"):
         system.edit(
             base,
-            (Assignment("A", Polymer("protein", ("C", "C"), ((1, "PTM1"),))),),
+            (Assignment("A", SequenceEntity("protein", ("C", "C"), ((1, "PTM1"),))),),
             data=data,
         )
     with pytest.raises(ValueError, match="modification topology"):
@@ -143,19 +143,19 @@ def test_system_edit_rejects_length_fixed_token_ptm_and_restriction_changes():
             (
                 Assignment(
                     "A",
-                    Polymer("protein", ("A", "G"), ((0, "PTM1"), (1, "PTM2"))),
+                    SequenceEntity("protein", ("A", "G"), ((0, "PTM1"), (1, "PTM2"))),
                 ),
             ),
             data=data,
         )
-    unmodified = make_candidate(system, (Assignment("A", Polymer("protein", ("A", "C"), ())), base.assignments[1]))
+    unmodified = make_candidate(system, (Assignment("A", SequenceEntity("protein", ("A", "C"), ())), base.assignments[1]))
     with pytest.raises(ValueError, match="not allowed"):
         system.edit(
             unmodified,
             (
                 Assignment(
                     "A",
-                    Polymer("protein", ("A", "T"), ()),
+                    SequenceEntity("protein", ("A", "T"), ()),
                 ),
             ),
             data=data,
@@ -166,7 +166,7 @@ def test_system_edit_rejects_length_fixed_token_ptm_and_restriction_changes():
             (
                 Assignment(
                     "A",
-                    Polymer("protein", ("A", "C"), ((1, "PTM1"),)),
+                    SequenceEntity("protein", ("A", "C"), ((1, "PTM1"),)),
                 ),
             ),
         )
@@ -194,7 +194,7 @@ def test_chemical_fixed_atoms_delegate_full_owner_graph_validation():
         ("L",),
         (),
         _topology(data),
-        (Domain("L", (), ("C1",), None),),
+        (EditSpace("L", (), ("C1",), None),),
     )
     base = make_candidate(
         system,

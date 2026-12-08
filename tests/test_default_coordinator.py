@@ -13,7 +13,8 @@ from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.design import coordinator
 from astrolabe.design import native_flow
 from astrolabe.design.runtime import OutcomeUnknown
-from astrolabe.evaluators.utils import ComplexPoses, StandardScores
+from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_manager import StageManager
 
@@ -68,10 +69,10 @@ def _shared_segment_state(tmp_path: Path):
     return shared, loss, stages, args
 
 
-def _scores(tmp_path: Path, name: str, value: float) -> StandardScores:
+def _scores(tmp_path: Path, name: str, value: float) -> Scores:
     path = tmp_path / f"{name}.cif"
     path.write_text(f"data_{name}\n# synthetic structure\n", encoding="utf-8")
-    return StandardScores(
+    return Scores(
         names=["AB"],
         plddt={
             "AB": [np.full(4, value, dtype=np.float32)],

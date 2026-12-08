@@ -1294,13 +1294,6 @@ def serialized_type_tag(value_type: type) -> str:
     return f"{value_type.__module__}.{wire_names.get(value_type, value_type.__qualname__)}"
 
 
-# Existing Python imports are compatibility aliases to the *same* class. All
-# first-party producers/consumers use the canonical names above.
-Polymer = SequenceEntity
-Occurrence = SegmentPlacement
-Domain = EditSpace
-
-
 def _canonical_value(value: Any, *, path: str) -> Any:
     if value is None or isinstance(value, (str, bool, int)):
         return value
@@ -1382,7 +1375,6 @@ __all__ = [
     "Dependency",
     "DataStore",
     "EditSpace",
-    "Domain",
     "Evidence",
     "EvidenceUse",
     "FuseRequest",
@@ -1396,12 +1388,10 @@ __all__ = [
     "Measurement",
     "MeasurementView",
     "SegmentPlacement",
-    "Occurrence",
     "Operation",
     "PackRequest",
     "PackedStates",
     "SequenceEntity",
-    "Polymer",
     "Protomer",
     "Segment",
     "PredictRequest",

@@ -3,7 +3,7 @@
 These tests intentionally state the expected scientific trajectory directly
 instead of carrying a second copy of the old optimization loop in the test
 suite. They drive the production root/advance callbacks through the real
-coordinator, Decisions owner, SegmentManager, StandardScores, and staged
+coordinator, Decisions owner, SegmentManager, Scores, and staged
 mutation semantics.
 """
 
@@ -26,7 +26,7 @@ from astrolabe.design import coordinator
 from astrolabe.design.native_flow import NativeFlow
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import CoreExecution, CoreInputField, EvaluatorContract
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_manager import StageManager
 
@@ -51,13 +51,13 @@ def _scores(
     tmp_path: Path,
     step: int,
     scripted: _ScriptedStep,
-) -> StandardScores:
+) -> Scores:
     path = tmp_path / f"step_{step:02d}.cif"
     path.write_text(
         f"data_step_{step}\n# sequence={scripted.sequence} synthetic CPU fixture\n",
         encoding="utf-8",
     )
-    scores = StandardScores(
+    scores = Scores(
         names=["A"],
         plddt={"A": [np.asarray([1.0], dtype=np.float32)]},
         complex_paths={"A": path},

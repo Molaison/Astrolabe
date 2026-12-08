@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from astrolabe.core import global_config
-from astrolabe.evaluators.utils import ComplexPoses, StandardScores
+from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.stage_transition import (
     TransitionConsistencyGateResult,
     compute_reference_consistency,
@@ -19,7 +20,7 @@ from astrolabe.structure_reference_config import (
 @dataclass(frozen=True)
 class ReferenceSelectionState:
     config: ReferenceSelectionConfig
-    reference_scores: StandardScores
+    reference_scores: Scores
     manifest_path: Path
     reference_hotspot_score: float | None = None
     reference_hotspot_threshold: float | None = None
@@ -81,7 +82,7 @@ def build_reference_selection(raw_value: Any, *, loss_computer=None) -> Referenc
 
 def _evaluate_hotspot_expression(
     loss_computer,
-    scores: StandardScores,
+    scores: Scores,
     expression: str,
     *,
     context_label: str,
@@ -114,7 +115,7 @@ def _per_oligo_tmscore(comparisons: dict[str, float]) -> dict[str, float]:
 
 
 def evaluate_reference_gate(
-    eval_result: StandardScores,
+    eval_result: Scores,
     *,
     timing: str,
     loss_computer=None,
@@ -181,12 +182,12 @@ def evaluate_reference_gate(
 
 
 def select_reference_candidate(
-    eval_result: StandardScores,
+    eval_result: Scores,
     *,
     timing: str,
     loss_computer=None,
     compare_fn=None,
-) -> tuple[StandardScores, ReferenceGateResult | None]:
+) -> tuple[Scores, ReferenceGateResult | None]:
     try:
         state = global_config.initializer_state.reference_selection
     except RuntimeError:
@@ -215,7 +216,7 @@ def select_reference_candidate(
         )
         return eval_result, result
 
-    scored: list[tuple[float, int, StandardScores, ReferenceGateResult | None]] = []
+    scored: list[tuple[float, int, Scores, ReferenceGateResult | None]] = []
     for idx, candidate in enumerate(candidates):
         result = evaluate_reference_gate(
             candidate,

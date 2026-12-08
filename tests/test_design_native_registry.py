@@ -20,7 +20,7 @@ from astrolabe.design.native_support import NativeBindings
 from astrolabe.design.store import DataStore, JSONCodec
 from astrolabe.design.types import (
     Assignment,
-    Polymer,
+    SequenceEntity,
     SamplingPolicy,
     key_for,
     make_candidate,
@@ -134,7 +134,7 @@ def _minimal_bindings(tmp_path: Path) -> NativeBindings:
     system = make_system(("A",), (), topology)
     candidate = make_candidate(
         system,
-        (Assignment("A", Polymer("protein", ("A",), ())),),
+        (Assignment("A", SequenceEntity("protein", ("A",), ())),),
     )
     return NativeBindings(
         SimpleNamespace(),

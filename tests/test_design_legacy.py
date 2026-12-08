@@ -25,7 +25,7 @@ from astrolabe.design.types import (
     Assignment,
     Axis,
     Evidence,
-    Polymer,
+    SequenceEntity,
     Reduction,
     Sample,
     key_for,
@@ -82,7 +82,7 @@ def test_molecule_ptm_fixed_locks_and_chemical_metadata_survive_round_trip():
         assignment.variable: assignment.value
         for assignment in translation.candidate.assignments
     }
-    assert assignments["A_1"] == Polymer(
+    assert assignments["A_1"] == SequenceEntity(
         "protein", ("A", "C"), ((1, "PHOS"),)
     )
     assert assignments["R_1"].kind == "rna"
@@ -120,7 +120,7 @@ def test_activation_rolls_back_after_exception_and_serializes_global_owner():
     translation = context.capture_candidate(assemblies=("A",), data=data)
     proposed = translation.system.edit(
         translation.candidate,
-        (Assignment("A_1", Polymer("protein", ("G", "G"), ())),),
+        (Assignment("A_1", SequenceEntity("protein", ("G", "G"), ())),),
         data=data,
     )
 
@@ -194,7 +194,7 @@ def test_variable_edit_invalidates_each_coupled_assembly_only():
     )
     edited = translation.system.edit(
         translation.candidate,
-        (Assignment("A_1", Polymer("protein", ("G", "C"), ())),),
+        (Assignment("A_1", SequenceEntity("protein", ("G", "C"), ())),),
         data=data,
     )
 

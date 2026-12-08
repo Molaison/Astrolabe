@@ -20,7 +20,7 @@ from astrolabe.design.portable_native_state import (
 )
 from astrolabe.design.store import DataStore
 from astrolabe.evaluators.evidence import EvaluationRecord, InputObservation
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.stage_manager import StageState
 
 
@@ -70,7 +70,7 @@ def native_runtime(tmp_path):
 def _scores(tmp_path, label):
     source = tmp_path / f"{label}.cif"
     source.write_bytes(f"data_{label}\n# original prediction\n".encode())
-    return StandardScores(
+    return Scores(
         names=["A"],
         plddt={"A": [np.array([0.7, 0.8], dtype=np.float32)]},
         complex_paths={"A": source},

@@ -19,7 +19,7 @@ from astrolabe.design.configured_refinement import (
 )
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.runtime import OutcomeUnknown
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.stage_manager import StageManager
 
 
@@ -217,7 +217,7 @@ class _FakeEvaluator:
             path = self.root / f"model_{len(self.probe.evaluator_calls):02d}_{assembly}.cif"
             path.write_text(f"model {assembly}\n", encoding="ascii")
             paths[assembly] = path
-        return StandardScores(
+        return Scores(
             names=list(inputs),
             plddt={
                 assembly: [np.asarray([score, score], dtype=np.float32)]

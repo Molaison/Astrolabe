@@ -23,7 +23,7 @@ from astrolabe.design.native_refinement_runtime import ScoreReceipt, _SCORE_RECE
 from astrolabe.design.parallel_refinement import ParallelRefinementOwner, _PredictionPool, _ScoreHandoff
 from astrolabe.design.store import DataStore, JSONCodec, design_codec
 from astrolabe.design.types import History, Key, key_for
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from test_native_refinement_recovery import _case, _label, _seed, PROTOCOL
 
 
@@ -130,7 +130,7 @@ def test_batch_predictions_overlap_but_candidates_and_measurements_are_isolated(
         sidecar = raw_dir / "confidence.json"
         content = task["sequence"].encode()
         sidecar.write_bytes(content)
-        scores = StandardScores(
+        scores = Scores(
             names=["A"], plddt={"A": [np.asarray([0.4, 0.8], dtype=np.float32)]},
             complex_paths={"A": sidecar},
         )
@@ -209,7 +209,7 @@ def test_admitted_unissued_proposal_recovers_under_valid_runtime_binding(tmp_pat
         structure = raw_dir / "structure.cif"
         structure.write_text(task["sequence"])
         content = structure.read_bytes()
-        scores = snapshot_scores(StandardScores(
+        scores = snapshot_scores(Scores(
             names=["A"], plddt={"A": [np.asarray([0.4, 0.8], dtype=np.float32)]},
             complex_paths={"A": structure},
         ), case.data)

@@ -6,7 +6,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_manager import StageManager
 
@@ -21,8 +21,8 @@ def _init_loss() -> LossEngine:
 
 
 
-def _scores(*names: str) -> StandardScores:
-    return StandardScores(
+def _scores(*names: str) -> Scores:
+    return Scores(
         names=list(names),
         plddt={name: [1.0] for name in names},
         complex_paths={name: f"{name.lower()}.pdb" for name in names},

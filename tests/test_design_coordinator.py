@@ -4,7 +4,7 @@ import random
 import pytest
 
 from astrolabe.design import (
-    Assignment, DataStore, Evidence, JSONCodec, Polymer, Proposal, Runtime,
+    Assignment, DataStore, Evidence, JSONCodec, SequenceEntity, Proposal, Runtime,
     Scored, TrialOutcome, key_for, make_candidate, make_system, manifest, operation,
     run,
 )
@@ -16,7 +16,7 @@ from astrolabe.design.types import Assessment, Candidate
 def setup(data):
     topology = data.put({"bonds": []}, JSONCodec())
     system = make_system(("shared",), (), topology, ())
-    candidate = make_candidate(system, (Assignment("shared", Polymer("protein", ("G", "G", "G"), ())),))
+    candidate = make_candidate(system, (Assignment("shared", SequenceEntity("protein", ("G", "G", "G"), ())),))
     return system, candidate
 
 

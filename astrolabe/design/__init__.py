@@ -10,7 +10,6 @@ from .types import (
     Sample, Scored, Selection, Subject, System, TrialOutcome, Work,
     key_for, make_candidate, make_system, manifest,
 )
-from .types import Domain, Occurrence, Polymer  # v1 import aliases, not separate types
 from .store import ArrayCodec, DataStore, DataclassCodec, JSONCodec
 from .operations import Components, FunctionOperation, operation
 from .runtime import Runtime
@@ -23,7 +22,6 @@ __all__ = [
     "Dependency", "EditSpace", "Evidence", "EvidenceUse", "FunctionOperation",
     "History", "JSONCodec", "ArrayCodec", "Key", "Measurement", "SegmentPlacement",
     "SequenceEntity", "Proposal", "Reduction", "Requirement", "Runtime", "Sample",
-    "Domain", "Occurrence", "Polymer",
     "Scored", "Selection", "Subject", "System", "TrialOutcome", "Work",
     "key_for", "make_candidate", "make_system", "manifest", "operation", "run",
 ]

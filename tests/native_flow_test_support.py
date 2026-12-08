@@ -19,9 +19,9 @@ from astrolabe.design.types import (
     Assignment,
     Blob,
     Dependency,
-    Domain,
+    EditSpace,
     Evidence,
-    Polymer,
+    SequenceEntity,
     Scored,
     key_for,
     make_candidate,
@@ -37,14 +37,14 @@ _SYSTEM = make_system(
         key_for(("native-flow-test-topology/v1",)),
         "native-flow-test-topology/v1",
     ),
-    domains=(Domain("test_variable", (0,), (), None),),
+    domains=(EditSpace("test_variable", (0,), (), None),),
 )
 _INITIAL = make_candidate(
     _SYSTEM,
     (
         Assignment(
             "test_variable",
-            Polymer("protein", ("G",), ()),
+            SequenceEntity("protein", ("G",), ()),
         ),
     ),
 )

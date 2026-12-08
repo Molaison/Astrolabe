@@ -9,7 +9,7 @@ import pytest
 import run
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators import proton_pottsmpnn as proton
 from astrolabe.mutators import vdm
 from astrolabe.mutators.base import Mutator
@@ -66,7 +66,7 @@ def science(monkeypatch, tmp_path):
 
     monkeypatch.setattr(proton, "prepare_exclude_sites", selector)
     monkeypatch.setattr(vdm, "prepare_exclude_sites", selector)
-    scores = StandardScores(names=["A"], plddt={}, complex_paths={"A": tmp_path / "source.pdb"})
+    scores = Scores(names=["A"], plddt={}, complex_paths={"A": tmp_path / "source.pdb"})
     yield SimpleNamespace(proto=proto, manager=global_config.segment_manager,
                           scores=scores, selectors=calls, root=tmp_path)
     global_config.reset()
@@ -218,7 +218,7 @@ def vdm_case(science, monkeypatch, unchanged=False):
     global_config.set_variable("mutation_num", 4)
     path = structure(science.root / "p10_shard_134_rep33_1" / "parent.pdb",
                      {"A": binder.sequence, "B": target.sequence})
-    science.scores = StandardScores(names=["AB"], plddt={}, complex_paths={"AB": path})
+    science.scores = Scores(names=["AB"], plddt={}, complex_paths={"AB": path})
     producer = vdm.VdmPairMutator(library_path=science.root / "injected-library",
                                   site_1={"position": 1, "residue_type": "H"},
                                   site_2={"position": 2, "residue_type": "K",
@@ -304,7 +304,7 @@ def source_science(science):
     global_config.protomers["B"] = target
     global_config.mutable_protomers["B"] = target
     path = structure(science.root / "source.pdb", {"A": "AAAA", "B": "GG"})
-    science.scores = StandardScores(names=["AB"], plddt={}, complex_paths={"AB": path})
+    science.scores = Scores(names=["AB"], plddt={}, complex_paths={"AB": path})
     return science
 
 

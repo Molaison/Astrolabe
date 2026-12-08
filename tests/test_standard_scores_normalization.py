@@ -5,13 +5,13 @@ from pathlib import Path
 
 import numpy as np
 
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 
 
 
 
 def test_standard_scores_scaling_does_not_double_scale_mixed_lists() -> None:
-    scores = StandardScores(
+    scores = Scores(
         names=["AB"],
         plddt={"AB": [0.5, 50.0]},
         complex_paths={"AB": Path("ab.pdb")},

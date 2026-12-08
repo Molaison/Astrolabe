@@ -9,7 +9,7 @@ import pytest
 import run as run_mod
 from astrolabe.core import global_config
 from astrolabe.design import native_flow
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_manager import StageManager
 from astrolabe.stage_transition import compute_reference_consistency
@@ -32,13 +32,13 @@ def stage_score_projection(native_flow_test_projections, monkeypatch):
 pytestmark = pytest.mark.usefixtures("stage_score_projection")
 
 
-def _scores_at(tmp_path: Path, *names: str) -> StandardScores:
+def _scores_at(tmp_path: Path, *names: str) -> Scores:
     complex_paths = {}
     for name in names:
         structure_path = tmp_path / f"{name.lower()}.pdb"
         structure_path.write_text(f"{name}\n", encoding="utf-8")
         complex_paths[name] = structure_path
-    return StandardScores(
+    return Scores(
         names=list(names),
         plddt={name: [1.0] for name in names},
         complex_paths=complex_paths,
@@ -399,7 +399,7 @@ def test_run_optimization_loop_preserves_source_reference_before_target_reevalua
     canonical.parent.mkdir(parents=True, exist_ok=True)
     canonical.write_text("SOURCE\n", encoding="utf-8")
 
-    initial_eval = StandardScores(
+    initial_eval = Scores(
         names=["AB"],
         plddt={"AB": [1.0]},
         complex_paths={"AB": canonical},
@@ -422,7 +422,7 @@ def test_run_optimization_loop_preserves_source_reference_before_target_reevalua
 
     def _perform_target_evaluation(*args, **kwargs):
         canonical.write_text("TARGET\n", encoding="utf-8")
-        return StandardScores(
+        return Scores(
             names=["AB"],
             plddt={"AB": [1.0]},
             complex_paths={"AB": canonical},

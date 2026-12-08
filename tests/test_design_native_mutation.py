@@ -39,7 +39,7 @@ from astrolabe.design.types import (
     Evidence,
     EvidenceUse,
     PackedStates,
-    Polymer,
+    SequenceEntity,
     ProposeRequest,
     Sample,
     SamplingPolicy,
@@ -49,7 +49,7 @@ from astrolabe.design.types import (
     manifest,
     Dependency,
 )
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.random_substitution import RandomSubstitutionMutator
 
 
@@ -154,7 +154,7 @@ def _multi_working(
     replacements = tuple(
         Assignment(
             assignment.variable,
-            Polymer(
+            SequenceEntity(
                 assignment.value.kind,
                 first if assignment.variable == "A_1" else second,
                 (),
@@ -176,7 +176,7 @@ def _evidence(
     sample: Sample | None = None,
 ) -> Evidence:
     sample = sample or _sample("0", seed=5)
-    scores = StandardScores(
+    scores = Scores(
         names=["A", "B"],
         plddt={
             "A": [
@@ -245,7 +245,7 @@ def _request(
     if working is None:
         working = translation.system.edit(
             translation.candidate,
-            (Assignment("A_1", Polymer("protein", ("A", "G"), ())),),
+            (Assignment("A_1", SequenceEntity("protein", ("A", "G"), ())),),
             data=DataStore(),
         )
     parent_values = parents or (translation.candidate, working)
@@ -535,7 +535,7 @@ def test_direct_fixed_chemical_edit_fails_and_rolls_back(
         data=data,
     )
     sample = _sample("3", seed=7)
-    scores = StandardScores(
+    scores = Scores(
         names=["A", "L"],
         plddt={
             "A": [np.asarray([0.2, 0.8], dtype=np.float32)],
@@ -686,7 +686,7 @@ def test_real_mcmc_numpy_pending_fields_survive_durable_context_roundtrip(
     proposal = operation.invoke(operation.prepare(request)).items[0]
 
     assert len(observed_scores) == 1
-    assert type(observed_scores[0]) is StandardScores
+    assert type(observed_scores[0]) is Scores
     assert observed_scores[0].plddt["A"][0].dtype == np.float32
     np.testing.assert_array_equal(
         observed_scores[0].plddt["A"][0],

@@ -33,7 +33,7 @@ from astrolabe.design.types import (
     key_for,
     manifest,
 )
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 
 
 @pytest.fixture(autouse=True)
@@ -115,7 +115,7 @@ class FakeEvaluator:
         self.events.append("evaluate")
         self.evaluate_calls.append((inputs, dict(runtime_config or {})))
         self.output.write_bytes(b"synthetic selected structure\n")
-        return StandardScores(
+        return Scores(
             names=list(inputs),
             plddt={"A": [np.asarray([0.4, 0.6], dtype=np.float32)]},
             complex_paths={"A": self.output},

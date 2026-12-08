@@ -6,7 +6,7 @@ from omegaconf import OmegaConf
 import pytest
 
 from astrolabe.core import global_config
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_manager import StageManager
 
@@ -28,7 +28,7 @@ def test_decide_entrance_skips_future_stage_when_scores_are_missing(entrance, te
         "dual_af3": {"oligo": ["AB", "AC"], "_entrance": entrance},
     }), loss_computer=loss_computer)
     global_config.init_const("stage_manager", stage_manager)
-    result = StandardScores(names=["A"], plddt={"A": [1.0]}, complex_paths={"A": Path("a.pdb")})
+    result = Scores(names=["A"], plddt={"A": [1.0]}, complex_paths={"A": Path("a.pdb")})
 
     assert stage_manager.decide_entrance(result, loss_computer) is None
     assert stage_manager.current_stage == "default"

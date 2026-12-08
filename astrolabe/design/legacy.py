@@ -42,13 +42,13 @@ from .types import (
     Candidate,
     Chemical,
     Dependency,
-    Domain,
+    EditSpace,
     Evidence,
     Key,
     Measurement,
-    Occurrence,
-    Polymer,
     Sample,
+    SegmentPlacement,
+    SequenceEntity,
     Subject,
     System,
     key_for,
@@ -806,7 +806,7 @@ def _validate_variable_topology(protomers, segments, variables, assemblies) -> b
     return True
 
 
-def resolve_legacy_index_map(occurrence: Occurrence, candidate: Candidate, data: DataStore) -> dict[str, Any]:
+def resolve_legacy_index_map(occurrence: SegmentPlacement, candidate: Candidate, data: DataStore) -> dict[str, Any]:
     """Resolve a logical occurrence against this candidate, never accepted globals."""
     payload = data.get(occurrence.index_map, _INDEX_MAP_CODEC)
     if payload.get("schema") != "astrolabe.legacy.index-map/v2":
@@ -818,7 +818,7 @@ def resolve_legacy_index_map(occurrence: Occurrence, candidate: Candidate, data:
             return value
         if not isinstance(value, dict) or set(value) != {"variables"}:
             raise ValueError("invalid logical occurrence offset")
-        return sum(len(assignments[name].tokens) if isinstance(assignments[name], Polymer) else 1
+        return sum(len(assignments[name].tokens) if isinstance(assignments[name], SequenceEntity) else 1
                    for name in value["variables"])
 
     resolved = dict(payload)
@@ -857,7 +857,7 @@ def translate_legacy_state(
     }
 
     assignments: list[Assignment] = []
-    domains: list[Domain] = []
+    domains: list[EditSpace] = []
     for variable in variables:
         segment = segments[variable.segment_name]
         if variable.kind == "chemical":
@@ -872,12 +872,12 @@ def translate_legacy_state(
         )
         assignment = Assignment(
             variable.identity,
-            Polymer(variable.kind, tuple(str(segment.sequence)), modifications),
+            SequenceEntity(variable.kind, tuple(str(segment.sequence)), modifications),
         )
         assignments.append(assignment)
         if bool(getattr(segment, "is_fixed", False)) or getattr(segment, "length_bounds", None) is not None:
             domains.append(
-                Domain(
+                EditSpace(
                     variable=variable.identity,
                     fixed_tokens=(tuple(range(len(assignment.value.tokens)))
                                   if segment.is_fixed else ()),
@@ -888,7 +888,7 @@ def translate_legacy_state(
             )
 
     assembly_payloads: list[dict[str, Any]] = []
-    occurrences: list[Occurrence] = []
+    occurrences: list[SegmentPlacement] = []
     legacy_assemblies: list[LegacyAssembly] = []
     for assembly_name in assembly_names:
         chain_ids = chain_ids_for_oligo(assembly_name)
@@ -952,7 +952,7 @@ def translate_legacy_state(
                         index_map,
                     )
                 )
-                occurrence = Occurrence(
+                occurrence = SegmentPlacement(
                     identity=occurrence_identity,
                     state=state,
                     assembly=assembly_name,
@@ -1203,7 +1203,7 @@ class LegacyContext:
                 segment.ptm_dict = {}
                 segment.is_fixed = bool(payload.get("is_fixed", True))
             else:
-                if not isinstance(new.value, Polymer):
+                if not isinstance(new.value, SequenceEntity):
                     raise UnsupportedLegacyState(
                         f"polymer variable {variable_id!r} cannot accept chemical state"
                     )
@@ -1425,7 +1425,7 @@ def project_assembly_dependencies(
         assignment.variable: _assignment_stamp(assignment)
         for assignment in candidate.assignments
     }
-    grouped: dict[str, list[Occurrence]] = {}
+    grouped: dict[str, list[SegmentPlacement]] = {}
     for occurrence in system.occurrences:
         if selected is not None and occurrence.assembly not in selected:
             continue
@@ -1791,7 +1791,7 @@ def scores_to_evidence(
             "Artifact conversion before producing Evidence"
         )
 
-    occurrences_by_assembly: dict[str, tuple[Occurrence, ...]] = {}
+    occurrences_by_assembly: dict[str, tuple[SegmentPlacement, ...]] = {}
     for occurrence in system.occurrences:
         occurrences_by_assembly.setdefault(occurrence.assembly, [])
         occurrences_by_assembly[occurrence.assembly] += (occurrence,)

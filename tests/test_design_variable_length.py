@@ -14,7 +14,7 @@ from astrolabe.design.legacy import (
 from astrolabe.design.native_mutation import NativeMutationOperation, UnsupportedNativeMutation
 from astrolabe.design.store import DataStore, JSONCodec, design_codec
 from astrolabe.design.types import (
-    Assignment, Chemical, Domain, Polymer, Proposal, Sample,
+    Assignment, Chemical, EditSpace, SequenceEntity, Proposal, Sample,
     key_for, make_candidate, make_system, manifest,
 )
 from astrolabe.mutators.rfd4_types import ChainSpec, GeneratedStructure, GenerationResult
@@ -43,7 +43,7 @@ def state(*, bounds=(2, 8)):
 
 def edit(s, sequence, *, base=None):
     return s.translation.system.edit(base or s.translation.candidate,
-        (Assignment("A_1", Polymer("protein", tuple(sequence), ())),), data=s.data)
+        (Assignment("A_1", SequenceEntity("protein", tuple(sequence), ())),), data=s.data)
 
 
 def capture(s):

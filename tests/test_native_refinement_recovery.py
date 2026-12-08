@@ -110,11 +110,11 @@ def _draw(recorder: Recorder, stage: str, **fields) -> tuple[float, float]:
 
 
 def _label(candidate) -> str:
-    from astrolabe.design.types import Polymer
+    from astrolabe.design.types import SequenceEntity
 
     tokens = []
     for assignment in candidate.assignments:
-        if isinstance(assignment.value, Polymer):
+        if isinstance(assignment.value, SequenceEntity):
             tokens.extend(assignment.value.tokens)
     return "".join(tokens)
 
