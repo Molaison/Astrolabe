@@ -29,10 +29,10 @@ from astrolabe.profiling import event as profile_event, span
 
 from .branch_owner import NativeBranchTrial
 from .branch_types import BranchAction, BranchEvent, BranchProposal, branch_codec
-from .native_refinement import NativeRefinementResult
-from .native_refinement_runtime import (
+from .native_refinement import (
     DurableMeasurementRequest,
     DurableNativeRefinementOwner,
+    NativeRefinementResult,
     RawPredictionReceipt,
     _RAW_PREDICTION_CODEC,
     _SCORE_RECEIPT_CODEC,
@@ -181,7 +181,7 @@ class _PredictionPool:
 
     def _advance_one(self):
         from .continuation import TransportWait
-        from .native_refinement_runtime import DurableProposalRequest
+        from .native_refinement import DurableProposalRequest
         runtime = self.owner.runtime
         if self._live is None:
             if not self._proposals:

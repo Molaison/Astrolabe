@@ -715,9 +715,6 @@ def _rna_source_content(selected_config):
             "source/extra/native_support": design / "native_support.py",
             "source/extra/native_scores": design / "native_scores.py",
             "source/extra/native_refinement": design / "native_refinement.py",
-            "source/extra/native_refinement_runtime": (
-                design / "native_refinement_runtime.py"
-            ),
             "source/extra/configured_refinement": (
                 design / "configured_refinement.py"
             ),

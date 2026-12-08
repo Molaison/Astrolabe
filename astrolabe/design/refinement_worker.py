@@ -30,9 +30,8 @@ from typing import Any
 from astrolabe.profiling import profiled
 
 from .legacy import LEGACY_REFERENCE_CODECS, LegacyContext
-from .native_refinement import REFINEMENT_REFERENCE_CODECS
+from .native_refinement import REFINEMENT_REFERENCE_CODECS, ScoreReceipt, _SCORE_RECEIPT_CODEC
 from .native_scores import NATIVE_SCORES_ENVELOPE_CODEC, _write_exact, restore_scores, snapshot_scores
-from .native_refinement_runtime import ScoreReceipt, _SCORE_RECEIPT_CODEC
 from .retention import PersistenceLayout
 from .runtime import ContractConflict, OutcomeUnknown
 from .store import ArrayCodec, DataStore, JSONCodec, design_codec

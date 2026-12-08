@@ -20,7 +20,7 @@ from astrolabe.core import global_config
 from astrolabe.design import refinement_worker as worker
 from astrolabe.design.legacy import LegacyContext
 from astrolabe.design.native_scores import restore_scores
-from astrolabe.design.native_refinement_runtime import _SCORE_RECEIPT_CODEC
+from astrolabe.design.native_refinement import _SCORE_RECEIPT_CODEC
 from astrolabe.design.runtime import ContractConflict, OutcomeUnknown
 from astrolabe.design.store import DataStore, design_codec
 from astrolabe.design.types import Assignment, Blob, Key, SequenceEntity

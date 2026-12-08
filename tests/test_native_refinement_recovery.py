@@ -19,15 +19,13 @@ from astrolabe.design.branch_types import (
 from astrolabe.design.branching import BranchingPolicy
 from astrolabe.design.legacy import LegacyContext
 from astrolabe.design.native_refinement import (
+    DurableMeasurementRequest,
+    DurableNativeRefinementOwner,
     NativeMeasurement,
     NativeProposal,
     NativeRefinementSpec,
-    run_native_refinement,
-)
-from astrolabe.design.native_refinement_runtime import (
-    DurableMeasurementRequest,
-    DurableNativeRefinementOwner,
     _SCORE_RECEIPT_CODEC,
+    run_native_refinement,
 )
 from astrolabe.design.native_scores import restore_scores
 from astrolabe.design.runtime import ContractConflict, OutcomeUnknown, Runtime

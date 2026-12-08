@@ -333,7 +333,7 @@ def _events(path: Path) -> list[dict]:
 
 
 def test_stateful_mutator_resume_restores_next_proposal_without_reconsumption(tmp_path, monkeypatch):
-    from astrolabe.design.native_refinement_runtime import DurableNativeRefinementOwner
+    from astrolabe.design.native_refinement import DurableNativeRefinementOwner
 
     original_mutate = _FakeMutator.mutate
     def mutate(self, protomers, scores, runtime_config):
@@ -517,7 +517,7 @@ def test_outdir_resume_after_completed_child_measurement_does_not_replay_models(
     tmp_path,
     monkeypatch,
 ):
-    from astrolabe.design.native_refinement_runtime import DurableNativeRefinementOwner
+    from astrolabe.design.native_refinement import DurableNativeRefinementOwner
 
     original_terminal = DurableNativeRefinementOwner._terminal
     crashed = False

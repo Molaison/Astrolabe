@@ -384,7 +384,7 @@ def test_isolated_score_owner_uses_fresh_real_poses_then_cleans_them(tmp_path):
     """Two actual CPU Rosetta structures pass through the isolated Score owner."""
     import pyrosetta
     from astrolabe.design.refinement_worker import _Worker
-    from astrolabe.design.native_refinement_runtime import _SCORE_RECEIPT_CODEC
+    from astrolabe.design.native_refinement import _SCORE_RECEIPT_CODEC
     from astrolabe.design.native_scores import restore_scores, snapshot_scores
     from astrolabe.design.store import design_codec
     from astrolabe.model_execution import capture_random_state

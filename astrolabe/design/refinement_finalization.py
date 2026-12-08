@@ -29,8 +29,11 @@ from .configured_refinement import (
 )
 from .control_journal import _CHECKPOINT
 from .io import atomic_json
-from .native_refinement import NativeRefinementOwner, NativeRefinementResult
-from .native_refinement_runtime import _REFERENCE_CODECS
+from .native_refinement import (
+    NativeRefinementOwner,
+    NativeRefinementResult,
+    _REFERENCE_CODECS,
+)
 from .native_support import ModelInitializationRequest, ModelReady
 from .refinement_worker import _Worker, _blob as _worker_blob
 from .retention import PersistenceLayout
@@ -119,7 +122,7 @@ def _reject_unverifiable_rna(source, rows, data, verify, checkpoint):
     from astrolabe.rna_prepared import (
         RNA_PREPARED_CODEC, RNA_PROVENANCE_CODEC, read_rna_prepared,
     )
-    from .native_refinement_runtime import RawPredictionReceipt
+    from .native_refinement import RawPredictionReceipt
     from .native_scores import restore_scores
 
     data.register(_RNA_PREPARED_CODEC)
@@ -431,7 +434,7 @@ def _validate(source, output, connection):
     # Record the actual exporting code, separately from historical run provenance.
     tool_files = [Path(__file__), Path(__file__).parents[1] / "cli.py"]
     tool_files += [Path(__file__).with_name(name + ".py") for name in (
-        "branching", "branch_types", "store", "native_refinement", "native_refinement_runtime",
+        "branching", "branch_types", "store", "native_refinement",
         "native_scores", "refinement_worker", "configured_refinement", "control_journal")]
     receipt = dict(
         schema="astrolabe.refinement-finalization/v1", **source_fields,

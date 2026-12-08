@@ -18,8 +18,11 @@ from astrolabe.design.branch_types import BranchAction, BranchEvent, BranchJob, 
 from astrolabe.design.branching import BranchingPolicy
 from astrolabe.design.composition import ControlRun
 from astrolabe.design.native_scores import snapshot_scores
-from astrolabe.design.native_refinement import NativeMeasurement
-from astrolabe.design.native_refinement_runtime import ScoreReceipt, _SCORE_RECEIPT_CODEC
+from astrolabe.design.native_refinement import (
+    NativeMeasurement,
+    ScoreReceipt,
+    _SCORE_RECEIPT_CODEC,
+)
 from astrolabe.design.parallel_refinement import ParallelRefinementOwner, _PredictionPool, _ScoreHandoff
 from astrolabe.design.store import DataStore, JSONCodec, design_codec
 from astrolabe.design.types import History, Key, key_for
