@@ -313,84 +313,84 @@
     },
     {
       "parameter": "protein_beam.width",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_width"
       ]
     },
     {
       "parameter": "protein_beam.proposals_per_parent",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_proposals_per_parent"
       ]
     },
     {
       "parameter": "protein_beam.max_evaluations",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_max_evaluations"
       ]
     },
     {
       "parameter": "protein_beam.max_generations",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_max_generations"
       ]
     },
     {
       "parameter": "protein_beam.max_total_mutations",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_max_total_mutations"
       ]
     },
     {
       "parameter": "protein_beam.proposal_batch_size",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_proposal_batch_size"
       ]
     },
     {
       "parameter": "protein_beam.selection",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_selection"
       ]
     },
     {
       "parameter": "protein_beam.holes_ranking",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_holes_ranking"
       ]
     },
     {
       "parameter": "protein_beam.af3_call_budget",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_budget_zero"
       ]
     },
     {
       "parameter": "protein_beam.gates.root_metric_max_ratio.missing",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_gate_metric"
       ]
     },
     {
       "parameter": "protein_beam.workers",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_workers"
       ]
     },
     {
       "parameter": "protein_beam.in_flight",
-      "source": "astrolabe/protein_beam.py:validate_config;run_beam",
+      "source": "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
       "case_ids": [
         "task.invalid_beam_in_flight"
       ]

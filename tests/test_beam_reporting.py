@@ -4,14 +4,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from astrolabe.protein_beam import METRICS, export_results
-from astrolabe.protein_beam_recovery import _verify_exports
+from astrolabe.design.beam.protein_beam import METRICS, export_results
+from astrolabe.design.beam.protein_beam_recovery import _verify_exports
 
 
 def test_canonical_protein_beam_preserves_main_shared_controls(tmp_path, monkeypatch):
     from omegaconf import OmegaConf
     from astrolabe.design.repeats import RepeatRun
-    import astrolabe.protein_beam as beam
+    import astrolabe.design.beam.protein_beam as beam
 
     cfg = OmegaConf.create(dict(
         task_name='cpu-routing', seed=11, repeats=1, out_dir=str(tmp_path / 'configured'),

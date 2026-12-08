@@ -1,6 +1,6 @@
 """Protein interface beam search with isolated CPU workers and one AF3 GPU owner.
 
-Run ``python -m astrolabe.protein_beam --config case.yaml --out output``.
+Run ``python -m astrolabe.design.beam.protein_beam --config case.yaml --out output``.
 Configs may inherit repository task defaults through Hydra's ``defaults`` list;
 existing standalone configs remain supported.
 Only the owner sees CUDA. Workers use the native evaluator, mutator and LossEngine.
@@ -315,7 +315,7 @@ def validate_config(cfg):
         raise ValueError('Unknown protein beam selection policy')
     if str(settings.get('holes_ranking','raw_sum')) not in {'raw_sum','per_atom'}:
         raise ValueError('Unknown holes ranking definition')
-    from astrolabe.protein_beam_calibration import calibration_enabled
+    from astrolabe.design.beam.protein_beam_calibration import calibration_enabled
     automatic_root = calibration_enabled(cfg)
     if automatic_root:
         policy = settings.root_calibration
@@ -637,7 +637,7 @@ def run_configured_branching(cfg, repeat):
 @profiled("beam.worker_init")
 def worker_init(config_yaml, output, socket_path):
     global _RUNTIME
-    from astrolabe.protein_beam_contract import protect_worker_lifetime
+    from astrolabe.design.beam.protein_beam_contract import protect_worker_lifetime
     protect_worker_lifetime()
     # Set before importing native modules, JAX or torch. The owner keeps the GPU env.
     os.environ.update(CUDA_VISIBLE_DEVICES="", JAX_PLATFORMS="cpu", GH_CUDA_PREINITIALIZE="0",
@@ -684,7 +684,7 @@ def worker_init(config_yaml, output, socket_path):
     with open_dict(cfg):
         cfg.homologies.B = target_spec
     runtime_context = resolve_runtime_context()
-    from astrolabe.protein_beam_inputs import preserve_fixed_target_homology
+    from astrolabe.design.beam.protein_beam_inputs import preserve_fixed_target_homology
     preserve_fixed_target_homology(cfg, runtime_context.design_state.protomers["B"])
     runtime_context.current_run_state.num_tokens = {
         "AB": sum(p.length for p in runtime_context.design_state.protomers.values())
@@ -729,7 +729,7 @@ def worker_task(task):
     os.environ["PH_TRAJECTORY_ID"] = f"{cfg.get('task_name', 'protein_beam')}:candidate_{task['id']}"
     if task["kind"] == "proposal":
         if task.get("parent_artifacts"):
-            from astrolabe.protein_beam_contract import verify_native_artifacts
+            from astrolabe.design.beam.protein_beam_contract import verify_native_artifacts
             verify_native_artifacts(task["parent_artifacts"])
         with open(task["snapshot"], "rb") as handle:
             parent_scores = pickle.load(handle)
@@ -751,7 +751,7 @@ def worker_task(task):
             raise ValueError("Proposal violated its interface selector or mutation budget")
         result = dict(task, sequence=sequence, changed_positions=changed, selected_positions=sorted(selected),
                       proposal_seed=int(task["seed"]), proposal_s=time.time()-start)
-        from astrolabe.protein_beam_policy import sequence_rejections
+        from astrolabe.design.beam.protein_beam_policy import sequence_rejections
         root_sequence=''.join(str(cfg.seqs.A).replace('+','').split())
         reasons=sequence_rejections(sequence,before,root_sequence,list(cfg.exclude_AA),
                                     cfg.protein_beam.get('max_total_mutations'))
@@ -769,7 +769,7 @@ def worker_task(task):
                 scores=pickle.load(handle)
         else:
             if cfg.protein_beam.get('af3_call_budget'):
-                from astrolabe.protein_beam_budget import claim_call
+                from astrolabe.design.beam.protein_beam_budget import claim_call
                 claim_call(cfg.protein_beam.af3_call_budget,task)
             from astrolabe.evaluators.contract import EvaluationRequest
             inputs = construct_standard_input(["AB"], int(task["seed"]))
@@ -803,7 +803,7 @@ def worker_task(task):
         from astrolabe.evaluators.contract import Axis
         scores.residue_pair.publish("pae", "AB", matrices, unit="angstrom",
                                     axes=(Axis("unmapped_position"), Axis("unmapped_position")))
-        from astrolabe.protein_beam_geometry import verify_prediction_sequences
+        from astrolabe.design.beam.protein_beam_geometry import verify_prediction_sequences
         verify_prediction_sequences(scores.complex_paths['AB'],task['sequence'],runtime_context.design_state.protomers['B'].sequence)
         scores.complex_poses = ComplexPoses.construct_complex_poses(scores)
         scores.collect_interface_holes_details=str(cfg.protein_beam.get('holes_ranking','raw_sum'))=='per_atom'
@@ -841,13 +841,13 @@ def worker_task(task):
                     "availability": "unavailable", "raw": None,
                     "reason": "rescore or request without an explicit native sample dispatch binding",
                 }
-        from astrolabe.protein_beam_contract import native_artifact_manifest
+        from astrolabe.design.beam.protein_beam_contract import native_artifact_manifest
         result['native_artifacts'] = native_artifact_manifest(result)
         if scores.collect_interface_holes_details:
             result['holes']=scores._interface_holes_details['AB']
         if (cfg.protein_beam.get('gates') or {}).get('geometry_max'):
-            from astrolabe.protein_beam_geometry import pose_geometry
-            from astrolabe.protein_beam_calibration import geometry_root
+            from astrolabe.design.beam.protein_beam_geometry import pose_geometry
+            from astrolabe.design.beam.protein_beam_calibration import geometry_root
             root_path = geometry_root(cfg, output, task, result['structure_path'])
             result['geometry']=pose_geometry(str(cfg.case_input.structure),result['structure_path'],root_path)
         atomic_json(directory/"result.json", result)
@@ -977,7 +977,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
     socket_path = str(Path(str(socket_path)).expanduser().resolve())
     if cfg.get("search") is not None:
         _configured_branching_execution(cfg, socket_path=socket_path)
-    from astrolabe.protein_beam_policy import pareto_select, candidate_rejections
+    from astrolabe.design.beam.protein_beam_policy import pareto_select, candidate_rejections
     holes_ranking = controls["holes_ranking"]
     selection=(lambda candidates,width:pareto_select(candidates,width,holes_ranking)) if controls["selection"]=='pareto' else select_beam
     gates=settings.get('gates') or {}
@@ -1005,7 +1005,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
             retry_interrupted=retry_interrupted,
         )
         replay_config_yaml = OmegaConf.to_yaml(replay_config, resolve=False)
-        from astrolabe.protein_beam_contract import scientific_contract
+        from astrolabe.design.beam.protein_beam_contract import scientific_contract
         contract_cfg = _scientific_contract_config(cfg)
         contract, digest = scientific_contract(contract_cfg)
         checkpoint = output/"beam_state.json"
@@ -1015,7 +1015,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
             reference=settings.get('root_parity_reference')
             root=next((r for r in state['records'] if r['id']==0 and r['status']=='done'),None)
             if root_verified:return
-            from astrolabe.protein_beam_calibration import calibration_enabled, calibrate_root, verify_calibrated_state
+            from astrolabe.design.beam.protein_beam_calibration import calibration_enabled, calibrate_root, verify_calibrated_state
             if calibration_enabled(cfg):
                 root = verify_calibrated_state(cfg, output, state)
                 if root is None:return
@@ -1028,7 +1028,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                 root_verified=True
                 return
             if not reference or root is None:return
-            from astrolabe.protein_beam_root_parity import root_parity
+            from astrolabe.design.beam.protein_beam_root_parity import root_parity
             evidence=root_parity(root,str(reference))
             atomic_json(output/'root_parity.json',evidence)
             if not evidence['passed']:
@@ -1042,7 +1042,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
             state = json.loads(checkpoint.read_text())
             previous_service_socket = state.get("service_socket")
             if state["status"] == "complete":
-                from astrolabe.protein_beam_recovery import validate_completed_beam
+                from astrolabe.design.beam.protein_beam_recovery import validate_completed_beam
                 state = validate_completed_beam(
                     cfg,
                     output,
@@ -1074,7 +1074,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                                 task.update(record)
                     else:
                         native = json.loads(result_path.read_text())
-                        from astrolabe.protein_beam_calibration import calibration_enabled, validate_native_result
+                        from astrolabe.design.beam.protein_beam_calibration import calibration_enabled, validate_native_result
                         if calibration_enabled(cfg):
                             validate_native_result(record, native, output)
                         record.update(native)
@@ -1090,7 +1090,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
             state["pending"] = [dict(id=0, kind="evaluate", generation=0, parent_id=None,
                                      sequence=sequence, seed=seed, status="pending")]
             if settings.get('initial_state'):
-                from astrolabe.protein_beam_seeds import load_root
+                from astrolabe.design.beam.protein_beam_seeds import load_root
                 root=load_root(cfg,str(settings.initial_state),contract)
                 root.update(kind='rescore',status='pending')
                 root['total_mutations']=0
@@ -1099,7 +1099,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
             atomic_json(checkpoint, state)
         previous_service_socket = locals().get("previous_service_socket", state.get("service_socket"))
         verify_root_context(state)
-        from astrolabe.protein_beam_calibration import calibration_enabled
+        from astrolabe.design.beam.protein_beam_calibration import calibration_enabled
         if calibration_enabled(cfg) and root_verified and not state.get('generation_work') and not state['pending']:
             mark_candidates(state)
             state['beam'] = selection(state['records'], width)
@@ -1144,7 +1144,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                         snapshot=parent["snapshot"], parent_id=job.parent.id,
                         generation=job.generation, seed=job.seed)
                     if parent.get("native_artifacts"):
-                        from astrolabe.protein_beam_contract import verify_native_artifacts
+                        from astrolabe.design.beam.protein_beam_contract import verify_native_artifacts
                         verify_native_artifacts(parent["native_artifacts"])
                         task["parent_artifacts"] = parent["native_artifacts"]
                     return _native_request_record(task)
@@ -1165,11 +1165,11 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                         tuple(raw.get("proposal_rejections", ())))
                 if raw.get("status") != "done":
                     raise ValueError("Native evaluator returned a non-terminal record")
-                from astrolabe.protein_beam_calibration import validate_native_result
+                from astrolabe.design.beam.protein_beam_calibration import validate_native_result
                 validate_native_result(trial.task_record(job), raw, output,
                     require_geometry=bool(gates.get("geometry_max")), require_holes=holes_ranking == "per_atom")
                 if raw.get("native_artifacts"):
-                    from astrolabe.protein_beam_contract import verify_native_artifacts
+                    from astrolabe.design.beam.protein_beam_contract import verify_native_artifacts
                     verify_native_artifacts(raw["native_artifacts"])
                 state["records"] = [r for r in state["records"] if r["id"] != raw["id"]] + [raw]
                 state["records"].sort(key=lambda record: record["id"])
@@ -1185,7 +1185,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                     return None
                 raw = json.loads(result_file.read_text())
                 if job.phase == "evaluate":
-                    from astrolabe.protein_beam_calibration import validate_native_result
+                    from astrolabe.design.beam.protein_beam_calibration import validate_native_result
                     validate_native_result(task, raw, output,
                         require_geometry=bool(gates.get("geometry_max")), require_holes=holes_ranking == "per_atom")
                 return raw
@@ -1194,7 +1194,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                 policy = settings.get("af3_call_budget")
                 if job.phase != "evaluate" or not policy:
                     return task
-                from astrolabe.protein_beam_budget import reserve_calls
+                from astrolabe.design.beam.protein_beam_budget import reserve_calls
                 admitted, refused = reserve_calls(policy, [task])
                 return admitted[0] if admitted else None
 
@@ -1301,7 +1301,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
 
 def pareto_retention_export(state, holes_ranking):
     """Derive the complete existing archive and its original Raw coverage."""
-    from astrolabe.protein_beam_policy import pareto_select
+    from astrolabe.design.beam.protein_beam_policy import pareto_select
     from astrolabe.design.types import key_for
 
     archive = pareto_select(copy.deepcopy(state["records"]), len(state["records"]), holes_ranking,

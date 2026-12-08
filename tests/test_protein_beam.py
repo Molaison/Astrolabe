@@ -6,8 +6,8 @@ import math
 import numpy as np
 import pytest
 from branching_test_support import native_control_assets
-from astrolabe.protein_beam import METRICS, select_beam, load_config
-from astrolabe.protein_beam_inputs import preserve_fixed_target_homology
+from astrolabe.design.beam.protein_beam import METRICS, select_beam, load_config
+from astrolabe.design.beam.protein_beam_inputs import preserve_fixed_target_homology
 
 pytestmark = pytest.mark.usefixtures("native_control_assets")
 
@@ -17,8 +17,8 @@ def candidate(i,seq,score):
 
 
 def completed_native(output,cfg,task):
-    from astrolabe.protein_beam_budget import claim_call
-    from astrolabe.protein_beam_contract import native_artifact_manifest
+    from astrolabe.design.beam.protein_beam_budget import claim_call
+    from astrolabe.design.beam.protein_beam_contract import native_artifact_manifest
 
     if cfg.protein_beam.get('af3_call_budget') and task.get('af3_call_token'):
         claim_call(cfg.protein_beam.af3_call_budget, task)

@@ -27,7 +27,7 @@ _RUN_OUTPUT_PATHS = frozenset({
 
 
 def _sha(path):
-    from astrolabe.protein_beam_contract import content_sha256
+    from astrolabe.design.beam.protein_beam_contract import content_sha256
     return content_sha256(path)
 
 
@@ -100,7 +100,7 @@ def _homology_payload(specification):
 def inspect_case(path, homology_path, proteins, target_chain=None, binder_chain=None, *, record_hash=True):
     """Validate identity and homology for every case before issuing any AF3 call."""
     import numpy as np
-    from astrolabe.protein_beam_inputs import preserve_fixed_target_homology
+    from astrolabe.design.beam.protein_beam_inputs import preserve_fixed_target_homology
     model, sequences = _read_structure(path)
     if target_chain is not None and target_chain not in sequences:
         raise ValueError(f'{path.name}: target chain {target_chain!r} is absent')
@@ -182,7 +182,7 @@ def _interface_inputs(input_path, target_homology, budget):
 
 def _case_config(name, info, output, budget):
     from omegaconf import open_dict
-    from astrolabe.protein_beam import load_config, validate_config
+    from astrolabe.design.beam.protein_beam import load_config, validate_config
 
     task_path = Path(__file__).resolve().parents[2] / 'config/interface.yaml'
     cfg = load_config(task_path)
@@ -259,7 +259,7 @@ def _run_interface_cpu(*, input_path, target_homology, output_root, gpu_environm
                        target_chain=None, binder_chain=None, resume=False,
                        retry_interrupted=False, prepare_only=False, budget=None):
     """Prepare validated data inputs and run independent native beams in order."""
-    from astrolabe.protein_beam import atomic_json, load_config, run_beam
+    from astrolabe.design.beam.protein_beam import atomic_json, load_config, run_beam
     _validate_resume_options(resume, retry_interrupted)
     output = Path(output_root).expanduser().resolve()
     plan, artifacts = _prepare(input_path, target_homology, output, target_chain, binder_chain, budget)
@@ -306,7 +306,7 @@ def _run_interface_cpu(*, input_path, target_homology, output_root, gpu_environm
         configurations = [(case, load_config(output / case['config'])) for case in plan['cases']]
         states = [(case, cfg, _beam_state(output / case['output'])) for case, cfg in configurations]
         if resume:
-            from astrolabe.protein_beam_recovery import validate_completed_beam
+            from astrolabe.design.beam.protein_beam_recovery import validate_completed_beam
             for case, cfg, state in states:
                 if _state_complete(state):
                     validate_completed_beam(

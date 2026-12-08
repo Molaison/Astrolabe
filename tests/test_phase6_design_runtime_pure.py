@@ -38,7 +38,7 @@ MIGRATED_FILES = (
     "astrolabe/design/portable_native_math.py",
     "astrolabe/design/trajectory_recovery.py",
     "astrolabe/posthoc/hipae.py",
-    "astrolabe/protein_beam.py",
+    "astrolabe/design/beam/protein_beam.py",
     "astrolabe/run_config_lifecycle.py",
 )
 
@@ -475,7 +475,7 @@ def test_hipae_initialize_protomers_returns_scoped_active_runtime_context(monkey
 
 def test_protein_beam_worker_task_resolves_scoped_runtime_context(monkeypatch, tmp_path):
     import pickle
-    from astrolabe import protein_beam
+    from astrolabe.design.beam import protein_beam
     from astrolabe.design import legacy as design_legacy
 
     scoped, ctx = _new_scoped_context(tmp_path)

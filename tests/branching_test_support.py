@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-import astrolabe.protein_beam as beam
+import astrolabe.design.beam.protein_beam as beam
 from astrolabe.design.branch_execution import BranchExecutor
 from astrolabe.design.branch_types import (
     BranchAction,

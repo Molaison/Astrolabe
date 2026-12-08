@@ -26,10 +26,10 @@ from astrolabe.evaluators.structure_output import publish_source_structures
 from astrolabe.posthoc.collect import collect_scores
 from astrolabe.posthoc.db import get_meta, iter_records, owned_db
 from astrolabe.posthoc.filtering import filter_structures, iter_selected_rows
-from astrolabe.protein_beam import (
+from astrolabe.design.beam.protein_beam import (
     METRICS, capture_pareto_native_samples, export_results, publish_pareto_sample_binding,
 )
-from astrolabe.protein_beam_recovery import _verify_exports
+from astrolabe.design.beam.protein_beam_recovery import _verify_exports
 
 
 def write_csv(path, rows):

@@ -224,7 +224,7 @@ def _execute(
     )
     from astrolabe.evaluators.af3_lifecycle import OwnedAF3
     from astrolabe.structure_processors.interface import cpu_coordinator_environment
-    from astrolabe.protein_beam import run_beam
+    from astrolabe.design.beam.protein_beam import run_beam
 
     with cpu_coordinator_environment() as gpu_environment:
         owner = OwnedAF3(cfg, paths["service"], gpu_environment)

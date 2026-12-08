@@ -364,7 +364,7 @@ def dispatch_selected_search(cfg: Any, repeat: Any) -> bool:
 
         result = run_configured_refinement(cfg, repeat)
     elif algorithm is SearchAlgorithm.PROTEIN_BEAM:
-        from astrolabe.protein_beam import run_configured_branching
+        from astrolabe.design.beam.protein_beam import run_configured_branching
 
         result = run_configured_branching(cfg, repeat)
     elif algorithm is SearchAlgorithm.RNA_BEAM:

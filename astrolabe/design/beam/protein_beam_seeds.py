@@ -6,7 +6,7 @@ from pathlib import Path
 
 def load_root(cfg, source_state, contract):
     from omegaconf import OmegaConf
-    from astrolabe.protein_beam_contract import content_sha256
+    from astrolabe.design.beam.protein_beam_contract import content_sha256
     path=Path(source_state).resolve()
     prior=json.loads(path.read_text())
     if prior['status']!='complete' or not prior['budget_complete']:
@@ -34,7 +34,7 @@ def load_root(cfg, source_state, contract):
         audit=json.loads(Path(str(cfg.protein_beam.initial_state_audit)).read_text())
         if audit['status']!='passed' or audit['base_commit']!=str(identity.base_commit) or audit['current_source_sha256']!=previous['source_sha256']:
             raise ValueError('Root historical source identity is not established')
-        package=Path(__file__).resolve().parent.parent
+        package=Path(__file__).resolve().parents[3]
         required={'astrolabe/losses/confidence.py','astrolabe/evaluators/wrappers/alphafold3.py',
                   'astrolabe/evaluators/af3_service.py','astrolabe/core/folding_input.py'}
         if not required<=set(identity.file_sha256):

@@ -12,7 +12,7 @@ from omegaconf import open_dict
 
 from astrolabe.evaluators import af3_lifecycle as lifecycle
 from astrolabe.evaluators.inference_service import call
-from astrolabe.protein_beam import load_config
+from astrolabe.design.beam.protein_beam import load_config
 
 TASK=Path(__file__).resolve().parents[1]/'config/interface.yaml'
 FAKE='''
@@ -130,7 +130,7 @@ def _blocked_startup_worker(marker):
 @pytest.mark.parametrize('error_type', [RuntimeError, KeyboardInterrupt])
 def test_abort_before_ready_reaps_real_owner_and_cpu_pool(delayed_owner, tmp_path, error_type):
     import multiprocessing as mp
-    from astrolabe.protein_beam import controlled_pool
+    from astrolabe.design.beam.protein_beam import controlled_pool
     owner, gate = delayed_owner
     marker = tmp_path / 'cpu-worker-started'
     with pytest.raises(error_type, match='abort during startup'):
@@ -181,8 +181,8 @@ mark('service_ready',socket=sys.argv[1]);time.sleep(600)
 
 def test_batch_auto_starts_one_model_and_completed_resume_starts_none(tmp_path,monkeypatch,fake_command,interface_inputs):
     from astrolabe.structure_processors.interface import run_interface
-    import astrolabe.protein_beam as beam
-    import astrolabe.protein_beam_recovery as recovery
+    import astrolabe.design.beam.protein_beam as beam
+    import astrolabe.design.beam.protein_beam_recovery as recovery
     # This test stubs the scientific run/checkpoint, so stub its paired recovery
     # validation as well. Production integrity validation stays unchanged.
     recovered=[]
@@ -242,7 +242,7 @@ def test_killed_coordinator_owner_exits_and_stale_socket_is_recoverable(tmp_path
     script=f'''
 import json,os,time,sys
 from pathlib import Path
-from astrolabe.protein_beam import load_config
+from astrolabe.design.beam.protein_beam import load_config
 from astrolabe.evaluators import af3_lifecycle as lifecycle
 lifecycle._owner_command=lambda config,socket,python_bin=None:[python_bin or sys.executable,'-u','-c',{FAKE!r},str(socket)]
 owner=lifecycle.OwnedAF3(load_config({str(TASK)!r}),{str(output)!r},os.environ)

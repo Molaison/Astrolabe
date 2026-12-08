@@ -184,7 +184,7 @@ def _prediction_evidence(result_path: Path) -> dict[str, Any]:
     scores_path = result_path.parent / "scores.pkl"
     with scores_path.open("rb") as stream:
         scores = pickle.load(stream)
-    from astrolabe.protein_beam_root_parity import _atoms, _confidence, _digest
+    from astrolabe.design.beam.protein_beam_root_parity import _atoms, _confidence, _digest
 
     structure = Path(result["structure_path"])
     normalized = _normalize(scores)
@@ -304,7 +304,7 @@ def _prepare_public_config(
 ) -> tuple[Any, dict[str, Any]]:
     from omegaconf import OmegaConf, open_dict
 
-    from astrolabe.protein_beam import load_config
+    from astrolabe.design.beam.protein_beam import load_config
 
     plan = json.loads((public_root / "interface_plan.json").read_text())
     if len(plan.get("cases", [])) != 1:
@@ -392,7 +392,7 @@ def _prepare(
     plan = json.loads((public_root / "interface_plan.json").read_text())
     if len(plan.get("cases", [])) != 1:
         raise SHARED.AcceptanceError("public prepare-only did not produce one case")
-    from astrolabe.protein_beam import load_config
+    from astrolabe.design.beam.protein_beam import load_config
 
     cfg = load_config(public_root / plan["cases"][0]["config"])
     from astrolabe.component_config import merge_component_config
@@ -535,7 +535,7 @@ def _execute(
     )
     from astrolabe.evaluators.af3_lifecycle import OwnedAF3
     from astrolabe.structure_processors.interface import cpu_coordinator_environment
-    from astrolabe.protein_beam import run_beam
+    from astrolabe.design.beam.protein_beam import run_beam
 
     with cpu_coordinator_environment() as gpu_environment:
         owner = OwnedAF3(cfg, baseline_service_root, gpu_environment)

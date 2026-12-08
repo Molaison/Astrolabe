@@ -152,7 +152,7 @@ def _search_facts(cfg, algorithm, repeat):
             add("search / MCTS tree state",
                 "Each successful evaluation adds an explicit parent-child edge; UCT uses accumulated native scores and backpropagated visit counts.")
     elif algorithm == SearchAlgorithm.PROTEIN_BEAM:
-        from astrolabe.protein_beam import execution_plan_settings
+        from astrolabe.design.beam.protein_beam import execution_plan_settings
 
         settings = execution_plan_settings(cfg)
         add("protein_beam.execution_plan_settings / select_beam / pareto_select",

@@ -72,7 +72,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -86,7 +86,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -100,7 +100,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -114,7 +114,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -128,7 +128,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -142,7 +142,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -156,7 +156,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -170,7 +170,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -184,7 +184,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -198,7 +198,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -212,7 +212,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -226,7 +226,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -240,7 +240,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -254,7 +254,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -268,7 +268,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -282,7 +282,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -296,7 +296,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -310,7 +310,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -324,7 +324,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -338,7 +338,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -352,7 +352,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -366,7 +366,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -380,7 +380,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -554,7 +554,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -568,7 +568,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -582,7 +582,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -596,7 +596,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -610,7 +610,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -624,7 +624,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -638,7 +638,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -652,7 +652,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -666,7 +666,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -680,7 +680,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -694,7 +694,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -708,7 +708,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -722,7 +722,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -1513,7 +1513,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/protein_beam.py:validate_config;run_beam",
+        "astrolabe/design/beam/protein_beam.py:validate_config;run_beam",
         "astrolabe/design/quotas.py:reserve_calls",
         "config/binder_interface_beam.yaml:protein_beam"
       ]
@@ -1592,7 +1592,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -1606,7 +1606,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -1620,7 +1620,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -1634,7 +1634,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -1648,7 +1648,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -1662,7 +1662,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -1676,7 +1676,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -1690,7 +1690,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -1704,7 +1704,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
-        "astrolabe/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
+        "astrolabe/design/beam/protein_beam.py:_configured_branching_execution;_execution_int;_execution_bool",
         "config/binder_interface_beam.yaml:search"
       ]
     },
@@ -3013,7 +3013,7 @@
       ],
       "valid_control": "valid_execution_bound.yaml",
       "source": [
-        "astrolabe/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
+        "astrolabe/design/beam/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
         "config/binder_interface_beam.yaml:search.execution"
       ]
     },
@@ -3026,7 +3026,7 @@
       ],
       "valid_control": "valid_execution_unbound_composition.yaml",
       "source": [
-        "astrolabe/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
+        "astrolabe/design/beam/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
         "config/binder_interface_beam.yaml:search.execution"
       ],
       "dry_run": true
@@ -3040,7 +3040,7 @@
       ],
       "valid_control": "valid_execution_bound.yaml",
       "source": [
-        "astrolabe/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
+        "astrolabe/design/beam/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
         "config/binder_interface_beam.yaml:search.execution"
       ]
     },
@@ -3053,7 +3053,7 @@
       ],
       "valid_control": "valid_execution_bound.yaml",
       "source": [
-        "astrolabe/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
+        "astrolabe/design/beam/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
         "config/binder_interface_beam.yaml:search.execution"
       ]
     },
@@ -3066,7 +3066,7 @@
       ],
       "valid_control": "valid_execution_bound.yaml",
       "source": [
-        "astrolabe/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
+        "astrolabe/design/beam/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
         "config/binder_interface_beam.yaml:search.execution"
       ]
     },
@@ -3079,7 +3079,7 @@
       ],
       "valid_control": "valid_execution_bound.yaml",
       "source": [
-        "astrolabe/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
+        "astrolabe/design/beam/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
         "config/binder_interface_beam.yaml:search.execution"
       ]
     },
@@ -3092,7 +3092,7 @@
       ],
       "valid_control": "valid_execution_bound.yaml",
       "source": [
-        "astrolabe/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
+        "astrolabe/design/beam/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
         "config/binder_interface_beam.yaml:search.execution"
       ]
     },
@@ -3105,7 +3105,7 @@
       ],
       "valid_control": "valid_execution_bound.yaml",
       "source": [
-        "astrolabe/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
+        "astrolabe/design/beam/protein_beam.py:_EXECUTION_FIELDS;_configured_branching_execution;run_configured_branching",
         "config/binder_interface_beam.yaml:search.execution"
       ],
       "native_only": true

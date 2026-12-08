@@ -29,9 +29,9 @@ def calibrate_root(cfg, output, state, root):
     in a separate frozen artifact, rather than changing the resume config hash.
     """
     from omegaconf import OmegaConf
-    from astrolabe.protein_beam import atomic_json
-    from astrolabe.protein_beam_contract import content_sha256
-    from astrolabe.protein_beam_root_parity import _atoms, _confidence, _digest
+    from astrolabe.design.beam.protein_beam import atomic_json
+    from astrolabe.design.beam.protein_beam_contract import content_sha256
+    from astrolabe.design.beam.protein_beam_root_parity import _atoms, _confidence, _digest
 
     baseline = copy.deepcopy(root['geometry'])
     required = {'target_ca_rmsd', 'binder_pose_ca_rmsd', 'binder_self_ca_rmsd', 'interface_bb_rmsd',
@@ -124,7 +124,7 @@ def verify_calibrated_state(cfg, output, state):
     validate_native_result(root, raw, output)
     if any(root.get(key) != value for key, value in raw.items()):
         raise ValueError('Checkpoint root differs from its native terminal result')
-    from astrolabe.protein_beam_geometry import verify_prediction_sequences
+    from astrolabe.design.beam.protein_beam_geometry import verify_prediction_sequences
     verify_prediction_sequences(root['structure_path'], sequence, ''.join(str(cfg.seqs.B).replace('+', '').split()))
     records = {r['id']: r for r in state['records'] if r['status'] == 'done'}
     work = state.get('generation_work') or {}

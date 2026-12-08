@@ -35,17 +35,18 @@ def verify_native_artifacts(artifacts):
 
 def scientific_contract(cfg):
     from omegaconf import OmegaConf
-    source=Path(__file__).resolve().parent
-    sources=[source.parent/'run.py',source/'structure_processors/interface.py',source/'protein_beam_calibration.py',source/'protein_beam.py',source/'protein_beam_inputs.py',source/'protein_beam_contract.py',
+    source=Path(__file__).resolve().parents[2]
+    beam=Path(__file__).resolve().parent
+    sources=[source.parent/'run.py',source/'structure_processors/interface.py',beam/'protein_beam_calibration.py',beam/'protein_beam.py',beam/'protein_beam_inputs.py',beam/'protein_beam_contract.py',
              source/'losses/interface_holes.py',source/'losses/interaction.py',
-             source/'protein_beam_policy.py',source/'protein_beam_geometry.py',source/'protein_beam_seeds.py',
-             source/'protein_beam_budget.py',
+             beam/'protein_beam_policy.py',beam/'protein_beam_geometry.py',beam/'protein_beam_seeds.py',
+             beam/'protein_beam_budget.py',
              source/'evaluators/inference_pipeline.py',source/'evaluators/inference_backends.py',
              source/'evaluators/af3_lifecycle.py',source/'evaluators/af3_pool.py',source/'evaluators/af3_pipeline.py',source/'evaluators/af3_service.py',
              source/'evaluators/inference_service.py',source/'evaluators/wrappers/alphafold3.py',
              source/'evaluators/confidence_sidecar.py']
     sources += [source/'mutators/ligandmpnn.py',source/'mutators/utils.py',source/'mutators/base.py']
-    sources += [source/'mutators/wrappers/ligandmpnn_run.py',source/'mutators/wrappers/ligandmpnn_utils.py',source/'protein_beam_root_parity.py']
+    sources += [source/'mutators/wrappers/ligandmpnn_run.py',source/'mutators/wrappers/ligandmpnn_utils.py',beam/'protein_beam_root_parity.py']
     sources += [source/'app.py', source/'design/coordinator.py', source/'design/composition.py',
                 source/'design/control_journal.py', source/'design/branch_types.py',
                 source/'design/branching.py', source/'design/branch_execution.py',

@@ -429,7 +429,7 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
                 fail("search.resume", "requires exactly one repeat")
     isolated = algorithm == "protein_beam"
     if isolated:
-        from astrolabe.protein_beam import _COMMON_BEAM_CONTROLS
+        from astrolabe.design.beam.protein_beam import _COMMON_BEAM_CONTROLS
 
         execution = read("search", "execution")
         if execution is _MISSING:

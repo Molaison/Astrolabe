@@ -142,7 +142,7 @@ if _receipt and _token:
 def _prepare(case_config: Path, out_root: Path) -> PreparedIssuedCut:
     from omegaconf import OmegaConf, open_dict
 
-    from astrolabe.protein_beam import validate_config
+    from astrolabe.design.beam.protein_beam import validate_config
 
     out_root = out_root.expanduser().resolve()
     if out_root.exists() and any(out_root.iterdir()):
@@ -222,7 +222,7 @@ def _coordinator_main(arguments: argparse.Namespace) -> int:
         service_settings,
     )
     from astrolabe.structure_processors.interface import _check_interrupted_attempts, cpu_coordinator_environment
-    from astrolabe.protein_beam import load_config, run_beam
+    from astrolabe.design.beam.protein_beam import load_config, run_beam
 
     fingerprint = _source_fingerprint(_source_manifest())
     if fingerprint != arguments.source_fingerprint:
@@ -494,7 +494,7 @@ def _execute(
     *,
     timeout_s: float,
 ) -> dict[str, Any]:
-    from astrolabe.protein_beam import load_config
+    from astrolabe.design.beam.protein_beam import load_config
 
     reasons = SHARED._full_run_reasons(
         load_config(prepared.config),

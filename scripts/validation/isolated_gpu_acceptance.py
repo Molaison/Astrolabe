@@ -202,7 +202,7 @@ def _clone_config(cfg: Any) -> Any:
 def _bounded_config(case_config: Path, output: Path) -> Any:
     from omegaconf import OmegaConf, open_dict
 
-    from astrolabe.protein_beam import load_config, validate_config
+    from astrolabe.design.beam.protein_beam import load_config, validate_config
 
     cfg = load_config(case_config)
     cfg = _clone_config(cfg)
@@ -465,7 +465,7 @@ def _prepare_acceptance(case_config: Path, out_root: Path) -> PreparedAcceptance
             },
         },
         "owner": "astrolabe.evaluators.af3_lifecycle.OwnedAF3",
-        "coordinator": "astrolabe.protein_beam.run_beam",
+        "coordinator": "astrolabe.design.beam.protein_beam.run_beam",
         "one_owner_at_a_time": True,
         "full_run_ready": not reasons,
         "full_run_blockers": reasons,
@@ -493,7 +493,7 @@ def _prepare_acceptance(case_config: Path, out_root: Path) -> PreparedAcceptance
 
 
 def _assert_full_run_ready(prepared: PreparedAcceptance) -> None:
-    from astrolabe.protein_beam import load_config
+    from astrolabe.design.beam.protein_beam import load_config
 
     cfg = load_config(prepared.recovery_config)
     reasons = _full_run_reasons(cfg, prepared.case_config)
@@ -502,8 +502,8 @@ def _assert_full_run_ready(prepared: PreparedAcceptance) -> None:
 
 
 def _scientific_preflight(config_path: Path) -> dict[str, Any]:
-    from astrolabe.protein_beam import _scientific_contract_config, load_config
-    from astrolabe.protein_beam_contract import scientific_contract
+    from astrolabe.design.beam.protein_beam import _scientific_contract_config, load_config
+    from astrolabe.design.beam.protein_beam_contract import scientific_contract
 
     cfg = load_config(config_path)
     contract, digest = scientific_contract(_scientific_contract_config(cfg))
@@ -552,7 +552,7 @@ def _coordinator_main(arguments: argparse.Namespace) -> int:
         service_settings,
     )
     from astrolabe.structure_processors.interface import _check_interrupted_attempts, cpu_coordinator_environment
-    from astrolabe.protein_beam import load_config, run_beam
+    from astrolabe.design.beam.protein_beam import load_config, run_beam
 
     current_fingerprint = _source_fingerprint(_source_manifest())
     if current_fingerprint != arguments.source_fingerprint:
@@ -1239,7 +1239,7 @@ def _native_snapshot(
     for result_path in sorted((output / "candidates").glob("[0-9][0-9][0-9][0-9][0-9][0-9]/result.json")):
         record = _read_json(result_path)
         if record.get("native_artifacts"):
-            from astrolabe.protein_beam_contract import verify_native_artifacts
+            from astrolabe.design.beam.protein_beam_contract import verify_native_artifacts
 
             verify_native_artifacts(record["native_artifacts"])
         structure = Path(record["structure_path"]).expanduser().resolve()

@@ -75,8 +75,8 @@ def test_architecture_ratchet_has_no_hidden_roots_in_migrated_callers():
 
     _metrics, details = collect_metrics()
     migrated = {
-        "astrolabe/protein_beam.py",
-        "astrolabe/protein_beam_recovery.py",
+        "astrolabe/design/beam/protein_beam.py",
+        "astrolabe/design/beam/protein_beam_recovery.py",
         "astrolabe/rna_beam.py",
         "astrolabe/rna_prepared.py",
         "astrolabe/posthoc/refold_receipts.py",

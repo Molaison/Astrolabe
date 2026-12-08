@@ -113,7 +113,7 @@ def _prepare(
     plan = json.loads((public_root / "interface_plan.json").read_text())
     if len(plan.get("cases", [])) != 1:
         raise SHARED.AcceptanceError("public prepare-only did not produce one case")
-    from astrolabe.protein_beam import load_config
+    from astrolabe.design.beam.protein_beam import load_config
 
     cfg = load_config(public_root / plan["cases"][0]["config"])
     from astrolabe.component_config import merge_component_config

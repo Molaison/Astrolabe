@@ -74,8 +74,8 @@ def _read_journal(path):
 
 
 def _verify_scientific_identity(state, cfg):
-    from astrolabe.protein_beam import _scientific_contract_config
-    from astrolabe.protein_beam_contract import scientific_contract
+    from astrolabe.design.beam.protein_beam import _scientific_contract_config
+    from astrolabe.design.beam.protein_beam_contract import scientific_contract
 
     expected, digest = scientific_contract(_scientific_contract_config(cfg))
     stored = state.get("scientific_contract")
@@ -174,7 +174,7 @@ def _load_control_journal(output, state):
 
 
 def _verify_native_record(record, output):
-    from astrolabe.protein_beam_contract import verify_native_artifacts
+    from astrolabe.design.beam.protein_beam_contract import verify_native_artifacts
 
     if record.get("status") != "done":
         raise ValueError(f"Completed beam contains a nonterminal candidate {record.get('id')}")
@@ -190,7 +190,7 @@ def _verify_native_record(record, output):
 
 
 def _verify_native_jobs(cfg, state, output, data, job_codec, receipts):
-    from astrolabe.protein_beam_calibration import validate_native_result
+    from astrolabe.design.beam.protein_beam_calibration import validate_native_result
 
     records = {int(record["id"]): record for record in state["records"]}
     evaluations = {}
@@ -284,7 +284,7 @@ def _verify_paid_ledger(cfg, output, state):
 
 
 def _verify_root_context(cfg, output, state):
-    from astrolabe.protein_beam_calibration import (
+    from astrolabe.design.beam.protein_beam_calibration import (
         calibration_enabled,
         calibrate_root,
         verify_calibrated_state,
@@ -303,7 +303,7 @@ def _verify_root_context(cfg, output, state):
     reference = settings.get("root_parity_reference")
     if not reference:
         return
-    from astrolabe.protein_beam_root_parity import root_parity
+    from astrolabe.design.beam.protein_beam_root_parity import root_parity
 
     root = next(
         (record for record in state["records"] if int(record["id"]) == 0 and record.get("status") == "done"),
@@ -318,7 +318,7 @@ def _verify_root_context(cfg, output, state):
 
 
 def _verify_exports(cfg, output, state):
-    from astrolabe.protein_beam_policy import pareto_select
+    from astrolabe.design.beam.protein_beam_policy import pareto_select
 
     settings = cfg.protein_beam
     holes_ranking = str(settings.get("holes_ranking", "raw_sum"))
@@ -334,7 +334,7 @@ def _verify_exports(cfg, output, state):
     if "raw_evidence_retention" in saved_final:
         if str(settings.get("selection", "weighted")) != "pareto":
             raise ValueError("Non-Pareto export has a Pareto Raw retention receipt")
-        from astrolabe.protein_beam import pareto_cleanup_plan, pareto_retention_export
+        from astrolabe.design.beam.protein_beam import pareto_cleanup_plan, pareto_retention_export
 
         expected_archive, metadata, retention = pareto_retention_export(state, holes_ranking)
         if "raw_cleanup" in saved_final["raw_evidence_retention"]:
@@ -377,8 +377,8 @@ def validate_completed_beam(
     require_exports=True,
 ):
     """Validate a completed beam without loading a model or changing its files."""
-    from astrolabe.protein_beam import _beam_settings, select_beam, validate_config
-    from astrolabe.protein_beam_policy import candidate_rejections, pareto_select
+    from astrolabe.design.beam.protein_beam import _beam_settings, select_beam, validate_config
+    from astrolabe.design.beam.protein_beam_policy import candidate_rejections, pareto_select
     from omegaconf import open_dict, read_write
 
     validate_config(cfg)
@@ -399,7 +399,7 @@ def validate_completed_beam(
         raise ValueError("Completed beam checkpoint still has pending work")
     ids = [record.get("id") for record in state["records"]]
     if not ids or len(ids) != len(set(ids)) or any(type(value) is not int or value < 0 for value in ids):
-        from astrolabe.protein_beam_calibration import calibration_enabled
+        from astrolabe.design.beam.protein_beam_calibration import calibration_enabled
         if calibration_enabled(cfg):
             raise ValueError(
                 "Completed calibrated beam requires exactly one native root; "
