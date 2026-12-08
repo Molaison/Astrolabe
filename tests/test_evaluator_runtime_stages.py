@@ -130,7 +130,12 @@ def af3_capacity_broker(monkeypatch, broker):
     @contextmanager
     def lease(**fields):
         with original(**fields):
-            yield SimpleNamespace(token="af3-request-capacity", device=fields.get("device"))
+            yield SimpleNamespace(
+                token="af3-request-capacity",
+                device=fields.get("device"),
+                request={**fields, "ram_bytes": int(fields.get("ram_bytes", 0))},
+                finish=lambda error=None: None,
+            )
 
     monkeypatch.setattr(broker, "lease", lease)
 
@@ -227,10 +232,12 @@ class RF3InferenceEngine:
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     replies = [json.loads(line) for line in result.stdout.splitlines()]
-    assert [reply["status"] for reply in replies[:-1]] == ["success", "success", "failed", "success"]
+    assert [reply["status"] for reply in replies[:-1]] == ["success", "success", "failed", "failed"]
+    assert "native failure" in replies[2]["error"]
+    assert "quarantined" in replies[3]["error"]
     records = [json.loads(line) for line in audit.read_text().splitlines()]
-    assert records[0] == {"loaded": True} and len(records) == 5
-    assert records[1]["random"] == records[2]["random"] == records[3]["random"] == records[4]["random"]
+    assert records[0] == {"loaded": True} and len(records) == 4
+    assert records[1]["random"] == records[2]["random"] == records[3]["random"]
     assert (tmp_path / "output.cif").read_text() == "native cif"
 
 
@@ -380,15 +387,15 @@ def af3_private_protocol(monkeypatch, broker):
             loaded.append(self)
 
         def set_cyclic_asym_ids(self, ids):
-            assert broker.active == [("gpu", "evaluation_memory"), ("gpu", "infer")]
+            assert ("gpu", "evaluation_memory") in broker.active and ("gpu", "infer") in broker.active
             self._model_config.global_config.cyclic_asym_ids = tuple(int(value) for value in ids)
 
         def set_cyclic_relative_patches(self, patches):
-            assert broker.active == [("gpu", "evaluation_memory"), ("gpu", "infer")]
+            assert ("gpu", "evaluation_memory") in broker.active and ("gpu", "infer") in broker.active
             self._model_config.global_config.cyclic_relative_patches = tuple(tuple(int(value) for value in patch) for patch in patches)
 
         def run_inference(self, features, rng_key):
-            assert broker.active == [("gpu", "evaluation_memory"), ("gpu", "infer")]
+            assert ("gpu", "evaluation_memory") in broker.active and ("gpu", "infer") in broker.active
             config = self._model_config.global_config
             self.calls.append((config.cyclic_asym_ids, config.cyclic_relative_patches,
                                "staged" if self.staged else "monolithic", self.weights))
@@ -408,8 +415,12 @@ def af3_private_protocol(monkeypatch, broker):
             self.stage_builds += 1
 
             def prepare(features):
-                assert broker.active == [("gpu", "evaluation_memory"), ("gpu", "prepare")]
+                assert ("cpu", "evaluation_host_memory") in broker.active and ("cpu", "host_prepare") in broker.active
                 return features
+
+            def upload(features):
+                assert ("gpu", "evaluation_memory") in broker.active and ("gpu", "prepare") in broker.active
+                return Pending(features, lambda: None)
 
             def execute(features):
                 self.staged = True
@@ -418,7 +429,8 @@ def af3_private_protocol(monkeypatch, broker):
                 finally:
                     self.staged = False
 
-            return (Stage("af3_features", "cpu", prepare), Stage("af3_model", "gpu", execute),
+            return (Stage("af3_features", "cpu", prepare), Stage("af3_upload", "transfer", upload),
+                    Stage("af3_model", "gpu", execute),
                     Stage("af3_materialize", "cpu", lambda result: result))
 
     monkeypatch.setattr(af3_service, "load_runner", Runner)

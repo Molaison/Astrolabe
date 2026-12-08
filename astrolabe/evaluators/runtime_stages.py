@@ -6,7 +6,7 @@ Host materialization belongs inside the device lease, before CPU finalization.
 from __future__ import annotations
 
 from concurrent.futures import Future
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -197,7 +197,8 @@ class DirectKernel:
     def __call__(self, payload):
         from astrolabe.model_execution import capture_random_state
 
-        runtime_request_id = payload.get("request_id") or uuid.uuid4().hex
+        payload_map = payload if isinstance(payload, Mapping) else {}
+        runtime_request_id = payload_map.get("request_id") or uuid.uuid4().hex
         try:
             response = self.handle({
                 "operation": "infer", "payload": payload,
@@ -209,14 +210,14 @@ class DirectKernel:
             # Preserve the inner runtime identity through the daemon bridge.
             if not hasattr(error, "runtime_request_id"):
                 error.runtime_request_id = runtime_request_id
-            if not hasattr(error, "identity") and payload.get("identity") is not None:
-                error.identity = payload["identity"]
-            if not hasattr(error, "evaluation_request_id") and payload.get("evaluation_request_id") is not None:
-                error.evaluation_request_id = payload["evaluation_request_id"]
-            if not hasattr(error, "input_identity") and payload.get("input_identity") is not None:
-                error.input_identity = payload["input_identity"]
-            if not hasattr(error, "seed") and payload.get("rng_seed") is not None:
-                error.seed = payload["rng_seed"]
+            if not hasattr(error, "identity") and payload_map.get("identity") is not None:
+                error.identity = payload_map["identity"]
+            if not hasattr(error, "evaluation_request_id") and payload_map.get("evaluation_request_id") is not None:
+                error.evaluation_request_id = payload_map["evaluation_request_id"]
+            if not hasattr(error, "input_identity") and payload_map.get("input_identity") is not None:
+                error.input_identity = payload_map["input_identity"]
+            if not hasattr(error, "seed") and payload_map.get("rng_seed") is not None:
+                error.seed = payload_map["rng_seed"]
             raise
         if not response["ok"]:
             from astrolabe.model_daemon import raise_request_failure

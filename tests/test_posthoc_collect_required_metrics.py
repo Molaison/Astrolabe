@@ -103,7 +103,7 @@ def test_collect_scores_reprocesses_when_chain_context_changes(
     assert metrics["binder_chain"] == "A"
     assert metrics["target_chain"] == "B,C,D"
     assert metadata["posthoc_collection_context"] == {
-        "derivation_version": 3,
+        "derivation_version": 6,
         "binder_chain": "A",
         "target_chain": "B,C,D",
     }

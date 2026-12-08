@@ -1262,8 +1262,9 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                       capacity_only=True, host_reserved=broker_host_reserved,
                       ram_bytes_override=_estimated_host_bytes(payload)))
                 if needs_host_capacity else None)
-            admitted_host_bytes = (host_reservation.request["ram_bytes"]
-                                   if host_reservation is not None else 0)
+            host_req = getattr(host_reservation, "request", None)
+            admitted_host_bytes = (host_req.get("ram_bytes", 0)
+                                   if isinstance(host_req, Mapping) else 0)
             prepared = payload
             if separate_host or host_prepare:
                 prepared = run_stage(
@@ -1465,14 +1466,16 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
             traceback.print_exc(file=sys.stderr)
             from astrolabe.model_daemon import request_failure
             runtime_request_id = request.get("runtime_request_id")
+            payload_obj = request.get("payload")
+            payload_map = payload_obj if isinstance(payload_obj, Mapping) else {}
             response = request_failure(
                 error, request_id=runtime_request_id,
                 runtime_request_id=runtime_request_id,
                 runtime_timings=timings,
-                identity=request.get("payload", {}).get("identity"),
-                evaluation_request_id=request.get("payload", {}).get("evaluation_request_id"),
-                input_identity=request.get("payload", {}).get("input_identity"),
-                seed=request.get("payload", {}).get("rng_seed"))
+                identity=payload_map.get("identity"),
+                evaluation_request_id=payload_map.get("evaluation_request_id"),
+                input_identity=payload_map.get("input_identity"),
+                seed=payload_map.get("rng_seed"))
         finally:
             if status["state"] != "quarantined":
                 status["state"] = "ready"
@@ -1564,14 +1567,16 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
             traceback.print_exc(file=sys.stderr)
             from astrolabe.model_daemon import request_failure
             runtime_request_id = request.get("runtime_request_id")
+            payload_obj = request.get("payload")
+            payload_map = payload_obj if isinstance(payload_obj, Mapping) else {}
             response = request_failure(
                 error, request_id=runtime_request_id,
                 runtime_request_id=runtime_request_id,
                 runtime_timings=timings,
-                identity=request.get("payload", {}).get("identity"),
-                evaluation_request_id=request.get("payload", {}).get("evaluation_request_id"),
-                input_identity=request.get("payload", {}).get("input_identity"),
-                seed=request.get("payload", {}).get("rng_seed"))
+                identity=payload_map.get("identity"),
+                evaluation_request_id=payload_map.get("evaluation_request_id"),
+                input_identity=payload_map.get("input_identity"),
+                seed=payload_map.get("rng_seed"))
         finally:
             with status_lock:
                 active_requests -= 1
@@ -1625,14 +1630,16 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
             traceback.print_exc(file=sys.stderr)
             from astrolabe.model_daemon import request_failure
             runtime_request_id = request.get("runtime_request_id")
+            payload_obj = request.get("payload")
+            payload_map = payload_obj if isinstance(payload_obj, Mapping) else {}
             response = request_failure(
                 error, request_id=runtime_request_id,
                 runtime_request_id=runtime_request_id,
                 runtime_timings=timings,
-                identity=request.get("payload", {}).get("identity"),
-                evaluation_request_id=request.get("payload", {}).get("evaluation_request_id"),
-                input_identity=request.get("payload", {}).get("input_identity"),
-                seed=request.get("payload", {}).get("rng_seed"))
+                identity=payload_map.get("identity"),
+                evaluation_request_id=payload_map.get("evaluation_request_id"),
+                input_identity=payload_map.get("input_identity"),
+                seed=payload_map.get("rng_seed"))
         finally:
             with status_lock:
                 active_requests -= 1

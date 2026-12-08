@@ -226,8 +226,10 @@ def test_attach_is_identity_checked_and_never_stops_owner(tmp_path: Path) -> Non
 def test_child_death_is_explicit(tmp_path: Path) -> None:
     daemon = OwnedModelDaemon(_spec(tmp_path), startup_timeout=20)
     try:
-        with pytest.raises(DaemonChildExited):
+        with pytest.raises(RequestOutcomeUnknown, match="child exited with code 17"):
             daemon.request({"action": "exit"})
+        with pytest.raises(DaemonChildExited, match="child exited with code 17"):
+            daemon.request({"action": "snapshot"})
     finally:
         daemon.shutdown()
     assert not daemon.socket_path.exists()

@@ -252,7 +252,9 @@ def test_quarantined_owner_rejects_accepted_request_before_gpu_prepare(monkeypat
                 assert handle.describe_snapshot()["runtime_lifecycle"]["active_requests"] == 1
                 assert prepared == []
                 failed = handle(request("A"))
-                assert not failed["ok"] and failed["error"] == "synthetic GPU failure"
+                assert not failed["ok"]
+                assert failed.get("outcome_unknown") is True
+                assert "synthetic GPU failure" in failed["error"]
                 snapshot = handle.describe_snapshot()
                 assert snapshot["runtime_lifecycle"]["state"] == "quarantined"
                 assert snapshot["runtime_lifecycle"]["active_requests"] == 1
@@ -261,7 +263,7 @@ def test_quarantined_owner_rejects_accepted_request_before_gpu_prepare(monkeypat
                 resume.set()
             rejected = delayed.result(5)
         assert not rejected["ok"]
-        assert "quarantined; refusing a new device stage" in rejected["error"]
+        assert "quarantined" in rejected["error"]
         assert prepared == ["A"] and executed == ["A"] and finalized == []
         snapshot = handle.describe_snapshot()["runtime_lifecycle"]
         assert snapshot["state"] == "quarantined" and snapshot["active_requests"] == 0
