@@ -17,24 +17,20 @@ if __name__ == "__main__":
     raise SystemExit(0)
 
 from contextlib import nullcontext
+import functools
 import json
 import logging
 import copy
 import os
 import pathlib
 import sys
-import time
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from enum import Enum
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, Tuple
-from uuid import uuid4
 
 # Third-party imports
 import hydra
-import numpy as np
 from omegaconf import OmegaConf, open_dict
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -42,16 +38,21 @@ if TYPE_CHECKING:  # pragma: no cover
 
 # Local imports
 from astrolabe import run_config_lifecycle
-from astrolabe.core.folding_input import snapshot_folding_inputs
-from astrolabe.evaluators.contract import EvaluationRequest
 from astrolabe.evaluators.evidence import (
     attach_evaluation_records,
     observe_evaluation_inputs,
 )
+from astrolabe.evaluators.structure_output import publish_source_structures
 from astrolabe.runtime.execution_audit import EvaluationJournal
+from astrolabe.runtime import pipeline_eval as _pipeline_eval
 from astrolabe.runtime import pipeline_init as _pipeline_init
 from astrolabe.runtime import pipeline_logging as _pipeline_logging
 from astrolabe.runtime import pipeline_outputs as _pipeline_outputs
+from astrolabe.runtime.pipeline_eval import (
+    EvaluationResultItem,
+    EvaluationWorkItem,
+    _evaluation_item_id,
+)
 from astrolabe.runtime.pipeline_init import (
     _needs_molfile_to_params,
     _resolve_initializer_mode,
@@ -120,7 +121,6 @@ from astrolabe.design.repeats import (
     plan_repeat_runs,
 )
 from astrolabe.evaluators.utils import ComplexPoses, construct_evaluators
-from astrolabe.evaluators.scores import Scores
 from astrolabe.runtime.graceful_shutdown import install_handlers, stop_requested
 
 from astrolabe.losses.base import LossEngine
@@ -135,10 +135,6 @@ from astrolabe.reference_selection import (
 from astrolabe.utils.base import (
     construct_standard_input,
     make_evaluation_runtime_config,
-)
-from astrolabe.utils.log_events import (
-    event_span,
-    log_event,
 )
 from astrolabe.utils.extra_residues import setup_extra_residues
 from astrolabe.core.nonstandard_residues import (
@@ -274,59 +270,24 @@ _current_loss_computer = _pipeline_outputs.current_loss_computer
 _needs_sample_loss_evidence = _pipeline_outputs.needs_sample_loss_evidence
 
 
-def _ensure_evaluation_complex_poses(
-    args,
-    evaluation_result,
-    loss_computer: LossEngine | None = None,
-):
-    return _pipeline_outputs.ensure_evaluation_complex_poses(
-        args,
-        evaluation_result,
-        loss_computer,
-        init_pyrosetta_fn=_init_pyrosetta_runtime,
-        complex_poses_cls=ComplexPoses,
-    )
+_RUN_HOOKS = globals()
 
 
-def _finalize_evaluation_result(args, evaluation_result, loss_computer: LossEngine | None = None):
-    return _pipeline_outputs.finalize_evaluation_result(
-        args,
-        evaluation_result,
-        loss_computer,
-        ensure_complex_poses_fn=_ensure_evaluation_complex_poses,
-    )
+def _eval_delegate(fn):
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        kwargs.setdefault("hooks", _RUN_HOOKS)
+        return fn(*args, **kwargs)
+
+    return _wrapped
 
 
-def _apply_post_eval_hooks(
-    args,
-    evaluation_result,
-    *,
-    runtime_config: Dict,
-    loss_computer: LossEngine | None = None,
-    evaluator=None,
-):
-    return _pipeline_outputs.apply_post_eval_hooks(
-        args,
-        evaluation_result,
-        runtime_config=runtime_config,
-        loss_computer=loss_computer,
-        evaluator=evaluator,
-        post_eval_hook_config_fn=_post_eval_hook_config,
-        init_pyrosetta_fn=_init_pyrosetta_runtime,
-    )
-
-
-def _should_evaluate_oligomers_incrementally(
-    args,
-    oligo_names: list[str] | None,
-    loss_computer: LossEngine | None,
-) -> bool:
-    return _pipeline_outputs._should_evaluate_oligomers_incrementally(
-        args,
-        oligo_names,
-        loss_computer,
-        post_eval_hook_config_fn=_post_eval_hook_config,
-    )
+_ensure_evaluation_complex_poses = _eval_delegate(_pipeline_eval._ensure_evaluation_complex_poses)
+_finalize_evaluation_result = _eval_delegate(_pipeline_eval._finalize_evaluation_result)
+_apply_post_eval_hooks = _eval_delegate(_pipeline_eval._apply_post_eval_hooks)
+_should_evaluate_oligomers_incrementally = _eval_delegate(
+    _pipeline_eval._should_evaluate_oligomers_incrementally
+)
 
 
 @dataclass(frozen=True)
@@ -650,212 +611,12 @@ def _prepare_reference_selection_runtime(evaluation_result, *, timing, loss_comp
     return prepare(evaluation_result, timing=timing, loss_computer=loss_computer, runtime_config=runtime_config)
 
 
-@dataclass(frozen=True)
-class EvaluationWorkItem:
-    """Main-loop evaluator work item with stable work/result mapping."""
-
-    item_id: str
-    step: int
-    stage: str | None
-    evaluator_alias: str | None
-    evaluator: Any
-    oligo_names: list[str] | None
-    inputs: Dict
-    runtime_config: Dict
-    detail: str
-    sample_loss: bool = False
-
-
-@dataclass(frozen=True)
-class EvaluationResultItem:
-    work_item: EvaluationWorkItem
-    evaluation_result: Any
-
-
-def _evaluation_item_id(*, step: int, oligo_names: list[str] | None) -> str:
-    label = _format_oligo_names(oligo_names) or "all"
-    return f"step:{int(step)}:{label}"
-
-
-def _build_evaluation_work_items(
-    args,
-    evaluator: Any,
-    runtime_config: Dict,
-    step: int,
-    oligo_names: list[str] | None,
-    loss_computer: LossEngine | None,
-    *,
-    sequence_overrides=None,
-    stage_override=None,
-) -> list[EvaluationWorkItem]:
-    evaluator_alias = None if evaluator is None else _evaluator_event_alias(evaluator)
-    stage = _current_stage_name() if stage_override is None else stage_override
-    if _should_evaluate_oligomers_incrementally(args, oligo_names, loss_computer):
-        work_items = []
-        for oligo_name in list(oligo_names or []):
-            item_oligos = [str(oligo_name)]
-            inputs = construct_standard_input(
-                item_oligos, args.seed, sequence_overrides=sequence_overrides,
-            )
-            one_runtime = make_evaluation_runtime_config(
-                step,
-                inputs,
-                dict(runtime_config),
-            )
-            work_items.append(
-                EvaluationWorkItem(
-                    item_id=_evaluation_item_id(step=step, oligo_names=item_oligos),
-                    step=int(step),
-                    stage=stage,
-                    evaluator_alias=evaluator_alias,
-                    evaluator=evaluator,
-                    oligo_names=item_oligos,
-                    inputs=inputs,
-                    runtime_config=one_runtime,
-                    detail="incremental",
-                    sample_loss=_needs_sample_loss_evidence(loss_computer, inputs),
-                )
-            )
-        return work_items
-
-    inputs = construct_standard_input(
-        oligo_names, args.seed, sequence_overrides=sequence_overrides,
-    )
-    work_runtime = make_evaluation_runtime_config(step, inputs, runtime_config)
-    return [
-        EvaluationWorkItem(
-            item_id=_evaluation_item_id(step=step, oligo_names=oligo_names),
-            step=int(step),
-            stage=stage,
-            evaluator_alias=evaluator_alias,
-            evaluator=evaluator,
-            oligo_names=None if oligo_names is None else list(oligo_names),
-            inputs=inputs,
-            runtime_config=work_runtime,
-            detail="step",
-            sample_loss=_needs_sample_loss_evidence(loss_computer, inputs),
-        )
-    ]
-
-
-def _execute_evaluation_work_item(
-    work_item: EvaluationWorkItem, *, capture=None, evaluate=None,
-) -> EvaluationResultItem:
-    evaluate = _evaluate_with_observability if evaluate is None else evaluate
-    result = evaluate(
-        work_item.evaluator,
-        work_item.inputs,
-        work_item.runtime_config,
-        step=work_item.step,
-        oligo_names=work_item.oligo_names,
-        detail=work_item.detail,
-        sample_loss=work_item.sample_loss,
-        capture=capture,
-    )
-    return EvaluationResultItem(work_item=work_item, evaluation_result=result)
-
-
-def _finalize_evaluation_result_item(
-    args,
-    result_item: EvaluationResultItem,
-    loss_computer: LossEngine | None,
-) -> EvaluationResultItem:
-    evaluation_result = _apply_post_eval_hooks(
-        args,
-        result_item.evaluation_result,
-        runtime_config=result_item.work_item.runtime_config,
-        loss_computer=loss_computer,
-        evaluator=result_item.work_item.evaluator,
-    )
-    evaluation_result = _finalize_evaluation_result(
-        args,
-        evaluation_result,
-        loss_computer,
-    )
-    return EvaluationResultItem(
-        work_item=result_item.work_item,
-        evaluation_result=evaluation_result,
-    )
-
-
-def _merge_evaluation_result_items(result_items: list[EvaluationResultItem]) -> Any:
-    results = [item.evaluation_result for item in result_items]
-    if len(results) == 1:
-        return results[0]
-    return _merge_standard_scores(results)
-
-
-def _execute_evaluation_work_items(
-    args,
-    work_items: list[EvaluationWorkItem],
-    loss_computer: LossEngine | None,
-    *,
-    capture=None,
-) -> list[EvaluationResultItem]:
-    if capture is not None and len(work_items) != 1:
-        raise ValueError("Durable frozen prediction requires one complete evaluation request")
-    if not _overlap_cpu_postprocess_enabled(args, work_items):
-        return [
-            _finalize_evaluation_result_item(
-                args,
-                _execute_evaluation_work_item(work_item, capture=capture),
-                loss_computer,
-            )
-            for work_item in work_items
-        ]
-
-    return ordered_cpu_overlap(
-        work_items,
-        _execute_evaluation_work_item,
-        lambda item: _finalize_evaluation_result_item(args, item, loss_computer),
-        max_workers=_cpu_postprocess_workers(args, work_items),
-    )
-
-
-def _evaluate_with_observability(evaluator, inputs, runtime_config, **kwargs):
-    source = getattr(evaluator, "candidate_source", None)
-    if evaluator is None or source is not None:
-        from astrolabe.design.native_core_prediction import evaluate_candidate_source
-
-        if kwargs.get("capture") is not None or kwargs.get("sample_loss"):
-            raise ValueError("A candidate source cannot supply prediction sample evidence")
-        if runtime_config.get("publish_hipae_pae"):
-            raise ValueError("A candidate source cannot supply HiPAE prediction evidence")
-        slot = _proposal_slot(runtime_config)
-        input_identity = None
-        try:
-            if slot is not None:
-                input_identity = _proposal_input_identity(
-                    observe_evaluation_inputs(inputs), inputs, evaluator=evaluator,
-                    stage=_current_stage_name(), step=kwargs["step"],
-                )
-                global_config.components.proposal_supply.verify_evaluator_input(
-                    slot["slot_id"], input_identity,
-                )
-            if source is None:
-                scores = evaluate_candidate_source(None, EvaluationRequest(inputs, runtime_config), step=kwargs["step"])
-            else:
-                with event_span(
-                    logger=logger, component="structure_source", alias=source.producer,
-                    stage=_current_stage_name(), step=kwargs["step"],
-                    oligo=_format_oligo_names(list(inputs)), detail=kwargs.get("detail"),
-                ) as span:
-                    scores = evaluate_candidate_source(source, EvaluationRequest(inputs, runtime_config), step=kwargs["step"])
-                    from astrolabe.evaluators.structure_output import publish_source_structures
-
-                    publish_source_structures(scores, global_config.runtime_resources.out_dir, step=kwargs["step"])
-                    span.finish(artifact=_evaluation_artifact_summary(scores), result="retained_structures",
-                                artifact_count=len(scores.artifacts.sources), sample_count=len(scores.artifacts.samples))
-        except Exception as exc:
-            _record_proposal_evaluation(
-                runtime_config, status="failed", input_identity=input_identity, error=exc,
-            )
-            raise
-        _record_proposal_evaluation(
-            runtime_config, status="evaluated", input_identity=input_identity,
-        )
-        return scores
-    return _predict_with_observability(evaluator, inputs, runtime_config, **kwargs)
+_build_evaluation_work_items = _eval_delegate(_pipeline_eval._build_evaluation_work_items)
+_execute_evaluation_work_item = _eval_delegate(_pipeline_eval._execute_evaluation_work_item)
+_finalize_evaluation_result_item = _eval_delegate(_pipeline_eval._finalize_evaluation_result_item)
+_merge_evaluation_result_items = _eval_delegate(_pipeline_eval._merge_evaluation_result_items)
+_execute_evaluation_work_items = _eval_delegate(_pipeline_eval._execute_evaluation_work_items)
+_evaluate_with_observability = _eval_delegate(_pipeline_eval._evaluate_with_observability)
 
 
 @native_phase("prediction")
@@ -863,412 +624,10 @@ def _predict_with_observability(*args, **kwargs):
     return _observe_evaluation(*args, **kwargs)
 
 
-def _observe_evaluation(
-    evaluator: Any,
-    inputs: Dict,
-    runtime_config: Dict,
-    *,
-    step: int,
-    oligo_names: list[str] | None,
-    detail: str,
-    sample_loss: bool = False,
-    capture=None,
-    confidence_data=None,
-    native_request=None,
-) -> Any:
-    from astrolabe.evaluators.aggregation import EvaluatorGroup
-
-    if isinstance(evaluator, EvaluatorGroup):
-        if sample_loss or capture is not None or confidence_data is not None or _proposal_slot(runtime_config) is not None:
-            raise ValueError(
-                "Multi-Evaluator execution does not yet support sample Loss, frozen-confidence "
-                "capture or proposal-supply identity; refusing before dispatch"
-            )
-        from astrolabe.design.native_flow import native_group_score_capture
-
-        return evaluator.evaluate(inputs, runtime_config, score_capture=native_group_score_capture(),
-            dispatch=lambda member, request: _observe_evaluation(
-            member, request.inputs, request.runtime_config, step=step, oligo_names=oligo_names,
-            detail=detail, native_request=request,
-        ))
-    outgoing = snapshot_folding_inputs(inputs)
-    # The factory assigns the configured alias. Take it from this dispatch,
-    # not from the active stage or the fallback event label.
-    evaluator_alias = getattr(evaluator, "alias", None)
-    committed_stage = _current_stage_name()
-    execution_stage = _execution_stage_name()
-    backend_alias = _evaluator_event_alias(evaluator)
-    journal = _evaluation_journal()
-    observations = None
-    invocation = None
-    slot = _proposal_slot(runtime_config)
-    input_identity = None
-    publish_hipae_pae = bool(runtime_config.get("publish_hipae_pae"))
-    if journal is not None or evaluator_alias or publish_hipae_pae or slot is not None:
-        try:
-            observations = observe_evaluation_inputs(outgoing)
-            if slot is not None:
-                input_identity = _proposal_input_identity(
-                    observations, outgoing, evaluator=evaluator, stage=committed_stage, step=step,
-                )
-                global_config.components.proposal_supply.verify_evaluator_input(
-                    slot["slot_id"], input_identity,
-                )
-            if journal is not None:
-                invocation = journal.begin(
-                    step=step, committed_stage=committed_stage,
-                    execution_stage=execution_stage,
-                    backend_alias=backend_alias,
-                    inputs=observations,
-                    speculative=False,
-                    proposal_slot_id=None if slot is None else slot["slot_id"],
-                    proposal_input_identity=input_identity,
-                )
-        except Exception as exc:
-            if journal is not None:
-                journal.record_error("begin_evaluation_observation", exc)
-            if slot is not None:
-                _record_proposal_evaluation(
-                    runtime_config, status="failed", input_identity=input_identity,
-                    error=exc,
-                )
-                raise
-            logger.exception("Could not observe evaluator input; evaluation continues")
-    with event_span(
-        logger=logger, component="evaluator", alias=backend_alias,
-        stage=committed_stage, step=step,
-        oligo=_format_oligo_names(oligo_names), detail=detail,
-    ) as span:
-        try:
-            if capture is not None:
-                if publish_hipae_pae:
-                    raise ValueError("Durable frozen prediction cannot supply live HiPAE matrices")
-                evaluation_result = capture(evaluator, outgoing, runtime_config)
-            elif confidence_data is not None and not (sample_loss or publish_hipae_pae):
-                from astrolabe.design.default_confidence import capture_trajectory_confidence
-
-                evaluation_result = capture_trajectory_confidence(
-                    evaluator, outgoing, runtime_config,
-                    request_id=invocation.invocation_id if invocation is not None else uuid4().hex,
-                    data=confidence_data,
-                )
-            else:
-                from astrolabe.design.native_core_prediction import evaluate_live_core
-                request = native_request or EvaluationRequest(
-                    outgoing, runtime_config,
-                    request_id=invocation.invocation_id if invocation is not None else uuid4().hex,
-                )
-                core = evaluate_live_core(evaluator, request, sample_loss=sample_loss)
-                # Consume the receipt before projecting its canonical Scores.
-                log_event(
-                    logger=logger, level=logging.INFO, event="core_evaluation",
-                    component="evaluator", alias=backend_alias, stage=committed_stage, step=step,
-                    request_id=core.request_id,
-                    result_type=type(core).__name__, score_type=type(core.scores).__name__,
-                    condition_receipts=json.dumps([{
-                        "state": receipt.state, "index": receipt.index,
-                        "feature": receipt.feature.value, "status": receipt.status,
-                        "detail": receipt.detail,
-                    } for receipt in core.condition_receipts]),
-                    dispatch_receipts=json.dumps([{
-                        field.name: getattr(receipt, field.name)
-                        for field in fields(receipt)
-                    } for receipt in core.dispatch_receipts], default=str),
-                    samples=json.dumps([{
-                        "state": prediction.state,
-                        "selected": str(prediction.selected) if prediction.selected is not None else None,
-                        "native_keys": [str(sample.key) for sample in prediction.samples],
-                    } for prediction in core.predictions]),
-                )
-                evaluation_result = core.scores
-        except BaseException as exc:
-            if invocation is not None:
-                journal.finish(invocation, error=exc)
-            _record_proposal_evaluation(
-                runtime_config, status="failed", input_identity=input_identity,
-                invocation_id=None if invocation is None else invocation.invocation_id,
-                error=exc,
-            )
-            raise
-        if isinstance(evaluation_result, Scores) and observations is not None:
-            try:
-                af3_module = sys.modules.get("astrolabe.evaluators.alphafold3") if publish_hipae_pae else None
-                af3_evaluator = getattr(af3_module, "AlphaFold3Evaluator", ())
-                af3_output_dir = pathlib.Path(evaluator.output_dir) if isinstance(evaluator, af3_evaluator) else None
-                attach_evaluation_records(
-                    evaluation_result, observations,
-                    invocation_id=invocation.invocation_id if invocation is not None else uuid4().hex,
-                    step=step, committed_stage=committed_stage, execution_stage=execution_stage,
-                    backend_alias=backend_alias, evaluator_alias=evaluator_alias,
-                    publish_hipae_pae=publish_hipae_pae, af3_output_dir=af3_output_dir,
-                )
-            except Exception as exc:
-                if journal is not None:
-                    journal.record_error("attach_evaluation_records", exc, invocation)
-                logger.exception("Could not attach evaluator evidence; returning scientific result")
-        if invocation is not None:
-            journal.finish(invocation, result=evaluation_result)
-        _record_proposal_evaluation(
-            runtime_config, status="evaluated", input_identity=input_identity,
-            invocation_id=None if invocation is None else invocation.invocation_id,
-        )
-        span.finish(
-            artifact=_evaluation_artifact_summary(evaluation_result),
-            **_evaluation_result_event_fields(evaluation_result),
-        )
-        return evaluation_result
-
-
-@timer("evaluation")
-def perform_evaluation(
-    args,
-    evaluator,
-    runtime_config: Dict,
-    step: int,
-    oligo_names: list[str] = None,
-    loss_computer: LossEngine | None = None,
-    *,
-    capture=None,
-) -> Any:
-    """Perform evaluation for a given step."""
-    work_items = _build_evaluation_work_items(
-        args,
-        evaluator,
-        runtime_config,
-        step,
-        oligo_names,
-        loss_computer,
-    )
-    result_items = _execute_evaluation_work_items(args, work_items, loss_computer, capture=capture)
-    return _merge_evaluation_result_items(result_items)
-
-
-def _evaluate_trajectory_proposal(
-    args, supply, stage_manager, runtime_config, step, loss_computer,
-):
-    from astrolabe.mutator_config import ProposalBatchConfig
-
-    settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
-    evaluator = stage_manager.current_evaluator
-    oligos = stage_manager.current_oligo
-    if (settings.dispatch_count > 1 and evaluator is not None
-            and not evaluator.supports_candidate_input_preparation):
-        raise ValueError("Current Evaluator does not support mutator.proposal_batch.dispatch_count > 1")
-    slot = _proposal_slot(runtime_config)
-    if slot is None:
-        raise RuntimeError("Trajectory Evaluator has no bound proposal supply slot")
-    prepared = supply.evaluations.pop(step, None)
-    if prepared is not None and prepared["slot_id"] == slot["slot_id"]:
-        work_items = prepared["work_items"]
-        if prepared["input_identity"] != _proposal_work_item_identity(work_items):
-            raise RuntimeError(f"Prepared Evaluator slot changed before dispatch: {slot['slot_id']}")
-    else:
-        if prepared is not None:
-            raise RuntimeError(f"Prepared Evaluator slot does not match current proposal: {slot['slot_id']}")
-        work_items = _build_evaluation_work_items(
-            args, evaluator, runtime_config, step, oligos, loss_computer,
-        )
-    input_identity = _proposal_work_item_identity(work_items)
-    input_identities = _proposal_work_item_identities(work_items)
-    supply.bind_evaluator_input(
-        slot["slot_id"], input_identity=input_identity, input_identities=input_identities,
-        stage=stage_manager.current_stage,
-        evaluator=stage_manager.execution_setting.evaluator, step=step,
-    )
-
-    # dispatch_count bounds ready proposal/evaluator input slots, not calls to
-    # the Evaluator. Only the current Trial step is evaluated here.
-    pending = min(settings.dispatch_count - 1, args.steps - step - 1,
-                  supply.ready_draws)
-    capacity = 1 + pending
-    ready_siblings = sum(
-        step < sibling_step <= step + pending
-        for sibling_step in supply.evaluations
-    )
-    supply.record_evaluator_handoff(
-        step, ready_slots=1 + ready_siblings, dispatch_capacity=capacity,
-        configured_dispatch_count=settings.dispatch_count,
-    )
-
-    preparation_intervals = []
-
-    def prepare_siblings():
-        for offset in range(pending):
-            if not supply.inputs_current():
-                break
-            sibling_step = step + offset + 1
-            if sibling_step in supply.evaluations:
-                continue
-            preparation_started_ns = time.monotonic_ns()
-            sibling_slot = None
-            try:
-                sibling_runtime = dict(runtime_config)
-                sibling_draw = supply.next_draw + offset
-                rejected, candidate, sibling_slot = supply._prepare_draw(
-                    stage_manager, sibling_runtime, sibling_step, sibling_draw,
-                )
-                if rejected is not None:
-                    continue
-                sibling_items = _build_evaluation_work_items(
-                    args, evaluator, sibling_runtime, sibling_step, oligos, loss_computer,
-                    sequence_overrides=candidate["sequences"],
-                    stage_override=stage_manager.current_stage,
-                )
-                sibling_identity = _proposal_work_item_identity(sibling_items)
-                sibling_input_identities = _proposal_work_item_identities(sibling_items)
-                supply.bind_evaluator_input(
-                    sibling_slot["slot_id"], input_identity=sibling_identity,
-                    input_identities=sibling_input_identities,
-                    stage=stage_manager.current_stage,
-                    evaluator=stage_manager.execution_setting.evaluator, step=sibling_step,
-                )
-                supply.evaluations[sibling_step] = {
-                    "slot_id": sibling_slot["slot_id"],
-                    "input_identity": sibling_identity,
-                    "work_items": sibling_items,
-                }
-            except Exception as exc:
-                if sibling_slot is not None:
-                    try:
-                        supply.record_evaluation(
-                            sibling_slot["slot_id"], status="failed", error=exc,
-                        )
-                    except BaseException as record_error:
-                        exc.add_note(f"Could not record failed proposal slot: {record_error!r}")
-                try:
-                    supply.record_preparation_failure(
-                        step=sibling_step, slot_id=None if sibling_slot is None else sibling_slot["slot_id"],
-                        error=exc,
-                    )
-                except BaseException as record_error:
-                    exc.add_note(f"Could not record proposal preparation failure: {record_error!r}")
-                raise
-            finally:
-                preparation_intervals.append((preparation_started_ns, time.monotonic_ns()))
-
-    started_ns = time.monotonic_ns()
-    preparation_future = None
-    executor = None
-    if pending:
-        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="proposal-inputs")
-        preparation_future = executor.submit(prepare_siblings)
-    evaluator_finished_ns = started_ns
-    evaluation_error = None
-    try:
-        result_items = _execute_evaluation_work_items(args, work_items, loss_computer)
-        return _merge_evaluation_result_items(result_items)
-    except BaseException as exc:
-        evaluation_error = exc
-        raise
-    finally:
-        evaluator_finished_ns = time.monotonic_ns()
-        deferred_error = None
-        if preparation_future is not None:
-            barrier_wait_started_ns = time.monotonic_ns()
-            try:
-                preparation_future.result()
-            except BaseException as prep_error:
-                if evaluation_error is None:
-                    deferred_error = prep_error
-                else:
-                    evaluation_error.add_note(f"Lookahead input preparation failed: {prep_error!r}")
-            try:
-                executor.shutdown(wait=True)
-            except BaseException as shutdown_error:
-                target_error = evaluation_error or deferred_error
-                if target_error is None:
-                    deferred_error = shutdown_error
-                else:
-                    target_error.add_note(f"Could not join proposal-input preparation: {shutdown_error!r}")
-            try:
-                supply.record_preparation_barrier_wait(time.monotonic_ns() - barrier_wait_started_ns)
-            except BaseException as metric_error:
-                target_error = evaluation_error or deferred_error
-                if target_error is None:
-                    deferred_error = metric_error
-                else:
-                    target_error.add_note(f"Could not publish preparation barrier timing: {metric_error!r}")
-        try:
-            supply.record_evaluator_window(
-                step, started_ns, evaluator_finished_ns, preparation_intervals,
-            )
-        except BaseException as metric_error:
-            target_error = evaluation_error or deferred_error
-            if target_error is None:
-                deferred_error = metric_error
-            else:
-                target_error.add_note(f"Could not publish proposal readiness timing: {metric_error!r}")
-        if evaluation_error is None and deferred_error is not None:
-            raise deferred_error
-
-
-def load_or_evaluate_initial(
-    args, evaluator, inputs: Dict, runtime_config: Dict, task_name: str,
-    loss_computer: LossEngine | None = None, *, capture=None,
-):
-    """Reuse only proven stateless raw results; hooks/finalization run normally."""
-    cache = None
-    sample_loss = _needs_sample_loss_evidence(loss_computer, inputs)
-    if capture is not None and sample_loss:
-        raise ValueError("explicit_core does not support live sample-level Loss")
-    if (evaluator is not None and getattr(evaluator, "candidate_source", None) is None
-            and capture is None and os.getenv("DEBUG") == "1"
-            and not sample_loss and not runtime_config.get("publish_hipae_pae")):
-        from astrolabe.evaluators.debug_cache import InitialDebugCache
-        cache = InitialDebugCache.prepare(task_name, evaluator, args, inputs, runtime_config)
-    evaluation_result = cache.load() if cache is not None else None
-    if evaluation_result is not None:
-        eval_file = str(cache.path)
-        logging.info(f"Loading validated debug evaluation results from {eval_file}")
-        log_event(
-            logger=logger,
-            level=logging.INFO,
-            event="span_end",
-            component="evaluator",
-            alias=_evaluator_event_alias(evaluator),
-            stage=_current_stage_name(),
-            step=0,
-            status="cache_hit",
-            artifact=eval_file,
-            detail_level="summary",
-            detail="initial_cache",
-        )
-        journal = _evaluation_journal()
-        if journal is not None:
-            try:
-                journal.cache_reuses.append({
-                    "kind": "debug_initial_evaluation_cache", "step": 0,
-                    "artifact": str(pathlib.Path(eval_file).resolve()),
-                    "backend_alias": _evaluator_event_alias(evaluator),
-                    "origin_invocation_ids": list(dict.fromkeys(
-                        record.invocation_id
-                        for record in (getattr(evaluation_result, "evaluation_records", None) or ())
-                    )),
-                    "executed_backend": False,
-                })
-            except Exception as exc:
-                journal.record_error("cache_origin_observation", exc)
-                logger.exception("Could not observe cached evaluation origin")
-    else:
-        # Perform evaluation
-        logging.info("Performing initial evaluation")
-        evaluation_result = _evaluate_with_observability(
-            evaluator,
-            inputs,
-            runtime_config,
-            step=0,
-            oligo_names=list(inputs.keys()) if isinstance(inputs, dict) else None,
-            detail="initial",
-            sample_loss=sample_loss,
-            capture=capture,
-        )
-        if cache is not None:
-            cache.publish(evaluation_result)
-    evaluation_result = _apply_post_eval_hooks(
-        args, evaluation_result, runtime_config=runtime_config,
-        loss_computer=loss_computer, evaluator=evaluator,
-    )
-    return _finalize_evaluation_result(args, evaluation_result, loss_computer)
+_observe_evaluation = _eval_delegate(_pipeline_eval._observe_evaluation)
+perform_evaluation = _eval_delegate(_pipeline_eval.perform_evaluation)
+_evaluate_trajectory_proposal = _eval_delegate(_pipeline_eval._evaluate_trajectory_proposal)
+load_or_evaluate_initial = _eval_delegate(_pipeline_eval.load_or_evaluate_initial)
 
 
 def execute_mutation_step(mutators, evaluation_result, runtime_config, step, *,
