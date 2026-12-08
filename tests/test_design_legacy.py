@@ -13,10 +13,12 @@ from astrolabe.design import legacy as design_legacy
 from astrolabe.design.legacy import (
     LegacyContext,
     UnsupportedLegacyState,
+    translate_legacy_state,
+)
+from astrolabe.design.native_scores import (
     invalidate_evidence_projection,
     project_evidence_dependencies,
     standard_scores_to_evidence,
-    translate_legacy_state,
     validate_evidence_rebind,
 )
 from astrolabe.design.measurements import ImmutableMeasurementView

@@ -1128,7 +1128,7 @@ class Scores:
         return getattr(self, item)
 
     def to_evidence(self, system, candidate, data, **provenance):
-        from astrolabe.design.legacy import scores_to_evidence
+        from astrolabe.design.native_scores import scores_to_evidence
 
         return scores_to_evidence(self, system, candidate, data, **provenance)
 

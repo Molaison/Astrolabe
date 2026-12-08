@@ -14,11 +14,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import coordinator
-from .legacy import LEGACY_REFERENCE_CODECS, scores_to_evidence
 from .native_scores import (
-    NATIVE_SCORES_ENVELOPE_CODEC,
-    NATIVE_SCORES_REFERENCE_CODECS,
-    restore_scores,
+    NATIVE_SCORES_ENVELOPE_CODEC, NATIVE_SCORES_REFERENCE_CODECS,
+    restore_scores, scores_to_evidence,
 )
 from .native_support import NativeBindings, native_score_artifact, numeric_step
 from .operations import Components, operation
@@ -30,6 +28,7 @@ from .portable_native_state import (
     DecisionRequest,
     DecisionResult,
 )
+from .reference_codecs import LEGACY_REFERENCE_CODECS
 from .store import DataStore
 from .successor_search import AcceptedSuccessorPolicy
 from .types import (

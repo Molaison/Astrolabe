@@ -22,14 +22,15 @@ from astrolabe.core.cyclization import CyclicRelativeOffset, CyclicRelativePatch
 from astrolabe.core.folding_input import DnaChain, Input, Ligand, ProteinChain
 from astrolabe.core.folding_input import RnaChain, Template
 
-from .legacy import LEGACY_REFERENCE_CODECS, scores_to_evidence
 from .native_scores import (
     NATIVE_SCORES_ENVELOPE_CODEC,
     NATIVE_SCORES_REFERENCE_CODECS,
+    scores_to_evidence,
     snapshot_scores,
 )
 from .operations import FunctionOperation
 from .owner import SCIENTIFIC_OWNER
+from .reference_codecs import LEGACY_REFERENCE_CODECS
 from .store import DataStore, JSONCodec
 from .types import (
     Artifact,

@@ -22,9 +22,10 @@ from typing import Any, Callable
 from astrolabe.evaluators.contract import CoreProjectionRejected
 
 from . import coordinator
-from .legacy import LEGACY_REFERENCE_CODECS, translate_legacy_state
+from .legacy import translate_legacy_state
 from .operations import Components, operation
 from .owner import SCIENTIFIC_OWNER
+from .reference_codecs import LEGACY_REFERENCE_CODECS
 from .runtime import ContractConflict, Runtime
 from .store import DataStore
 from .types import (

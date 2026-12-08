@@ -368,7 +368,7 @@ class DurableTrajectory:
 
     def __init__(self, args, run_module, recovery):
         from .default_confidence import DEFAULT_CONFIDENCE_CODECS
-        from .legacy import LEGACY_REFERENCE_CODECS
+        from .reference_codecs import LEGACY_REFERENCE_CODECS
         from .generated_structure import GENERATED_STRUCTURE_REFERENCE_CODECS
         from .native_prediction import FOLDING_INPUT_CODEC
         from .native_core_prediction import CORE_CONDITIONS_CODEC, TYPED_FOLDING_INPUT_CODEC
@@ -857,7 +857,7 @@ class DurableTrajectory:
     def _bind_generated(self, result, segment_sequences, *, seed, attempt, index_path):
         from dataclasses import replace
         from .generated_structure import bind_generated_structure
-        from .legacy import LegacyFileBytesCodec
+        from .reference_codecs import LegacyFileBytesCodec
         from .types import Dependency, Proposal, Sample, key_for, manifest
 
         translated = self.context.capture_candidate(assemblies=self.stages.all_oligos, data=self.data)
@@ -896,7 +896,7 @@ class DurableTrajectory:
 
     def _verify_generated(self, generated):
         from .generated_structure import read_generated_structures
-        from .legacy import LegacyFileBytesCodec
+        from .reference_codecs import LegacyFileBytesCodec
 
         records = {}
         for attempt, (index_path, proposal, index_content) in generated.items():

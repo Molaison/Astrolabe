@@ -22,8 +22,7 @@ from Bio.SeqUtils import seq1
 from astrolabe.core import global_config
 from astrolabe.core.folding_input import Input, Ligand, ProteinChain
 from astrolabe.design.decision_context import build_decision_score_context, passes_stage_entry_acceptance_gate
-from astrolabe.design.legacy import scores_to_evidence
-from astrolabe.design.native_scores import restore_scores, snapshot_scores
+from astrolabe.design.native_scores import restore_scores, scores_to_evidence, snapshot_scores
 from astrolabe.design.store import DataStore, JSONCodec
 from astrolabe.design.types import Assignment, Chemical, SegmentPlacement, SequenceEntity, key_for, make_candidate, make_system
 from astrolabe.evaluators.contract import Axis, CoordinateLabel, EvaluationRequest, Metric

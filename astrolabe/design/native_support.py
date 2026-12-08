@@ -13,10 +13,11 @@ from typing import Callable
 
 from astrolabe.model_execution import capture_random_state, restore_random_state, register_model_owner
 
-from .legacy import LEGACY_REFERENCE_CODECS, LegacyContext, LegacyTranslation
+from .legacy import LegacyContext, LegacyTranslation
 from .native_scores import (
     NATIVE_SCORES_ENVELOPE_CODEC, NATIVE_SCORES_REFERENCE_CODECS, restore_scores,
 )
+from .reference_codecs import LEGACY_REFERENCE_CODECS
 from .store import DataStore, design_codec
 from .types import Candidate, Evidence, Key, Blob, Sample, System, make_candidate, key_for
 

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
 
-from astrolabe.design.legacy import LegacyFileBytesCodec
+from astrolabe.design.reference_codecs import LegacyFileBytesCodec
 from astrolabe.design.store import DataclassCodec, JSONCodec
 from astrolabe.design.types import Artifact, Blob, Candidate, DataStore, Dependency, System, key_for, manifest
 

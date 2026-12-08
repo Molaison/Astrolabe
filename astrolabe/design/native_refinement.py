@@ -52,7 +52,7 @@ from .branch_types import (
     BranchTerminal,
     branch_codec,
 )
-from .legacy import LEGACY_REFERENCE_CODECS, LegacyContext, LegacyTranslation
+from .legacy import LegacyContext, LegacyTranslation
 from .native_scores import (
     NATIVE_SCORES_REFERENCE_CODECS,
     restore_scores,
@@ -61,6 +61,7 @@ from .native_scores import (
 from .native_support import LazyNativeOwner
 from .operations import INVOKE, operation
 from .proposal_rejection import PROPOSAL_INFEASIBILITY_REASONS, ProposalInfeasible
+from .reference_codecs import LEGACY_REFERENCE_CODECS
 from .retention import PersistenceLayout, RetentionPolicy, resolve_retention_policy
 from .runtime import ContractConflict, OutcomeUnknown, Runtime, outcome_is_unknown
 from .store import DataStore, DataclassCodec, JSONCodec, design_codec

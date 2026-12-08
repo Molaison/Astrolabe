@@ -20,13 +20,12 @@ from astrolabe.evaluators.contract import (
     Metric, SampleKey, SamplePrediction, StatePrediction,
 )
 
-from .legacy import scores_to_evidence
 from .native_prediction import (
     FOLDING_INPUT_CODEC, NativePredictionOperation, _make_prepared,
     make_evaluator_operation,
 )
 from .native_scores import (
-    NATIVE_STRUCTURE_BYTES_CODEC, restore_scores, snapshot_scores,
+    NATIVE_STRUCTURE_BYTES_CODEC, restore_scores, scores_to_evidence, snapshot_scores,
 )
 from .native_support import native_score_artifact
 from .operations import _describe_operation

@@ -9,7 +9,7 @@ import tempfile
 
 from astrolabe.mutators.rfd4_types import ChainSpec, GenerationResult
 
-from .legacy import LegacyFileBytesCodec, _decode_chemical, resolve_legacy_index_map
+from .reference_codecs import LegacyFileBytesCodec, _decode_chemical, resolve_legacy_index_map
 from .store import DataclassCodec
 from .types import Artifact, Blob, Chemical, Dependency, Key, SequenceEntity, Sample, key_for, manifest
 
