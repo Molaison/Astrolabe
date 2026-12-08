@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.evaluation_conditions import CoreFeature, CovalentBond
 from astrolabe.core.folding_input import CoreInput, Ligand, ProteinChain, RnaChain
 from astrolabe.evaluators.base import Evaluator
@@ -85,8 +85,9 @@ class OpenDDEEvaluator(Evaluator):
         self.core_contract = replace(self.core_contract, execution=execution)
 
     def prepare_input(self, inputs, runtime_config):
-        step = int(global_config.current_run_state.step or 0)
-        sequence_dir = Path(global_config.runtime_resources.out_dir) / "sequences" / "opendde"
+        runtime_ctx = resolve_runtime_context()
+        step = int(runtime_ctx.current_run_state.step or 0)
+        sequence_dir = Path(runtime_ctx.runtime_resources.out_dir) / "sequences" / "opendde"
         prepared: dict[str, OpenDDEPreparedInput] = {}
         include_msa_paths = bool(
             getattr(self.model_runner, "use_msa", False)
@@ -117,7 +118,8 @@ class OpenDDEEvaluator(Evaluator):
         return result
 
     def prepare_output(self, output, inputs, runtime_config, *, core=False):
-        structures_dir = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+        out_dir = resolve_runtime_context().runtime_resources.out_dir
+        structures_dir = structure_directory(out_dir, getattr(self, "alias", None))
         plddt: dict[str, list[Any]] = {}
         ptm: dict[str, list[float]] = {}
         iptm: dict[str, list[float]] = {}
@@ -133,7 +135,7 @@ class OpenDDEEvaluator(Evaluator):
                 samples = tuple(SamplePrediction(SampleKey(native_id, seed), path, metrics)
                                 for seed, native_id, path, metrics in collected["native_samples"])
                 predictions.append(StatePrediction(oligo_name, samples, samples[0].key))
-            project_structure(collected["complex_path"], global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+            project_structure(collected["complex_path"], out_dir, getattr(self, "alias", None))
             plddt[oligo_name] = collected["plddt"]
             if collected["ptm"] is not None:
                 ptm[oligo_name] = collected["ptm"]

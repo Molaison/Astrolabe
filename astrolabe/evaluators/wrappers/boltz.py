@@ -16,7 +16,7 @@ from pytorch_lightning import Trainer
 from pytorch_lightning.strategies import DDPStrategy
 from tqdm import tqdm
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.folding_input import ProteinChain, Ligand, RnaChain, DnaChain
 from astrolabe.evaluators.x_masking import preserve_unknown_residue_sequence
 try:
@@ -430,7 +430,7 @@ def _normalize_msa_text(msa: str | None) -> str:
 
 def _protein_msa_path_for_boltz(*, cplx_name: str, chain_id: str) -> Path:
     return (
-        Path(global_config.runtime_resources.out_dir)
+        Path(resolve_runtime_context().runtime_resources.out_dir)
         / "sequences"
         / "boltz_msa"
         / str(cplx_name)

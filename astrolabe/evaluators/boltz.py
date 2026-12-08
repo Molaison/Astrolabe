@@ -13,7 +13,7 @@ import omegaconf
 from Bio import PDB as PDB
 from Bio.PDB import MMCIFParser
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.evaluation_conditions import AtomRef, CoreFeature, CovalentBond, CyclicBond, CyclicEncoding, FocusSites
 from astrolabe.core.folding_input import CoreInput, Ligand, ProteinChain
 from astrolabe.evaluators.runtime_stages import local_evaluator_guard
@@ -191,10 +191,11 @@ class BoltzEvaluator(Evaluator):
 
     def prepare_input(self, inputs, runtime_config, *, core=False):
 
-        step = global_config.current_run_state.step
+        runtime_ctx = resolve_runtime_context()
+        step = runtime_ctx.current_run_state.step
         result = defaultdict(dict)
 
-        sequence_dir = global_config.runtime_resources.out_dir / "sequences"
+        sequence_dir = runtime_ctx.runtime_resources.out_dir / "sequences"
         runtime_config["chain2input_chain"] = {}
         for oligo_name, cplx_input in inputs.items():
             out_dir = self.output_dir / f"step_{step:03d}_{oligo_name}"
@@ -215,9 +216,11 @@ class BoltzEvaluator(Evaluator):
         return result
 
     def prepare_output(self, output, inputs, runtime_config, *, core=False):
-        step = global_config.current_run_state.step
+        runtime_ctx = resolve_runtime_context()
+        step = runtime_ctx.current_run_state.step
         chain2proto = runtime_config.get("chain2proto") or {}
-        structure_path = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+        out_dir = runtime_ctx.runtime_resources.out_dir
+        structure_path = structure_directory(out_dir, getattr(self, "alias", None))
         plddt = {}
         ptm = {}
         iptm = {}
@@ -242,7 +245,7 @@ class BoltzEvaluator(Evaluator):
             complex_plddt, complex_paths[oligo_name] = self.rechain_structure(
                 best_model, chain2input_chain, oligo_name, step, structure_path
             )
-            project_structure(complex_paths[oligo_name], global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+            project_structure(complex_paths[oligo_name], out_dir, getattr(self, "alias", None))
             input_obj = inputs[oligo_name]
 
             idx = 0

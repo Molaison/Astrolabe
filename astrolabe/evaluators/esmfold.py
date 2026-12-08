@@ -12,7 +12,7 @@ from typing import Any
 
 import torch
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.folding_input import ProteinChain
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.runtime_stages import local_evaluator_guard
@@ -209,12 +209,9 @@ class ESMFoldEvaluator(Evaluator):
         model: Any | None = None,
         model_name: str = "esmfold_3B_v1",
         device: str | None = None,
-        runtime_context: global_config.RuntimeContext | None = None,
+        runtime_context: Any | None = None,
     ):
-        self._runtime_context = global_config.build_runtime_context() if runtime_context is None else runtime_context
-        if (not isinstance(self._runtime_context, global_config.RuntimeContext)
-                or not isinstance(self._runtime_context.state, global_config.RuntimeState)):
-            raise TypeError("runtime_context must be a RuntimeContext bound to a RuntimeState")
+        self._runtime_context = resolve_runtime_context(runtime_context)
         self._model = model
         self._model_name = model_name
         self._device = device

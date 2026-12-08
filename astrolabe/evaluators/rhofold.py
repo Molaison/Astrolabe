@@ -40,7 +40,7 @@ from astrolabe.evaluators.scores import (
     ScoreArtifacts,
     Scores,
 )
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from rhofold.data.balstn import BLASTN
 from rhofold.model.rna_fm.data import get_rna_fm_token
 from rhofold.utils import save_ss2ct
@@ -74,7 +74,8 @@ class RhoFoldEvaluator(Evaluator):
         plddt = {}
         complex_paths = {}
         predictions = []
-        structure_dir = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+        out_dir = resolve_runtime_context().runtime_resources.out_dir
+        structure_dir = structure_directory(out_dir, getattr(self, "alias", None))
         for oligo_name, input in inputs.items():
             oligo_output = output[oligo_name]
             jobname = f"step_{step:03d}_{oligo_name}"
@@ -141,7 +142,7 @@ class RhoFoldEvaluator(Evaluator):
                     shutil.copy2(unrelaxed_model, final_model)
             else:
                 shutil.copy2(unrelaxed_model, final_model)
-            project_structure(final_model, global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+            project_structure(final_model, out_dir, getattr(self, "alias", None))
             complex_paths[oligo_name] = final_model
             if core:
                 chain = input.chains[0]

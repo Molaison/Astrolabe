@@ -6,7 +6,7 @@ from typing import Any, Dict
 
 import numpy as np
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import CoreExecution, CoreInputField, EvaluatorContract
@@ -116,7 +116,7 @@ class DummyEvaluator(Evaluator):
     @staticmethod
     def _protomers_from_global_or_inputs(inputs: Dict[str, Any]) -> dict[str, Any]:
         try:
-            protomers = global_config.design_state.protomers or {}
+            protomers = resolve_runtime_context().design_state.protomers or {}
         except RuntimeError:
             protomers = {}
         if protomers:

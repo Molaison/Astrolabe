@@ -23,7 +23,7 @@ from biotite.structure import AtomArray
 from biotite.structure.io.pdbx import convert as _pdbx_convert
 from torch import distributed as dist
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.folding_input import DnaChain, Ligand, ProteinChain, RnaChain
 from astrolabe.design.types import key_for
 from astrolabe.evaluators.contract import UnsupportedCondition
@@ -711,7 +711,7 @@ def protenix_from_dict_to_feature(
 
 def _msa_dir_for_protenix(*, cplx: str, entity_id: int) -> Path:
     return (
-        Path(global_config.runtime_resources.out_dir)
+        Path(resolve_runtime_context().runtime_resources.out_dir)
         / "sequences"
         / "protenix_msa"
         / str(cplx)
@@ -867,7 +867,7 @@ def _materialize_inline_templates(
     # Protenix caches release dates by filename and reads coordinates by PDB ID.
     # Give both paths the identity of this complete set of template inputs.
     revision = key_for((cifs, tuple(sorted(entity_hits.items())))).digest
-    root = Path(global_config.runtime_resources.out_dir) / "sequences" / "protenix_templates" / str(cplx) / revision
+    root = Path(resolve_runtime_context().runtime_resources.out_dir) / "sequences" / "protenix_templates" / str(cplx) / revision
     for pdb_id, mmcif in cifs.items():
         _write_text_atomic(root / "mmcif" / f"{pdb_id}.cif", mmcif)
     _write_text_atomic(root / "release_date_cache.json", json.dumps(release_dates, sort_keys=True))

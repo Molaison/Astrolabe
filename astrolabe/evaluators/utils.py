@@ -8,7 +8,7 @@ import typing
 from dataclasses import dataclass
 from omegaconf import OmegaConf
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.runtime_support import ResourceOwner
 from astrolabe.evaluators.registry import EvaluatorRegistry, register_evaluator_factory
 from astrolabe.utils.mmcif_fallback import (
@@ -483,8 +483,9 @@ def _build_mol1_evaluator(
 
     config = _merge_conf_with_defaults(evaluator_conf, "mol1", term_conf, alias=alias)
     try:
-        static_binding_site = global_config.input_factory.binding_site
-        dynamic_enabled = bool(global_config.input_factory.dynamic_binding_site_enabled)
+        input_factory = resolve_runtime_context().input_factory
+        static_binding_site = input_factory.binding_site
+        dynamic_enabled = bool(input_factory.dynamic_binding_site_enabled)
     except RuntimeError:
         static_binding_site, dynamic_enabled = None, False
     # A dynamic site may arrive after initialization, just as with Protenix.
@@ -568,11 +569,12 @@ def _build_protenix_evaluator(
 def _protenix_constraint_checkpoint_required(options):
     from astrolabe.component_contracts import protenix_uses_constraint_checkpoint
 
+    input_factory = resolve_runtime_context().input_factory
     return protenix_uses_constraint_checkpoint(
         options,
-        binding_site=global_config.input_factory.binding_site,
-        constraint=global_config.input_factory.backend_constraint_ir,
-        dynamic_binding_site_enabled=global_config.input_factory.dynamic_binding_site_enabled,
+        binding_site=input_factory.binding_site,
+        constraint=input_factory.backend_constraint_ir,
+        dynamic_binding_site_enabled=input_factory.dynamic_binding_site_enabled,
     )
 
 
@@ -750,14 +752,15 @@ class ComplexPoses:
         import pyrosetta
 
         poses = {}
+        runtime_resources = resolve_runtime_context().runtime_resources
         try:
             extra_residue_params = sorted(
-                pathlib.Path(global_config.runtime_resources.out_dir).glob("raw_model_results/*.params")
+                pathlib.Path(runtime_resources.out_dir).glob("raw_model_results/*.params")
             )
         except RuntimeError:
             extra_residue_params = []
         try:
-            allow_mmcif_pdb_fallback = bool(global_config.runtime_resources.allow_mmcif_pdb_fallback)
+            allow_mmcif_pdb_fallback = bool(runtime_resources.allow_mmcif_pdb_fallback)
         except RuntimeError:
             allow_mmcif_pdb_fallback = False
         artifacts = getattr(eval_result, "artifacts", None)

@@ -29,7 +29,7 @@ from astrolabe.evaluators.af3_featurisation_settings import (
     featurisation_environment,
     msa_caching_enabled,
 )
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.evaluation_conditions import CoreFeature, CyclicEncoding
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.af3_inputs import (
@@ -274,14 +274,15 @@ class AlphaFold3Evaluator(Evaluator):
             request._af3_antibody_msa_cache = cache.fork() if cache is not None else None
             if hasattr(self, "pre_eval_hooks_config"):
                 request.pre_eval_hooks_config = copy.deepcopy(self.pre_eval_hooks_config)
+            runtime_ctx = resolve_runtime_context()
             context = {}
             context.update(
-                step=global_config.current_run_state.step,
-                out_dir=global_config.runtime_resources.out_dir,
-                num_tokens=global_config.current_run_state.num_tokens,
-                protomers=global_config.design_state.protomers,
-                pre_eval_hooks=global_config.components.pre_eval_hooks,
-                reference_selection=global_config.initializer_state.reference_selection,
+                step=runtime_ctx.current_run_state.step,
+                out_dir=runtime_ctx.runtime_resources.out_dir,
+                num_tokens=runtime_ctx.current_run_state.num_tokens,
+                protomers=runtime_ctx.design_state.protomers,
+                pre_eval_hooks=runtime_ctx.components.pre_eval_hooks,
+                reference_selection=runtime_ctx.initializer_state.reference_selection,
             )
             for name in ("num_tokens", "pre_eval_hooks"):
                 if name in context:
@@ -371,7 +372,17 @@ class AlphaFold3Evaluator(Evaluator):
 
     @property
     def _context(self):
-        return getattr(self, "_request_context", global_config)
+        if hasattr(self, "_request_context"):
+            return self._request_context
+        runtime_ctx = resolve_runtime_context()
+        return SimpleNamespace(
+            step=runtime_ctx.current_run_state.step,
+            out_dir=runtime_ctx.runtime_resources.out_dir,
+            num_tokens=runtime_ctx.current_run_state.num_tokens,
+            protomers=runtime_ctx.design_state.protomers,
+            pre_eval_hooks=runtime_ctx.components.pre_eval_hooks,
+            reference_selection=runtime_ctx.initializer_state.reference_selection,
+        )
 
     @staticmethod
     def _get_config_value(config, key, default=None):
@@ -512,9 +523,14 @@ class AlphaFold3Evaluator(Evaluator):
         return tuple(specs)
 
     @staticmethod
-    def _reference_soft_select_enabled(context=global_config) -> bool:
+    def _reference_soft_select_enabled(context=None) -> bool:
         try:
-            state = context.reference_selection
+            if context is None:
+                state = resolve_runtime_context().initializer_state.reference_selection
+            elif hasattr(context, "reference_selection"):
+                state = context.reference_selection
+            else:
+                state = context.initializer_state.reference_selection
         except (RuntimeError, AttributeError):
             return False
         config = getattr(state, "config", None)
@@ -557,7 +573,7 @@ class AlphaFold3Evaluator(Evaluator):
         from astrolabe.utils.af3_compat import to_af3_input
 
         # Use per-step token counts derived from the *current* inputs (post-mutation),
-        # not the one-time `global_config.current_run_state.num_tokens` snapshot.
+        # not the one-time `current_run_state.num_tokens` snapshot.
         num_tokens_by_oligo = {}
         for oligo, v in inputs.items():
             token_count = 0

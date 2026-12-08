@@ -14,7 +14,7 @@ from uuid import uuid4
 import numpy as np
 import torch
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.cyclization import flatten_cyclic_relative_patches
 from astrolabe.core.evaluation_conditions import (
     AtomRef, BackendConstraint, CoreFeature, CovalentBond, CyclicBond, CyclicEncoding, DistanceConstraint, FocusSites,
@@ -355,7 +355,7 @@ class ProtenixEvaluator(Evaluator):
     @staticmethod
     def _reference_soft_select_enabled() -> bool:
         try:
-            state = global_config.initializer_state.reference_selection
+            state = resolve_runtime_context().initializer_state.reference_selection
         except RuntimeError:
             return False
         config = getattr(state, "config", None)
@@ -483,7 +483,7 @@ class ProtenixEvaluator(Evaluator):
     def _core_predictions(self, output, *, sample_directory=None):
         config = self.model_runner.configs
         dump_dir = self.output_dir or Path(config.dump_dir)
-        dataset = f"step_{int(global_config.current_run_state.step or 0):03d}"
+        dataset = f"step_{int(resolve_runtime_context().current_run_state.step or 0):03d}"
         seed = config.seed
         if sample_directory is None:
             sample_directory = dump_dir / ".core-samples" / uuid4().hex
@@ -564,7 +564,7 @@ class ProtenixEvaluator(Evaluator):
 
     def _run_predictions(self, input_feat):
         result = {}
-        step = int(global_config.current_run_state.step or 0)
+        step = int(resolve_runtime_context().current_run_state.step or 0)
         dataset_name = f"step_{step:03d}"
         for oligo_name, cplx_input in input_feat.items():
             data, atom_array, data_error_message = cplx_input
@@ -634,9 +634,11 @@ class ProtenixEvaluator(Evaluator):
         plddt = {}
         per_proto_plddt = defaultdict(list)
         availability: dict[tuple[str, str], str] = {}
-        step = int(global_config.current_run_state.step or 0)
+        runtime_ctx = resolve_runtime_context()
+        step = int(runtime_ctx.current_run_state.step or 0)
         dataset_name = f"step_{step:03d}"
-        structures_dir = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+        out_dir = runtime_ctx.runtime_resources.out_dir
+        structures_dir = structure_directory(out_dir, getattr(self, "alias", None))
         soft_select_candidates = self._reference_soft_select_enabled()
         candidate_payloads: dict[int, dict[str, dict]] = defaultdict(
             lambda: {
@@ -721,7 +723,7 @@ class ProtenixEvaluator(Evaluator):
                     f"seed {seed}, sample 0 under {dump_dir}"
                 )
             shutil.copy(str(raw_cif), str(out_cif))
-            project_structure(out_cif, global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+            project_structure(out_cif, out_dir, getattr(self, "alias", None))
             complex_paths[oligo_name] = out_cif
 
             metrics0 = sample_metrics(prediction, 0)
@@ -783,7 +785,7 @@ class ProtenixEvaluator(Evaluator):
                 sample_jobname = f"{jobname}_candidate_{sample_idx:03d}"
                 sample_path = structures_dir / f"{sample_jobname}_model.cif"
                 shutil.copy(str(raw_sample_cif), str(sample_path))
-                project_structure(sample_path, global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+                project_structure(sample_path, out_dir, getattr(self, "alias", None))
                 (
                     sample_ptm,
                     sample_iptm,

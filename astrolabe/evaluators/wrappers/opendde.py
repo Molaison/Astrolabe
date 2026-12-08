@@ -15,7 +15,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.folding_input import DnaChain, Ligand, ProteinChain, RnaChain
 from astrolabe.evaluators.x_masking import preserve_unknown_residue_sequence
 
@@ -94,7 +94,7 @@ def _modifications(chain: Any, *, polymer: str) -> list[dict[str, object]]:
 
 def _msa_dir(*, oligo_name: str, entity_id: int) -> Path:
     return (
-        Path(global_config.runtime_resources.out_dir)
+        Path(resolve_runtime_context().runtime_resources.out_dir)
         / "sequences"
         / "opendde_msa"
         / str(oligo_name)

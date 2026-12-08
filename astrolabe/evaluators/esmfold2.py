@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 
 from astrolabe.component_contracts import ESMFOLD2_DEFAULT_MODEL, ESMFOLD2_FAST_MODEL
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.folding_input import ProteinChain
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.base import Evaluator
@@ -166,12 +166,9 @@ class ESMFold2Evaluator(Evaluator):
         local_files_only: bool = False,
         timeout_seconds: float | None = None,
         execution_mode: str = "daemon",
-        runtime_context: global_config.RuntimeContext | None = None,
+        runtime_context: Any | None = None,
     ) -> None:
-        self._runtime_context = global_config.build_runtime_context() if runtime_context is None else runtime_context
-        if (not isinstance(self._runtime_context, global_config.RuntimeContext)
-                or not isinstance(self._runtime_context.state, global_config.RuntimeState)):
-            raise TypeError("runtime_context must be a RuntimeContext bound to a RuntimeState")
+        self._runtime_context = resolve_runtime_context(runtime_context)
         self._model_name = runner.model_name if isinstance(runner, ESMFold2Runner) else model_name
         self._device = device
         self._evaluation_lock = RLock()

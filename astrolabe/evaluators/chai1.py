@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.evaluation_conditions import (
     AtomRef, CoreFeature, CovalentBond, CyclicBond, CyclicEncoding, DistanceConstraint, FocusSites,
 )
@@ -771,13 +771,15 @@ class Chai1Evaluator(Evaluator):
         return output
 
     def prepare_input(self, inputs, runtime_config, *, core=False):
-        step = global_config.current_run_state.step
+        runtime_ctx = resolve_runtime_context()
+        step = runtime_ctx.current_run_state.step
+        out_dir = runtime_ctx.runtime_resources.out_dir
         result = {}
         from astrolabe.core.binding_site import parse_binding_site
 
         for oligo_name, inp in inputs.items():
             fasta_file = (
-                global_config.runtime_resources.out_dir
+                out_dir
                 / "sequences"
                 / f"step_{step:03d}_{oligo_name}_input.fasta"
             )
@@ -788,7 +790,7 @@ class Chai1Evaluator(Evaluator):
                 # request at the same step must not reopen the first sample.
                 output_dir = Path(tempfile.mkdtemp(prefix=f"{output_dir.name}-core-", dir=output_dir.parent))
             msas_dir = (
-                global_config.runtime_resources.out_dir
+                out_dir
                 / "sequences"
                 / "chai1_msas"
                 / str(oligo_name)
@@ -889,7 +891,7 @@ class Chai1Evaluator(Evaluator):
             constraint_path: Path | None = None
             if rows:
                 constraint_path = (
-                    global_config.runtime_resources.out_dir
+                    out_dir
                     / "sequences"
                     / "chai1_constraints"
                     / f"step_{step:03d}_{oligo_name}.restraints"
@@ -1038,12 +1040,14 @@ class Chai1Evaluator(Evaluator):
             pae[oligo_name] = [np.asarray(matrix) for matrix in this_score.pae]
             ranking = [score.aggregate_score for score in this_score.ranking_data]
             which_best = np.argmax(ranking)
+            runtime_ctx = resolve_runtime_context()
+            out_dir = runtime_ctx.runtime_resources.out_dir
             complex_paths[oligo_name] = (
-                structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
-                / f"step_{global_config.current_run_state.step:03d}_{oligo_name}_model.cif"
+                structure_directory(out_dir, getattr(self, "alias", None))
+                / f"step_{runtime_ctx.current_run_state.step:03d}_{oligo_name}_model.cif"
             )
             shutil.copy(this_score.cif_paths[which_best], complex_paths[oligo_name])
-            project_structure(complex_paths[oligo_name], global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+            project_structure(complex_paths[oligo_name], out_dir, getattr(self, "alias", None))
 
         protomer_plddt = {
             proto: Scores._maybe_scale_unit_interval_list(values)

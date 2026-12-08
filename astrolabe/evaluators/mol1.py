@@ -11,7 +11,7 @@ import shutil
 
 import numpy as np
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.chain_resolution import chain_to_protomer, resolve_selector_chain_ids
 from astrolabe.core.evaluation_conditions import (
     AtomRef, ContactConstraint, CoreFeature, ExclusionSites, FocusSites,
@@ -226,7 +226,7 @@ class Mol1Evaluator(Evaluator):
 
     def prepare_input(self, inputs, runtime_config):
         result = {}
-        step = int(global_config.current_run_state.step or 0)
+        step = int(resolve_runtime_context().current_run_state.step or 0)
         for oligo, fold in inputs.items():
             if not isinstance(oligo, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", oligo):
                 raise ValueError("Mol-1 oligomer name must be a safe path component")
@@ -282,7 +282,8 @@ class Mol1Evaluator(Evaluator):
             input_json=value.json_path, out_dir=value.output_dir)) for name, value in prepared.items()}
 
     def prepare_output(self, output, inputs, runtime_config, *, core=False):
-        structures = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+        out_dir = resolve_runtime_context().runtime_resources.out_dir
+        structures = structure_directory(out_dir, getattr(self, "alias", None))
         structures.mkdir(parents=True, exist_ok=True)
         fields = {field: {} for field in ("plddt", "ptm", "iptm", "pde")}
         per_proto, pairs, paths = defaultdict(list), {}, {}
@@ -304,7 +305,7 @@ class Mol1Evaluator(Evaluator):
             paths[name] = structures / f"{prepared.job['name']}_model.cif"
             # Canonical output is the first explicit seed/sample, never best-of-N.
             shutil.copy2(samples[0][-1], paths[name])
-            project_structure(paths[name], global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+            project_structure(paths[name], out_dir, getattr(self, "alias", None))
             if pair_values:
                 pairs[name] = dict(pair_values)
             if core:

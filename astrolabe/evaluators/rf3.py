@@ -24,7 +24,7 @@ from Bio.PDB.Residue import Residue as BioResidue
 from Bio.PDB.Structure import Structure as BioStructure
 from omegaconf import OmegaConf
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.evaluation_conditions import CoreFeature, CovalentBond, RF3ReplaceGroundTruthConformer
 from astrolabe.core.folding_input import CoreInput, DnaChain, Input, Ligand, ProteinChain, RnaChain
 from astrolabe.evaluators.base import Evaluator
@@ -83,7 +83,7 @@ def _get_current_step(runtime_config: dict[str, Any] | None = None) -> int:
         if value is not None:
             return int(value)
     try:
-        return int(global_config.current_run_state.step or 0)
+        return int(resolve_runtime_context().current_run_state.step or 0)
     except Exception:
         return 0
 
@@ -111,7 +111,7 @@ def _materialize_msa(
     if not msa_text:
         return None
 
-    msa_dir = Path(global_config.runtime_resources.out_dir) / "sequences" / "rf3" / jobname if archive is None else archive
+    msa_dir = Path(resolve_runtime_context().runtime_resources.out_dir) / "sequences" / "rf3" / jobname if archive is None else archive
     msa_dir.mkdir(parents=True, exist_ok=True)
     msa_path = msa_dir / f"{chain_id}.a3m"
     msa_path.write_text(msa_text + ("\n" if not msa_text.endswith("\n") else ""), encoding="utf-8")
@@ -505,7 +505,7 @@ def _extract_single_matching_residue(
 
 
 def _generated_standalone_conformer_path(ligand_name: str) -> Path | None:
-    out_dir = global_config.runtime_resources.out_dir
+    out_dir = resolve_runtime_context().runtime_resources.out_dir
     if out_dir in (None, ""):
         return None
     raw_model_results_dir = Path(out_dir).expanduser() / "raw_model_results"
@@ -1389,7 +1389,8 @@ class RoseTTAFold3Evaluator(Evaluator):
         per_proto_scores: dict[str, list[np.ndarray]] = defaultdict(list)
         chain_pair_scores: dict[str, dict[str, list[np.ndarray]]] = {}
         alias = getattr(self, "alias", None)
-        structures_dir = structure_directory(global_config.runtime_resources.out_dir if archive is None else archive, alias)
+        out_dir = resolve_runtime_context().runtime_resources.out_dir if archive is None else None
+        structures_dir = structure_directory(out_dir if archive is None else archive, alias)
         fixed_ligands = dict(_normalize_rf3_conf_container(self.rf3_conf).get("fixed_ligands", {}) or {})
 
         for oligo_name, response in outputs.items():
@@ -1453,7 +1454,7 @@ class RoseTTAFold3Evaluator(Evaluator):
 
             if archive is None:
                 shutil.copy(native_structure, canonical_path)
-                project_structure(canonical_path, global_config.runtime_resources.out_dir, alias)
+                project_structure(canonical_path, out_dir, alias)
             complex_paths[oligo_name] = canonical_path
             chain_pair_score_payload = _coerce_chain_pair_scores(summary)
             if chain_pair_score_payload is not None:
