@@ -755,6 +755,15 @@ def _configured_pair_member(root, reuse, monkeypatch):
     for record in (*summary["evaluations"], *summary["beam"]):
         record["structure_paths"] = {name: Path(path).read_bytes()
                                       for name, path in record["structure_paths"].items()}
+        if "score_evidence" in record:
+            ev = dict(record["score_evidence"])
+            assert Path(ev["store"]).exists()
+            ev["store"] = "<store>"
+            ref = dict(ev["reference"])
+            assert len(ref["digest"]) == 64
+            ref["digest"] = "<digest>"
+            ev["reference"] = ref
+            record["score_evidence"] = ev
     return summary
 
 
