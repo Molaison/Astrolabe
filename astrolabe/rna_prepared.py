@@ -12,6 +12,7 @@ from pathlib import Path
 
 from astrolabe.design.io import atomic_json
 from astrolabe.design.portable_native_builder import ContentRecord
+from astrolabe.design.retention import PersistenceLayout
 from astrolabe.design.runtime import ContractConflict
 from astrolabe.design.store import DataStore, DataclassCodec, design_codec
 from astrolabe.design.types import Blob, Candidate, Key, key_for
@@ -52,7 +53,7 @@ _INDEX_SCHEMA = "astrolabe.rna-beam.prepared-index/v1"
 
 
 def prepared_index(root: Path | str) -> Path:
-    return Path(root) / ".framework" / "rna" / "prepared.json"
+    return PersistenceLayout.for_output(root).framework_root / "rna" / "prepared.json"
 
 
 def _validate_provenance(provenance: RNAProvenance) -> None:
@@ -117,7 +118,7 @@ def read_rna_prepared(root: Path | str) -> tuple[RNAPreparedCheckpoint, RNAProve
             or set(reference) != {"identity", "codec"}
             or reference["codec"] != RNA_PREPARED_CODEC.identity):
         raise ContractConflict("Unsupported RNA prepared provenance index")
-    data = DataStore(root / ".framework" / "data")
+    data = DataStore(PersistenceLayout.for_output(root).checkpoint_data_root)
     data.register(RNA_PREPARED_CODEC)
     data.register(RNA_PROVENANCE_CODEC)
     checkpoint = data.get(Blob(Key(reference["identity"]), reference["codec"]), RNA_PREPARED_CODEC)

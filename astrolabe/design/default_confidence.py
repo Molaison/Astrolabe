@@ -23,6 +23,7 @@ from .native_confidence_prediction import ConfidenceDomain, ConfidenceQuery
 from .native_core_prediction import CoreAttachment, _check_receipts, _load_folding_inputs
 from .native_mixed_ipsae2 import MixedIPSAE2Query, MolecularSelection, _freeze_direction
 from .native_scores import NATIVE_STRUCTURE_BYTES_CODEC
+from .retention import PersistenceLayout
 from .store import DataStore, DataclassCodec
 from .types import Blob, Key, key_for
 
@@ -342,7 +343,7 @@ def write_default_confidence_pointer(run_directory, reference, raw, *, store="fr
         pointer["store"] = store
     elif store != "framework":
         raise ValueError(f"Unknown default confidence store: {store!r}")
-    directory = run_directory / ".framework" / "default-confidence"
+    directory = PersistenceLayout.for_output(run_directory).framework_root / "default-confidence"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{_pointer_name(raw.request_id)}.json"
     text = json.dumps(pointer, sort_keys=True) + "\n"
@@ -376,7 +377,7 @@ def read_default_confidence(pointer, *, required=None, required_regions=None):
     if store == "framework":
         store_root = pointer.parent.parent
     elif store == "trajectory":
-        store_root = pointer.parent.parent.parent / ".trajectory"
+        store_root = PersistenceLayout.for_output(pointer.parent.parent.parent).trajectory_root
     else:
         raise ValueError(f"Unknown default confidence store: {store!r}")
     data = DataStore(store_root / "data")

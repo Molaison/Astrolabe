@@ -153,16 +153,66 @@ receipt。不能确认时不自动重发，也不把 PDB、空分数或 metadata
 科学状态。
 
 <a id="archived-checkpoint-storage"></a>
-### 恢复归档的 SQLite checkpoint 存储（2026-12-04）
+### Checkpoint 存储与默认保留模式（2026-12-08）
+
+design/checkpoint_blobs.py 选择 framework DataStore 的物理布局；
+design/store.py 写入并压缩对象闭包；design/runtime.py 提交 journal 引用并提供
+checkpoint 压缩；design/retention.py 定义 RetentionPolicy 和 PersistenceLayout。
+新 framework checkpoint 默认写入 .framework/data.sqlite。设置
+ASTROLABE_FRAMEWORK_STORAGE=directory 可选用 .framework/data。恢复时沿用 checkpoint
+已发布的目录或 SQLite 布局；两种布局同时存在时报错，不转换既有对象。
+
+RetentionPolicy 定义 normal、resume 和 durable。默认 normal 保留有效配置及
+输入/组件身份、每次 attempt 的状态/分数/决定、最终 selection，以及每个交付结构
+在 structures/by-sha256 下的一份内容寻址副本。它不保留逐步 proposal 和 measurement
+输入副本、重复结构、旧 Score 投影或未请求的完整 PAE/contact 矩阵。resume 保留恢复
+frontier；durable 保留完整 .framework 历史。ASTROLABE_RETENTION_MODE 覆盖默认模式。
+normal 在成功完成后压缩 checkpoint 对象闭包，保留选定 checkpoint、work 和未解决
+attempt 所引用的数据。历史运行产物不会被自动删除或迁移。
+
+策略字段与执行能力有明确边界。resolve_retention_policy() 按显式配置、
+ASTROLABE_RETENTION_MODE、resume 标志、normal 默认值的顺序解析模式。Runtime 接受
+retention 参数并把有效值写入 journal 元数据。Runtime.compact_storage() 显式压缩
+对象闭包；Runtime.close() 不会自动调用它。运行 owner 必须在成功终态调用该方法，
+normal 才会执行策略声明的完成后压缩。PersistenceLayout 定义目录，
+materialize_structure() 提供 structures/by-sha256 的原子内容寻址写入。
+
+Wave 2B 将隐藏 runtime 根路径统一到 PersistenceLayout：protein Beam 及其恢复器、
+RNA Beam 和 prepared checkpoint、posthoc refold 回执、portable native checkpoint、
+default confidence、trajectory recovery 与 candidate batch runner 均从输出目录派生
+.framework、.trajectory 等路径。architecture_ratchet.py 通过
+hidden_runtime_root_literals 扫描生产 Python AST，并豁免 retention.py 与
+checkpoint_blobs.py 两个 canonical owner。
+
+#### Wave 2B implementation record (2026-12-08)
+
+本分支只修改列入 Astrolabe-4o9.12 Wave 2B 范围的九个路径消费者、
+architecture_ratchet.py、调用方验收测试及本组文档。迁移保持既有相对输出路径；
+RetentionPolicy 声明 normal/resume/durable 保留字段，Runtime.compact_storage()
+提供显式闭包压缩。压缩只有在运行 owner 于成功完成后调用时才会发生；
+Runtime.close() 不会自行压缩。materialize_structure() 提供内容寻址写入入口。
+因此这些策略和 helper 的存在不等同于每个运行入口都已采用相同的保留步骤。
+
+| Gate | 状态 | 实际命令与结果 |
+| --- | --- | --- |
+| B3、D6、F1、G2 | PASS | 对九个生产模块运行 AST root-literal ratchet；这些模块 0 命中。`PersistenceLayout` 保持原输出路径。调用方测试覆盖 prepared index、trajectory root、portable-native manifest/journal、confidence pointer 及 refold slot。 |
+| F4 | PASS | 更新 `CONTEXT.md`、本节及 `repository_mental_model.md`，分别记录 retention policy、packed SQLite 默认布局、既有 checkpoint reopen 规则与 caller compaction 边界。 |
+| F5、G1、G6 | PASS（可用测试）/ BLOCKED（指定完整命令） | Astrolabe_a13_schema_runtime_20261118.sif 内运行新增聚焦测试、`test_retention_and_storage.py`、`test_protein_beam.py` 与 `test_rna_beam.py`：71 passed。用户指定的完整命令因仓库不存在 `tests/test_trajectory_recovery.py` 而在收集阶段退出 4；`tests/test_default_confidence.py` 也不存在。没有创建范围外测试文件。 |
+| F5 | PASS | 同一 SIF 内运行 `python3 scripts/validation/architecture_ratchet.py --json`：新增指标 17，细节全部位于并行 refinement 所有的文件；现有 21 个 baseline 指标均未超 ceiling。九个迁移文件 0 命中。 |
+| F3 | PASS | `git diff --check` 退出 0；提交只包含本次 14 个允许路径。 |
+
+结构去重和 retention 模式的具体运行入口仍由各自运行 owner 接线。新增
+architecture metric 当前还显示九个模块之外的 17 个 root literal；这些文件不属于
+本分支写入范围，refinement owner 由并行 Wave 2B 分支负责。
+
+#### Historical archive comparison
 
 归档提交 c99d02b（refs/archive/branches/workspace/run-repeats-gpus-before-main-20261201）
 已有打包实现；对照本次基线 a0e00a3 的消费者，DataStore 尚不能写入或重开该格式。
-由 design.store.DataStore 按 checkpoint 根目录选择存储，Runtime 的 journal、codec、
-预算及恢复条件不变。新运行默认写 .framework/data；可选环境变量
-ASTROLABE_FRAMEWORK_STORAGE=sqlite 改为 .framework/data.sqlite。重开已有 checkpoint
-总是使用在盘布局；两种布局同时存在时报错，不转换或删除文件。首次写入的进程
-序列化布局选择，之后继续使用各存储原有的写入同步。仅适用于 .framework/data，
-不改变 .trajectory/data 或 posthoc 的逐样本存储。
+历史对照记录的是该归档功能首次恢复前后的结果，不代表当前布局默认值。当前新
+checkpoint 默认使用 packed SQLite；显式 directory 模式和既有目录 checkpoint 仍按
+其原布局工作。此 framework DataStore 规则不改变 .trajectory/data 或 posthoc 的
+逐样本存储。
 
 验收证据在 /tmp/astrolabe-archive-restore.dVggCy/evidence。使用 f102 即时 CPU，
 Astrolabe_a13_schema_runtime_20261118.sif 的 /alphafold3_venv/bin/python，按证据目录

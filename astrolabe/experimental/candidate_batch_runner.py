@@ -39,6 +39,7 @@ from astrolabe.design.collection_receipts import (
     RehydratedCollection,
 )
 from astrolabe.design.runtime import ContractConflict, OutcomeUnknown, Runtime
+from astrolabe.design.retention import PersistenceLayout
 from astrolabe.design.store import DataclassCodec, JSONCodec
 from astrolabe.design.types import Blob
 
@@ -1178,7 +1179,7 @@ def run_process_candidate_batch(
             "Durable candidate resume requires ProcessCandidateWorker"
         )
     if durable:
-        runtime_root = config.out_root / ".framework"
+        runtime_root = PersistenceLayout.for_output(config.out_root).framework_root
         journal_path = runtime_root / "journal.sqlite"
         if config.resume and not journal_path.is_file():
             raise FileNotFoundError(

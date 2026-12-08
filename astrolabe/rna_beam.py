@@ -30,6 +30,7 @@ from astrolabe.design.legacy import (
     restore_native_sequence as _restore_sequence,
 )
 from astrolabe.design.repeats import RepeatRun
+from astrolabe.design.retention import PersistenceLayout
 from astrolabe.design.owner import scientific_session
 from astrolabe.design.store import DataclassCodec
 from astrolabe.design.types import Blob, Key
@@ -1064,7 +1065,7 @@ def _run_rna_scientific_composition(
         required = (
             output / "01_evaluations.jsonl",
             output / "04_config.yaml",
-            output / ".framework" / "journal.sqlite",
+            PersistenceLayout.for_output(output).journal_path,
         )
         missing = [path for path in required if not path.is_file()]
         if missing:
@@ -1075,7 +1076,7 @@ def _run_rna_scientific_composition(
     else:
         output.mkdir(parents=True, exist_ok=False)
     args.raw_model_results_dir.mkdir(exist_ok=resume)
-    framework = output / ".framework"
+    framework = PersistenceLayout.for_output(output).framework_root
     data = DataStore(framework / "data")
     data.register(RNA_PREPARED_CODEC)
     data.register(RNA_PROVENANCE_CODEC)

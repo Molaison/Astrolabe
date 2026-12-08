@@ -55,6 +55,7 @@ from .portable_native_state import (
     store_numeric_tree,
 )
 from .runtime import ContractConflict, Runtime
+from .retention import PersistenceLayout
 from .store import DataclassCodec, DataStore, JSONCodec, design_codec
 from .types import Blob, Candidate, Key, SequenceEntity, SamplingPolicy, key_for
 
@@ -1390,8 +1391,8 @@ def _resume_paths(root: Path) -> tuple[Path, ...]:
     return (
         root / "config.yaml",
         root / "provenance.json",
-        root / ".framework" / "journal.sqlite",
-        root / ".framework" / "portable-native" / "prepared.json",
+        PersistenceLayout.for_output(root).journal_path,
+        _prepare_manifest_path(root),
     )
 
 
@@ -1789,7 +1790,7 @@ def source_manifest(
 
 
 def _prepare_manifest_path(root: Path) -> Path:
-    return root / ".framework" / "portable-native" / "prepared.json"
+    return PersistenceLayout.for_output(root).framework_root / "portable-native" / "prepared.json"
 
 
 def _blob_record(blob):
@@ -1821,7 +1822,7 @@ def _write_prepared_manifest(
 
 
 def _ensure_journal_exists(root: Path) -> None:
-    journal = root / ".framework" / "journal.sqlite"
+    journal = PersistenceLayout.for_output(root).journal_path
     journal.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(str(journal))
     connection.close()
@@ -2089,13 +2090,12 @@ def build_portable_native_recipe(
     )
     _fill_inactive_runtime_defaults(args)
     validate_portable_native_profile(args, run_module)
-    # Validate selected input files before state preparation.  This is
-    # model-free and ensures supported file fields never degrade to path-only
-    # identity when the referenced content disappears.
+    # Validate selected files before preparation so missing content fails
+    # model-free instead of degrading supported fields to path-only identity.
     _supplemental_asset_paths(args, None)
 
     root = Path(args.out_dir).expanduser().resolve()
-    runtime_root = root / ".framework"
+    runtime_root = PersistenceLayout.for_output(root).framework_root
     data = DataStore(runtime_root / "data")
     for codec in (
         design_codec,

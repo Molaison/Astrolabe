@@ -145,6 +145,9 @@ def collect_metrics() -> tuple[dict[str, int], dict[str, list[str]]]:
     legacy_aliases_lines = 0
     norm_calls = 0
     popen_files: list[str] = []
+    hidden_runtime_roots: list[str] = []
+    hidden_root_owners = {"astrolabe/design/retention.py", "astrolabe/design/checkpoint_blobs.py"}
+    hidden_root_literals = {".framework", ".native_refinement", ".prediction_workers", ".trajectory"}
 
     re_gc = re.compile(r"\bglobal_config\b")
     re_gc_ds = re.compile(r"\bglobal_config\.design_state\b")
@@ -162,6 +165,12 @@ def collect_metrics() -> tuple[dict[str, int], dict[str, list[str]]]:
     for path in prod_files:
         rel = _rel(path)
         text = path.read_text(encoding="utf-8", errors="replace")
+        if rel not in hidden_root_owners:
+            tree = ast.parse(text, filename=str(path))
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                        and node.value in hidden_root_literals):
+                    hidden_runtime_roots.append(f"{rel}:{node.lineno}:{node.value}")
 
         if rel != "astrolabe/core/global_config.py" and re_gc.search(text):
             gc_files.append(rel)
@@ -245,6 +254,7 @@ def collect_metrics() -> tuple[dict[str, int], dict[str, list[str]]]:
         "global_config_prod_files": len(gc_files),
         "global_config_design_state_refs": gc_design_state,
         "subprocess_popen_prod_files": len(popen_files),
+        "hidden_runtime_root_literals": len(hidden_runtime_roots),
     }
 
     details["dead_modules_present"] = dead_present
@@ -253,6 +263,7 @@ def collect_metrics() -> tuple[dict[str, int], dict[str, list[str]]]:
     details["run_module_reverse_importers"] = run_reverse
     details["legacy_module_importers"] = legacy_importers
     details["mpnn_mutator_classes"] = mpnn_classes
+    details["hidden_runtime_root_literals"] = hidden_runtime_roots
     return metrics, details
 
 
@@ -261,9 +272,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--init-baseline", action="store_true", help="Write initial baseline file")
     parser.add_argument("--tighten", action="store_true", help="Lower baseline ceilings to current values (never raises)")
     parser.add_argument("--details", action="store_true", help="Print file details for tracked metrics")
+    parser.add_argument("--json", action="store_true", help="Print metrics and complete details as JSON without updating the baseline")
     args = parser.parse_args(argv)
 
     metrics, details = collect_metrics()
+    if args.json:
+        print(json.dumps({"metrics": metrics, "details": details}, indent=2, sort_keys=True))
+        return 0
 
     if args.init_baseline:
         BASELINE_PATH.write_text(json.dumps(metrics, indent=2, sort_keys=True) + "\n", encoding="utf-8")

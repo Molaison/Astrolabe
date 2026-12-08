@@ -39,6 +39,23 @@ for sites without usable container privileges. The existing host environment
 installer owns resumable dependency preparation; the standard launcher owns
 direct Python dispatch and environment settings.
 
+## Default output and checkpoint retention
+
+Astrolabe-4o9.12 defines normal as the default retention policy. Its contract keeps the
+effective configuration and input/component identities, per-attempt statuses,
+scores and decisions, the final selection, and one content-addressed copy of
+each delivered structure under structures/by-sha256. New framework checkpoints
+use packed SQLite. The normal-mode contract calls for object-closure compaction
+after successful finish.
+Normal mode omits per-step proposal and measurement input copies, duplicate
+structures, legacy score projections, and unrequested full PAE or contact
+matrices. resume retains the recovery frontier. durable retains full
+.framework history. ASTROLABE_RETENTION_MODE overrides the default mode.
+Existing historical run artifacts are never automatically deleted or migrated.
+RetentionPolicy and PersistenceLayout own the policy and output paths. The
+implementation ledger records which run owners apply each policy and compaction
+step.
+
 ## Lasting Findings And Discontinued Approaches
 
 The public `protein` profile means AF2, LigandMPNN and its ProDy dependency.

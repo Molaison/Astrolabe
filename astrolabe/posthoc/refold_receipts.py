@@ -17,6 +17,7 @@ import time
 from typing import Any, Iterator
 
 from astrolabe.posthoc import refold_backends
+from astrolabe.design.retention import PersistenceLayout
 
 RECEIPT_SCHEMA = "astrolabe.posthoc-refold.receipt/v1"
 IDENTITY_SCHEMA = "astrolabe.posthoc-refold.scientific-identity/v1"
@@ -506,8 +507,7 @@ class RefoldReceiptSlot:
     @property
     def directory(self) -> Path:
         return (
-            self.run_dir
-            / ".framework"
+            PersistenceLayout.for_output(self.run_dir).framework_root
             / "refold"
             / self.backend
             / f"step_{self.step:03d}_{self.oligo}"

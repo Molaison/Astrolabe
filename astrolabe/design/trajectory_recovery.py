@@ -25,10 +25,11 @@ from astrolabe.predocker_config import (
     merge_predocker_config, predocker_implementation, referenced_predockers, vina_trajectory_assets,
 )
 from .runtime import ContractConflict, RecoveryDataUnavailable
+from .retention import PersistenceLayout
 from .store import BlobUnavailable, design_codec
 
 
-JOURNAL_DIR = ".trajectory"
+JOURNAL_DIR = PersistenceLayout.for_output(Path(".")).trajectory_root.name
 _PROTEIN_MPNN_ALIASES = frozenset({
     "proteinmpnn", "multistateproteinmpnn", "multistate_proteinmpnn",
     "faraparttiedmultitargetligandmpnn", "far_apart_tied_multitarget_ligandmpnn",

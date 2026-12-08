@@ -67,6 +67,7 @@ def validate_pae_matrices(matrices, expected_residues):
 
 
 from astrolabe.design.io import atomic_json
+from astrolabe.design.retention import PersistenceLayout
 from astrolabe.configuration import (
     load_composed_config as load_config,
     selected_search_target,
@@ -1116,7 +1117,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
         from astrolabe.design.types import Key, key_for
         record_codec = JSONCodec("astrolabe.native-record/v1")
         atomic_json(checkpoint, state)
-        with Runtime(root=output/".framework", scientific_contract=Key(digest)) as runtime:
+        with Runtime(root=PersistenceLayout.for_output(output).framework_root, scientific_contract=Key(digest)) as runtime:
             data = runtime.data
             data.register(record_codec)
             context = key_for(("native-comparison/v1", digest))

@@ -9,6 +9,8 @@ import math
 from pathlib import Path
 import sqlite3
 
+from astrolabe.design.retention import PersistenceLayout
+
 
 def _blob(record):
     from astrolabe.design.types import Blob, Key
@@ -96,7 +98,7 @@ def _load_control_journal(output, state):
     )
     from astrolabe.design.control_journal import _CHECKPOINT
     from astrolabe.design.store import DataStore, JSONCodec, design_codec
-    framework = Path(output) / ".framework"
+    framework = PersistenceLayout.for_output(output).framework_root
     journal = _read_journal(framework / "journal.sqlite")
     meta = journal.get(("meta", "contract"))
     if not isinstance(meta, dict):

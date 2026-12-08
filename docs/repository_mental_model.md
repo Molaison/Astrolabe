@@ -489,13 +489,33 @@ Use affected-owner tests and real CPU boundary probes before broad checks. Decis
   RNG and charged attempts remain authoritative. Files, futures and logs
   cannot authorize replay. Arbitrary cross-version checkpoint migration and
   all-backend recovery are unsupported.
-- The DataStore for a new durable framework checkpoint uses a directory at
-  .framework/data by default. ASTROLABE_FRAMEWORK_STORAGE=sqlite packs those
-  objects in .framework/data.sqlite instead. The existing on-disk layout
-  takes precedence on reopen; mixed layouts are rejected. The Runtime still
-  commits the referenced objects before publishing their journal references.
-  This setting does not change trajectory or posthoc sample stores. See the
-  [checkpoint restoration record](development/06_unified_framework_implementation.md#archived-checkpoint-storage).
+- design/retention.py owns RetentionPolicy and PersistenceLayout. New framework
+  checkpoint objects use packed SQLite at .framework/data.sqlite by default.
+  ASTROLABE_FRAMEWORK_STORAGE=directory selects .framework/data; an existing
+  checkpoint keeps its published layout when reopened, and mixed layouts fail.
+  Runtime publishes journal references only after the referenced object
+  closure is durable.
+- The retention modes are normal, resume and durable. Normal is the default and
+  retains effective configuration and input/component identities, per-attempt
+  statuses, scores and decisions, the final selection, and one content-addressed
+  copy of each delivered structure under structures/by-sha256. It omits per-step
+  proposal and measurement input copies, duplicate structures, legacy score
+  projections and unrequested full PAE/contact matrices. Resume retains the
+  recovery frontier. Durable retains full .framework history.
+  ASTROLABE_RETENTION_MODE overrides the default in
+  resolve_retention_policy(). Runtime records its selected mode.
+  Runtime.compact_storage() implements checkpoint closure compaction and
+  preserves selected checkpoints, work and unresolved attempts. The active run
+  owner must call it after normal completion; Runtime.close() does not compact.
+  Existing historical run artifacts are never automatically deleted or
+  migrated.
+- PersistenceLayout also owns the framework journal, checkpoint data, worker,
+  native-refinement, trajectory and delivered-structure roots.
+  materialize_structure() writes one SHA-256-named copy under
+  structures/by-sha256. Runtime callers derive these paths from the output
+  directory instead of repeating hidden directory names. These framework rules
+  do not change trajectory or posthoc sample stores. See the
+  [checkpoint and retention record](development/06_unified_framework_implementation.md#archived-checkpoint-storage).
 
 The release CPU suite includes protocol fault injection, raw-only Score
 recovery and child-owner cleanup checks. Native scientific qualification and
