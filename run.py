@@ -16,9 +16,7 @@ if __name__ == "__main__":
     _compatibility_main()
     raise SystemExit(0)
 
-import functools
 from contextlib import nullcontext
-import hashlib
 import json
 import logging
 import math
@@ -26,13 +24,12 @@ import copy
 import os
 import pathlib
 import random
-import shutil
 import sys
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, Dict, Tuple
 from uuid import uuid4
@@ -40,10 +37,6 @@ from uuid import uuid4
 # Third-party imports
 import hydra
 import numpy as np
-try:  # pragma: no cover - optional (should be installed via deps)
-    from absl import logging as absl_logging
-except Exception:  # pragma: no cover
-    absl_logging = None
 from omegaconf import OmegaConf, open_dict
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -58,7 +51,44 @@ from astrolabe.evaluators.evidence import (
     attach_evaluation_records,
     observe_evaluation_inputs,
 )
-from astrolabe.execution_audit import EvaluationJournal, write_execution_audit
+from astrolabe.execution_audit import EvaluationJournal
+from astrolabe.runtime import pipeline_logging as _pipeline_logging
+from astrolabe.runtime import pipeline_outputs as _pipeline_outputs
+from astrolabe.runtime.pipeline_logging import (
+    RawModelResultsCleanupError,
+    _cleanup_auto_managed_raw_dir,
+    _current_stage_name,
+    _evaluation_journal,
+    _evaluator_event_alias,
+    _execution_stage_name,
+    _format_oligo_names,
+    _proposal_identity_value,
+    _proposal_input_identity,
+    _proposal_slot,
+    _proposal_work_item_identities,
+    _proposal_work_item_identity,
+    _record_proposal_evaluation,
+    _suppress_external_logging,
+    timer,
+)
+from astrolabe.runtime.pipeline_outputs import (
+    POST_EVAL_HOOK_LOSS_TYPES,
+    _attach_evaluation_per_residue_scores,
+    _config_get,
+    _cpu_postprocess_workers,
+    _evaluation_artifact_summary,
+    _evaluation_result_event_fields,
+    _evaluation_scheduling_config,
+    _loss_computer_needs_complex_poses,
+    _loss_computer_needs_post_eval_hook,
+    _loss_computer_needs_pyrosetta_runtime,
+    _loss_computer_specs,
+    _merge_standard_scores,
+    _overlap_cpu_postprocess_enabled,
+    _post_eval_hook_config,
+    _standard_score_metric_mean,
+    _standard_scores_field_names,
+)
 from astrolabe.runtime_support import CloseReport, ResourceOwner, ordered_cpu_overlap
 from astrolabe.argparser import parse_arguments
 from astrolabe.configuration import (
@@ -96,11 +126,6 @@ from astrolabe.mutators.wrappers.dplm_quality_filter import (
 from astrolabe.structure_processors.base import (
     initialize_predockers,
 )
-from astrolabe.per_residue_scores import (
-    attach_per_residue_scores,
-    per_residue_scores_enabled,
-    per_residue_scores_requires_complex_poses,
-)
 from astrolabe.stage_manager import StageManager
 from astrolabe.reference_selection import (
     build_reference_selection,
@@ -112,14 +137,6 @@ from astrolabe.utils.base import (
 from astrolabe.utils.log_events import (
     event_span,
     log_event,
-    summarize_event_items,
-)
-from astrolabe.utils.logging_utils import (
-    AnsiPolicyFormatter,
-    normalize_logging_config,
-    parse_log_level,
-    should_strip_console_ansi,
-    should_strip_file_ansi,
 )
 from astrolabe.utils.extra_residues import setup_extra_residues
 from astrolabe.core.cyclization import (
@@ -138,149 +155,16 @@ from astrolabe.loss_metadata import PYROSETTA_LOSS_TYPES
 
 logger = logging.getLogger(__name__)
 
-POST_EVAL_HOOK_LOSS_TYPES = {
-    "bindcraft_binder_score",
-    "bindcraft_interface_dG",
-    "bindcraft_interface_dSASA",
-    "bindcraft_interface_delta_unsat_hbonds",
-    "bindcraft_interface_interface_hbonds",
-    "bindcraft_interface_sc",
-    "bindcraft_surface_hydrophobicity",
-}
-
-
-class RawModelResultsCleanupError(RuntimeError):
-    pass
-
-
 CANONICAL_AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
-
-
-def timer(name: str = ""):
-    """Decorator that reports the execution time of a function."""
-
-    def decorator(func):
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
-            start_time = time.perf_counter()
-            result = func(*args, **kwargs)
-            elapsed_time = time.perf_counter() - start_time
-            logging.debug(
-                f"{name or func.__name__} executed in {elapsed_time:.6f} seconds"
-            )
-            return result
-
-        return wrapper
-
-    return decorator
 
 
 def setup_logging(outdir: pathlib.Path, logging_config: dict | None = None) -> None:
     """Configure logging handlers for the application."""
-    logging_cfg = normalize_logging_config(logging_config or {})
-    color_cfg = logging_cfg["color"]
-
-    logger = logging.getLogger()
-    # Keep root at DEBUG so debug.log can capture tracebacks + debug diagnostics,
-    # while console output remains INFO via its handler level.
-    logger.setLevel(logging.DEBUG)
-
-    # Clear existing handlers (for repeated runs)
-    for handler in list(logger.handlers):
-        logger.removeHandler(handler)
-        handler.close()
-
-    base_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-    console_format = "%(message)s"
-    formatter_kwargs = {
-        "fmt": base_format,
-        "datefmt": "%Y-%m-%d %H:%M:%S",
-    }
-
-    stream = logging.StreamHandler().stream
-    console_strip_ansi = should_strip_console_ansi(color_cfg["console"], stream)
-    file_strip_ansi = should_strip_file_ansi(color_cfg["file"])
-
-    info_formatter = AnsiPolicyFormatter(
-        **formatter_kwargs,
-        strip_ansi_sequences=file_strip_ansi,
+    _pipeline_logging.setup_logging(
+        outdir,
+        logging_config,
+        suppress_external_logging_fn=_suppress_external_logging,
     )
-    debug_formatter = AnsiPolicyFormatter(
-        **formatter_kwargs,
-        strip_ansi_sequences=file_strip_ansi,
-    )
-    console_formatter = AnsiPolicyFormatter(
-        fmt=console_format,
-        datefmt="%Y-%m-%d %H:%M:%S",
-        strip_ansi_sequences=console_strip_ansi,
-    )
-
-    # Create log directory if it doesn't exist
-    log_dir = outdir / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-
-    # File handlers
-    info_handler = logging.FileHandler(log_dir / "info.log", encoding="utf-8")
-    info_handler.setLevel(parse_log_level(logging_cfg.get("info_file_level"), logging.INFO))
-    info_handler.setFormatter(info_formatter)
-    logger.addHandler(info_handler)
-
-    debug_handler = logging.FileHandler(log_dir / "debug.log", encoding="utf-8")
-    debug_handler.setLevel(parse_log_level(logging_cfg.get("debug_file_level"), logging.DEBUG))
-    debug_handler.setFormatter(debug_formatter)
-    logger.addHandler(debug_handler)
-
-    # Console handler
-    stream_handler = logging.StreamHandler()
-    stream_handler.setLevel(parse_log_level(logging_cfg.get("console_level"), logging.INFO))
-    stream_handler.setFormatter(console_formatter)
-    logger.addHandler(stream_handler)
-
-    # Suppress verbose external logging
-    _suppress_external_logging()
-
-
-def _suppress_external_logging() -> None:
-    """Suppress verbose logging from external libraries."""
-    if absl_logging is not None:
-        absl_logging.set_verbosity(absl_logging.ERROR)
-
-    jax_logger = logging.getLogger("jax._src.xla_bridge")
-    jax_logger.setLevel(logging.WARNING)
-    logging.getLogger("protenix").setLevel(logging.WARNING)
-    logging.getLogger("protenix.data.constraint_featurizer").setLevel(logging.WARNING)
-    logging.getLogger("pyrosetta").setLevel(logging.WARNING)
-    logging.getLogger("pyrosetta.rosetta").setLevel(logging.WARNING)
-    logging.getLogger("prody").setLevel(logging.ERROR)
-    logging.getLogger(".prody").setLevel(logging.ERROR)
-
-    import warnings
-
-    warnings.filterwarnings(
-        "ignore", category=UserWarning, module="hydra._internal.defaults_list"
-    )
-    warnings.filterwarnings("ignore", category=FutureWarning, module="networkx")
-    warnings.filterwarnings(
-        "ignore",
-        category=FutureWarning,
-        module="huggingface_hub.file_download",
-    )
-
-    os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
-    os.environ["GLOG_minloglevel"] = "3"
-
-    # Optional: make ProDy quiet if available (used by some docking utilities).
-    from astrolabe.runtime.model_pool import (
-        LifecycleDependencyError, import_lifecycle_dependency,
-    )
-    try:
-        prody = import_lifecycle_dependency("prody")
-
-        prody.utilities.logger.PackageLogger.verbosity = None
-    except LifecycleDependencyError:
-        raise
-    except Exception:
-        pass
 
 
 def initialize_global_config(args) -> None:
@@ -1308,127 +1192,12 @@ def _needs_molfile_to_params(args) -> bool:
     return bool(has_smiles_or_ccd or has_nonstandard_aliases)
 
 
-def _init_pyrosetta_runtime(structure_files=None) -> None:
-    setup_extra_residues(structure_files=structure_files)
-    try:
-        from contextlib import redirect_stderr, redirect_stdout
-
-        import pyrosetta  # type: ignore
-        from astrolabe.utils.pyrosetta_init import ensure_pyrosetta_initialized
-
-        with open(os.devnull, "w") as fnull:
-            with redirect_stdout(fnull), redirect_stderr(fnull):
-                param_files = list(
-                    pathlib.Path(global_config.runtime_resources.out_dir).glob("raw_model_results/*.params")
-                )
-                extra_res = (
-                    f" -extra_res_fa {' '.join(str(i) for i in param_files)}"
-                    if param_files
-                    else ""
-                )
-                init_opts = f"-ignore_zero_occupancy false -mute all -beta{extra_res}"
-
-                from astrolabe.startup_dependencies import dalphaball_init_options
-
-                init_opts = dalphaball_init_options(init_opts)
-
-                ensure_pyrosetta_initialized(pyrosetta, init_opts, params=param_files)
-    except Exception as exc:
-        raise RuntimeError(f"PyRosetta init failed: {type(exc).__name__}: {exc}") from exc
-
-
-def _loss_computer_needs_complex_poses(loss_computer: LossEngine | None) -> bool:
-    """Return whether active loss specs require PyRosetta-backed poses."""
-    if loss_computer is None:
-        return False
-    for spec_tuple in getattr(loss_computer, "loss_specs", {}).values():
-        if not spec_tuple:
-            continue
-        spec_name = spec_tuple[0]
-        if spec_name in PYROSETTA_LOSS_TYPES:
-            return True
-        loss_func = spec_tuple[1] if len(spec_tuple) > 1 else None
-        code = getattr(loss_func, "__code__", None)
-        if code is not None and "_require_pyrosetta" in code.co_names:
-            return True
-    return False
-
-
-def _loss_computer_needs_pyrosetta_runtime(loss_computer: LossEngine | None) -> bool:
-    return bool(
-        _loss_computer_needs_complex_poses(loss_computer)
-        or _loss_computer_needs_post_eval_hook(loss_computer)
-    )
-
-
-def _loss_computer_specs(loss_computer: LossEngine | None) -> set[str]:
-    if loss_computer is None:
-        return set()
-    specs = set()
-    for spec_tuple in getattr(loss_computer, "loss_specs", {}).values():
-        if spec_tuple:
-            specs.add(str(spec_tuple[0]))
-    return specs
-
-
-def _loss_computer_needs_post_eval_hook(loss_computer: LossEngine | None) -> bool:
-    return bool(_loss_computer_specs(loss_computer).intersection(POST_EVAL_HOOK_LOSS_TYPES))
-
-
-def _global_config_bool(name: str, default: bool = False) -> bool:
-    try:
-        if name == "enable_pyrosetta":
-            return bool(global_config.runtime_resources.enable_pyrosetta)
-        raise KeyError(name)
-    except (RuntimeError, KeyError):
-        return default
-
-
-def _sync_enable_pyrosetta_from_loss_computer(
-    args,
-    loss_computer: LossEngine | None,
-) -> bool:
-    if not _loss_computer_needs_pyrosetta_runtime(loss_computer):
-        return False
-    if not bool(getattr(args, "enable_pyrosetta", False)):
-        setattr(args, "enable_pyrosetta", True)
-    if not _global_config_bool("enable_pyrosetta", False):
-        try:
-            global_config.runtime_resources.enable_pyrosetta = True
-        except RuntimeError:
-            pass
-    return True
-
-
-def _evaluation_result_needs_complex_poses(
-    args,
-    evaluation_result,
-    loss_computer: LossEngine | None = None,
-) -> bool:
-    if bool(getattr(args, "skip_complex_poses", False)):
-        return False
-    if getattr(evaluation_result, "complex_poses", None) is not None:
-        return False
-    return bool(
-        getattr(args, "enable_pyrosetta", False)
-        or _global_config_bool("enable_pyrosetta", False)
-        or per_residue_scores_requires_complex_poses(getattr(args, "per_residue_scores", None))
-        or _loss_computer_needs_complex_poses(loss_computer)
-    )
-
-
-def _current_loss_computer(loss_computer: LossEngine | None) -> LossEngine | None:
-    if loss_computer is not None:
-        return loss_computer
-    try:
-        return global_config.components.loss_computer
-    except RuntimeError:
-        return None
-
-
-def _needs_sample_loss_evidence(loss_computer, inputs) -> bool:
-    requires_evidence = getattr(_current_loss_computer(loss_computer), "needs_sample_loss_evidence", None)
-    return callable(requires_evidence) and requires_evidence(inputs)
+_init_pyrosetta_runtime = _pipeline_outputs.init_pyrosetta_runtime
+_global_config_bool = _pipeline_outputs._runtime_bool
+_sync_enable_pyrosetta_from_loss_computer = _pipeline_outputs.sync_enable_pyrosetta_from_loss_computer
+_evaluation_result_needs_complex_poses = _pipeline_outputs.evaluation_result_needs_complex_poses
+_current_loss_computer = _pipeline_outputs.current_loss_computer
+_needs_sample_loss_evidence = _pipeline_outputs.needs_sample_loss_evidence
 
 
 def _ensure_evaluation_complex_poses(
@@ -1436,53 +1205,22 @@ def _ensure_evaluation_complex_poses(
     evaluation_result,
     loss_computer: LossEngine | None = None,
 ):
-    loss_computer = _current_loss_computer(loss_computer)
-    _sync_enable_pyrosetta_from_loss_computer(args, loss_computer)
-    if not _evaluation_result_needs_complex_poses(args, evaluation_result, loss_computer):
-        return evaluation_result
-    _init_pyrosetta_runtime(structure_files=evaluation_result.complex_paths)
-    evaluation_result.complex_poses = ComplexPoses.construct_complex_poses(
-        evaluation_result
-    )
-    return evaluation_result
-
-
-def _attach_evaluation_per_residue_scores(args, evaluation_result):
-    cfg = getattr(args, "per_residue_scores", None)
-    if not per_residue_scores_enabled(cfg):
-        return evaluation_result
-    return attach_per_residue_scores(evaluation_result, cfg)
-
-
-def _finalize_evaluation_result(args, evaluation_result, loss_computer: LossEngine | None = None):
-    evaluation_result = _ensure_evaluation_complex_poses(
+    return _pipeline_outputs.ensure_evaluation_complex_poses(
         args,
         evaluation_result,
         loss_computer,
+        init_pyrosetta_fn=_init_pyrosetta_runtime,
+        complex_poses_cls=ComplexPoses,
     )
-    return _attach_evaluation_per_residue_scores(args, evaluation_result)
 
 
-def _post_eval_hook_config(args, loss_computer: LossEngine | None = None):
-    raw = getattr(args, "post_eval_hooks", None)
-    try:
-        raw = OmegaConf.to_container(raw, resolve=True)
-    except Exception:
-        pass
-    if raw in (None, {}, "null", "None"):
-        raw = None
-    if raw is None and _loss_computer_needs_post_eval_hook(loss_computer):
-        return {"rosetta_minimize": {"enabled": True, "mode": "repack"}}
-    if not isinstance(raw, dict):
-        return None
-    hook = raw.get("rosetta_minimize") or raw.get("rosetta_repack")
-    if hook in (None, {}, "null", "None"):
-        return None
-    if not isinstance(hook, dict):
-        raise ValueError("post_eval_hooks.rosetta_minimize must be a mapping.")
-    if not bool(hook.get("enabled", False)):
-        return None
-    return {"rosetta_minimize": hook}
+def _finalize_evaluation_result(args, evaluation_result, loss_computer: LossEngine | None = None):
+    return _pipeline_outputs.finalize_evaluation_result(
+        args,
+        evaluation_result,
+        loss_computer,
+        ensure_complex_poses_fn=_ensure_evaluation_complex_poses,
+    )
 
 
 def _apply_post_eval_hooks(
@@ -1493,50 +1231,15 @@ def _apply_post_eval_hooks(
     loss_computer: LossEngine | None = None,
     evaluator=None,
 ):
-    if getattr(evaluator, "preserves_generated_coordinates", False):
-        return evaluation_result
-    hook_config = _post_eval_hook_config(args, loss_computer)
-    if hook_config is None:
-        return evaluation_result
-    hook = hook_config["rosetta_minimize"]
-    from astrolabe.post_eval_hooks import rosetta_minimize
-
-    scheduling = _evaluation_scheduling_config(args)
-    if not bool(_config_get(scheduling, "overlap_cpu_postprocess", False)):
-        _init_pyrosetta_runtime(structure_files=evaluation_result.complex_paths)
-    step = int(runtime_config.get("step", global_config.current_run_state.step) or 0)
-    out_dir = global_config.runtime_resources.out_dir / "structures" / "post_eval_hooks"
-    evaluation_result = rosetta_minimize.apply_rosetta_minimize_hook(
+    return _pipeline_outputs.apply_post_eval_hooks(
+        args,
         evaluation_result,
-        hook,
-        out_dir=out_dir,
-        step=step,
+        runtime_config=runtime_config,
+        loss_computer=loss_computer,
+        evaluator=evaluator,
+        post_eval_hook_config_fn=_post_eval_hook_config,
+        init_pyrosetta_fn=_init_pyrosetta_runtime,
     )
-    # Paths changed; any old pose cache on this Scores object is stale.
-    evaluation_result.complex_poses = None
-    candidates = getattr(evaluation_result, "candidate_scores", None)
-    if candidates:
-        updated_candidates = []
-        for idx, candidate in enumerate(candidates):
-            candidate = rosetta_minimize.apply_rosetta_minimize_hook(
-                candidate,
-                hook,
-                out_dir=out_dir / "candidates" / f"candidate_{idx:03d}",
-                step=step,
-            )
-            candidate.complex_poses = None
-            updated_candidates.append(candidate)
-        evaluation_result.candidate_scores = updated_candidates
-    return evaluation_result
-
-
-def _standard_scores_field_names() -> set[str]:
-    # Historical wire vocabulary, never the merge implementation.
-    return Scores.score_field_names()
-
-
-def _merge_standard_scores(results: list[Scores]) -> Scores:
-    return Scores.merge(results)
 
 
 def _should_evaluate_oligomers_incrementally(
@@ -1544,9 +1247,12 @@ def _should_evaluate_oligomers_incrementally(
     oligo_names: list[str] | None,
     loss_computer: LossEngine | None,
 ) -> bool:
-    if not oligo_names or len(oligo_names) <= 1:
-        return False
-    return _post_eval_hook_config(args, loss_computer) is not None
+    return _pipeline_outputs._should_evaluate_oligomers_incrementally(
+        args,
+        oligo_names,
+        loss_computer,
+        post_eval_hook_config_fn=_post_eval_hook_config,
+    )
 
 
 @dataclass(frozen=True)
@@ -1869,29 +1575,6 @@ def _prepare_reference_selection_runtime(evaluation_result, *, timing, loss_comp
     from astrolabe.design.native_flow import _prepare_reference_selection_runtime as prepare
     return prepare(evaluation_result, timing=timing, loss_computer=loss_computer, runtime_config=runtime_config)
 
-def _current_stage_name() -> str | None:
-    try:
-        stage_manager = global_config.components.stage_manager
-    except RuntimeError:
-        return None
-    if stage_manager is None:
-        return None
-    return getattr(stage_manager, "current_stage", None)
-
-
-def _evaluator_event_alias(evaluator: Any) -> str:
-    for attr in ("alias", "name", "_alias"):
-        value = getattr(evaluator, attr, None)
-        if value:
-            return str(value)
-    return evaluator.__class__.__name__
-
-
-def _format_oligo_names(oligo_names: list[str] | None) -> str | None:
-    if oligo_names is None:
-        return None
-    return ",".join(str(name) for name in oligo_names)
-
 
 @dataclass(frozen=True)
 class EvaluationWorkItem:
@@ -2028,42 +1711,6 @@ def _merge_evaluation_result_items(result_items: list[EvaluationResultItem]) -> 
     return _merge_standard_scores(results)
 
 
-def _config_get(node: Any, key: str, default: Any = None) -> Any:
-    if node is None:
-        return default
-    if isinstance(node, dict):
-        return node.get(key, default)
-    try:
-        if OmegaConf.is_config(node):
-            return node.get(key, default)
-    except Exception:
-        pass
-    return getattr(node, key, default)
-
-
-def _evaluation_scheduling_config(args: Any) -> Any:
-    return _config_get(_config_get(args, "evaluator", None), "scheduling", None)
-
-
-def _overlap_cpu_postprocess_enabled(args: Any, work_items: list[EvaluationWorkItem]) -> bool:
-    if len(work_items) <= 1:
-        return False
-    scheduling = _evaluation_scheduling_config(args)
-    return bool(_config_get(scheduling, "overlap_cpu_postprocess", False))
-
-
-def _cpu_postprocess_workers(args: Any, work_items: list[EvaluationWorkItem]) -> int:
-    scheduling = _evaluation_scheduling_config(args)
-    raw_workers = _config_get(scheduling, "cpu_postprocess_workers", 1)
-    try:
-        workers = int(raw_workers)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("evaluator.scheduling.cpu_postprocess_workers must be an integer >= 1") from exc
-    if workers < 1:
-        raise ValueError("evaluator.scheduling.cpu_postprocess_workers must be an integer >= 1")
-    return min(workers, len(work_items))
-
-
 def _execute_evaluation_work_items(
     args,
     work_items: list[EvaluationWorkItem],
@@ -2089,198 +1736,6 @@ def _execute_evaluation_work_items(
         lambda item: _finalize_evaluation_result_item(args, item, loss_computer),
         max_workers=_cpu_postprocess_workers(args, work_items),
     )
-
-
-def _evaluation_artifact_summary(evaluation_result: Any) -> str | None:
-    complex_paths = getattr(evaluation_result, "complex_paths", None)
-    if isinstance(complex_paths, dict) and complex_paths:
-        parts = []
-        for name in sorted(complex_paths):
-            parts.append(f"{name}:{complex_paths[name]}")
-            if len(parts) == 3:
-                break
-        if len(complex_paths) > len(parts):
-            parts.append(f"+{len(complex_paths) - len(parts)}")
-        return ",".join(parts)
-
-    names = getattr(evaluation_result, "names", None)
-    if names:
-        return ",".join(str(name) for name in names)
-    return None
-
-
-def _standard_score_metric_mean(
-    evaluation_result: Any,
-    metric_name: str,
-) -> float | None:
-    values_by_oligomer = getattr(evaluation_result, metric_name, None)
-    if not isinstance(values_by_oligomer, dict):
-        return None
-
-    run_means = []
-    for values in values_by_oligomer.values():
-        run_values = values if isinstance(values, (list, tuple)) else [values]
-        for value in run_values:
-            if value is None:
-                continue
-            if isinstance(value, np.ndarray):
-                if value.size == 0 or not np.issubdtype(value.dtype, np.number):
-                    continue
-                finite_values = value[np.isfinite(value)]
-                if finite_values.size == 0:
-                    continue
-                scalar = float(np.mean(finite_values))
-            elif isinstance(value, (int, float, np.integer, np.floating)):
-                scalar = float(value)
-            else:
-                continue
-            if math.isfinite(scalar):
-                run_means.append(scalar)
-    if not run_means:
-        return None
-    return sum(run_means) / len(run_means)
-
-
-def _evaluation_result_event_fields(evaluation_result: Any) -> dict[str, Any]:
-    names = list(getattr(evaluation_result, "names", None) or [])
-    complex_paths = getattr(evaluation_result, "complex_paths", None)
-    fields: dict[str, Any] = {
-        "result": "standard_scores",
-        "oligomer_count": len(names),
-        "artifact_count": len(complex_paths) if isinstance(complex_paths, dict) else 0,
-    }
-    if names:
-        fields["oligomers"] = summarize_event_items(names)
-    for metric_name in ("plddt", "ptm", "iptm"):
-        metric_mean = _standard_score_metric_mean(evaluation_result, metric_name)
-        if metric_mean is not None:
-            fields[f"{metric_name}_mean"] = metric_mean
-    return fields
-
-
-def _evaluation_journal():
-    try:
-        return global_config.components.evaluation_journal
-    except (RuntimeError, ValueError):
-        return None
-
-
-def _proposal_slot(runtime_config):
-    slot = runtime_config.get("proposal_supply_slot") if isinstance(runtime_config, Mapping) else None
-    return slot if isinstance(slot, Mapping) and slot.get("slot_id") else None
-
-
-def _proposal_identity_value(value):
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, np.generic):
-        return _proposal_identity_value(value.item())
-    if isinstance(value, np.ndarray):
-        if value.dtype.hasobject:
-            content = _proposal_identity_value(value.tolist())
-            return {"array_dtype": value.dtype.str, "array_shape": list(value.shape), "values": content}
-        return {
-            "array_dtype": value.dtype.str,
-            "array_shape": list(value.shape),
-            "array_sha256": hashlib.sha256(value.tobytes(order="C")).hexdigest(),
-        }
-    if isinstance(value, Enum):
-        return {"enum": f"{type(value).__module__}.{type(value).__qualname__}", "value": value.value}
-    if isinstance(value, pathlib.Path):
-        path_value = {"path": str(value)}
-        try:
-            if value.is_file():
-                digest = hashlib.sha256()
-                with value.open("rb") as handle:
-                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                        digest.update(chunk)
-                path_value["sha256"] = digest.hexdigest()
-            else:
-                path_value["exists"] = value.exists()
-        except OSError as exc:
-            path_value["unreadable"] = f"{type(exc).__name__}:{exc.errno}"
-        return path_value
-    if is_dataclass(value) and not isinstance(value, type):
-        return {
-            "dataclass": f"{type(value).__module__}.{type(value).__qualname__}",
-            "fields": {field.name: _proposal_identity_value(getattr(value, field.name)) for field in fields(value)},
-        }
-    if isinstance(value, Mapping):
-        return {str(key): _proposal_identity_value(item) for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))}
-    if isinstance(value, (list, tuple)):
-        return [_proposal_identity_value(item) for item in value]
-    if isinstance(value, (set, frozenset)):
-        return sorted((_proposal_identity_value(item) for item in value), key=repr)
-    if isinstance(value, bytes):
-        return {"bytes_sha256": hashlib.sha256(value).hexdigest(), "length": len(value)}
-    raise TypeError(f"Unsupported evaluator-input identity value: {type(value).__module__}.{type(value).__qualname__}")
-
-
-def _proposal_input_identity(observations, inputs=None, *, evaluator=None, stage=None, step=None):
-    if observations is None:
-        return None
-    payload = {
-        "observations": [
-            {"oligomer": item.oligomer, "chains": item.chains, "rng_seeds": item.rng_seeds}
-            for item in observations
-        ],
-        "inputs": _proposal_identity_value(inputs) if inputs is not None else None,
-        "evaluator": (
-            f"{type(evaluator).__module__}.{type(evaluator).__qualname__}:{_evaluator_event_alias(evaluator)}"
-            if evaluator is not None else None
-        ),
-        "stage": stage,
-        "step": step,
-    }
-    return hashlib.sha256(json.dumps(payload, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-
-
-def _proposal_work_item_identity(work_items):
-    identities = _proposal_work_item_identities(work_items)
-    return hashlib.sha256(json.dumps(identities, separators=(",", ":")).encode()).hexdigest()
-
-
-def _proposal_work_item_identities(work_items):
-    from astrolabe.evaluators.evidence import observe_evaluation_inputs
-
-    return [
-        _proposal_input_identity(
-            observe_evaluation_inputs(item.inputs), item.inputs, evaluator=item.evaluator,
-            stage=item.stage, step=item.step,
-        )
-        for item in work_items
-    ]
-
-
-def _record_proposal_evaluation(runtime_config, *, status, input_identity=None,
-                                invocation_id=None, error=None):
-    slot = _proposal_slot(runtime_config)
-    if slot is None:
-        return
-    supply = global_config.components.proposal_supply
-    if supply is None:
-        return
-    complete = supply.record_evaluation(
-        slot["slot_id"], status=status, input_identity=input_identity,
-        invocation_id=invocation_id, error=error,
-    )
-    if status == "evaluated" and complete and isinstance(runtime_config, dict):
-        # A stage-entry/reassessment can evaluate the unchanged parent again
-        # after this candidate slot is complete. Do not attach that separate
-        # execution to a consumed proposal permission.
-        runtime_config.pop("proposal_supply_slot", None)
-
-
-def _execution_stage_name():
-    journal = _evaluation_journal()
-    if journal is not None and journal.has_execution_stage:
-        return journal.current_execution_stage
-    try:
-        manager = global_config.components.stage_manager
-    except RuntimeError:
-        return None
-    gate = getattr(manager, "transition_consistency_gate_context", None)
-    return getattr(gate, "target_stage", None) if gate is not None else _current_stage_name()
 
 
 def _evaluate_with_observability(evaluator, inputs, runtime_config, **kwargs):
@@ -2859,19 +2314,12 @@ def _finish_run_provenance(
     args, state: str, *, error: BaseException | None = None
 ) -> None:
     """Record the terminal run state; never raises, so it cannot mask pipeline errors."""
-    if args is None:
-        return
-    run_config_lifecycle.finish_run_provenance(args, state, error=error)
-    try:
-        decisions = global_config.components.decisions
-    except RuntimeError:
-        decisions = None
-    out_dir = getattr(args, "out_dir", None)
-    if out_dir is not None:
-        write_execution_audit(
-            out_dir, status=state, decisions=decisions,
-            journal=_evaluation_journal(),
-        )
+    _pipeline_logging.finish_run_provenance(
+        args,
+        state,
+        error=error,
+        evaluation_journal_fn=_evaluation_journal,
+    )
 
 
 def _propose_from_initial(args, stage_manager, runtime_config, initial_loader):
@@ -3116,62 +2564,6 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
             else:
                 finish("failed", cleanup_error)
                 raise cleanup_error
-
-
-def _cleanup_auto_managed_raw_dir(*, args, succeeded: bool, raw_retention=None) -> None:
-    if args is None:
-        return
-    if not getattr(args, "_raw_model_results_dir_auto_managed", False):
-        return
-    if not succeeded:
-        # Keep auto-managed raw results on failure to aid debugging.
-        logging.info(
-            "Keeping auto-managed raw_model_results_dir due to failure: %s",
-            getattr(args, "raw_model_results_dir", None),
-        )
-        return
-    raw_dir = getattr(args, "raw_model_results_dir", None)
-    if raw_dir is None:
-        return
-    raw_dir = pathlib.Path(str(raw_dir))
-    if raw_retention is not None:
-        try:
-            raw_retention.validate_cleanup(raw_dir)
-        except (OSError, ValueError) as exc:
-            logging.warning(
-                "Keeping auto-managed raw_model_results_dir=%s: native sample retention "
-                "unavailable (%s); scientific evaluation status is unchanged",
-                raw_dir, exc,
-            )
-            return
-
-    marker = getattr(args, "_raw_model_results_dir_marker", None)
-    if not marker:
-        raise RawModelResultsCleanupError(
-            f"Refusing to delete auto-managed raw_model_results_dir without marker: {raw_dir}"
-        )
-
-    marker_path = pathlib.Path(str(marker))
-    try:
-        marker_exists = marker_path.exists()
-    except OSError as exc:
-        raise RawModelResultsCleanupError(
-            f"Failed to verify cleanup marker for auto-managed raw_model_results_dir: {raw_dir}"
-        ) from exc
-    if not marker_exists:
-        raise RawModelResultsCleanupError(
-            f"Refusing to delete auto-managed raw_model_results_dir without marker: {raw_dir}"
-        )
-
-    try:
-        shutil.rmtree(raw_dir)
-        logging.info("Deleted auto-managed raw_model_results_dir: %s", raw_dir)
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        raise RawModelResultsCleanupError(
-            f"Failed to delete auto-managed raw_model_results_dir: {raw_dir}"
-        ) from exc
 
 
 @scientific_session
