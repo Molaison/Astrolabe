@@ -1,1 +1,1 @@
-"""Layer 2 protein beam search, calibration, contract, and recovery subpackage."""
+"""Layer 2 protein and RNA beam search, calibration, contract, and recovery subpackage."""

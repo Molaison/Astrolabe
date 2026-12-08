@@ -328,7 +328,7 @@ def preview_protocol_inputs(cfg):
         algorithm == SearchAlgorithm.RNA_BEAM
         and str(search.get("measurement", "")).strip().lower() == "bivalent_geometry"
     ):
-        from astrolabe.rna_beam import bivalent_preview_config
+        from astrolabe.design.beam.rna_beam import bivalent_preview_config
 
         return bivalent_preview_config(cfg)
     return cfg

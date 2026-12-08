@@ -20,8 +20,8 @@ import pytest
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.runtime import ContractConflict, Runtime
 from astrolabe.design.store import DataStore, design_codec
-from astrolabe.rna_beam import execution_plan_settings, run_configured_refinement
-from astrolabe.rna_prepared import (
+from astrolabe.design.beam.rna_beam import execution_plan_settings, run_configured_refinement
+from astrolabe.design.beam.rna_prepared import (
     RNA_PREPARED_CODEC, RNA_PROVENANCE_CODEC, prepared_index, read_rna_prepared,
 )
 
@@ -174,7 +174,7 @@ def test_prepare_persists_effective_selection_and_reads_without_runtime(rna_cpu,
         pytest.fail("cold provenance reader constructed a Runtime or inspected live sources")
 
     monkeypatch.setattr(Runtime, "__init__", forbidden)
-    import astrolabe.rna_beam as rna
+    import astrolabe.design.beam.rna_beam as rna
     monkeypatch.setattr(rna, "_rna_provenance", forbidden)
     shutil.rmtree(repo)
     shutil.rmtree(output.parent / "runtime-source")
@@ -223,7 +223,7 @@ def test_cold_reader_rejects_incomplete_prepared_closure(rna_cpu, failure):
 def test_public_proposal_batch_reaches_beam_without_forging_score_identity(
     rna_cpu, monkeypatch, batch_size,
 ):
-    import astrolabe.rna_beam as rna
+    import astrolabe.design.beam.rna_beam as rna
     from astrolabe.design.branching import BranchingPolicy
 
     cfg, output, observed = rna_cpu

@@ -7,7 +7,7 @@ from astrolabe.design import default_confidence, portable_native_builder, trajec
 from astrolabe.design.retention import PersistenceLayout
 from astrolabe.design.types import Blob, Key
 from astrolabe.posthoc.refold_receipts import RefoldReceiptSlot
-from astrolabe.rna_prepared import prepared_index
+from astrolabe.design.beam.rna_prepared import prepared_index
 
 
 def test_migrated_callers_resolve_the_canonical_output_paths(tmp_path, monkeypatch):
@@ -77,8 +77,8 @@ def test_architecture_ratchet_has_no_hidden_roots_in_migrated_callers():
     migrated = {
         "astrolabe/design/beam/protein_beam.py",
         "astrolabe/design/beam/protein_beam_recovery.py",
-        "astrolabe/rna_beam.py",
-        "astrolabe/rna_prepared.py",
+        "astrolabe/design/beam/rna_beam.py",
+        "astrolabe/design/beam/rna_prepared.py",
         "astrolabe/posthoc/refold_receipts.py",
         "astrolabe/design/portable_native_builder.py",
         "astrolabe/design/default_confidence.py",

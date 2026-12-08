@@ -118,8 +118,8 @@ def _reject_unverifiable_rna(source, rows, data, verify, checkpoint):
     cfg = OmegaConf.load(config_path)
     if cfg.get("search", {}).get("algorithm") != "rna_beam" and not has_prepared:
         return
-    from astrolabe.rna_beam import _RNA_PREPARED_CODEC
-    from astrolabe.rna_prepared import (
+    from astrolabe.design.beam.rna_beam import _RNA_PREPARED_CODEC
+    from astrolabe.design.beam.rna_prepared import (
         RNA_PREPARED_CODEC, RNA_PROVENANCE_CODEC, read_rna_prepared,
     )
     from .native_refinement import RawPredictionReceipt

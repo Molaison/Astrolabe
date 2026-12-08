@@ -12,7 +12,7 @@ import pytest
 
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.evaluators.scores import Scores
-from astrolabe.rna_beam import (
+from astrolabe.design.beam.rna_beam import (
     _expand_repeated_protomer,
     _normalize_bivalent_sequence_statement,
     _restore_sequence,
@@ -43,7 +43,7 @@ from astrolabe.rna_beam import (
 @pytest.mark.parametrize("entry", ["factory", "public"])
 def test_archived_factory_rejects_ignored_or_conflicting_controls(tmp_path, monkeypatch, extra, entry):
     from omegaconf import OmegaConf
-    import astrolabe.rna_beam as module
+    import astrolabe.design.beam.rna_beam as module
 
     def unexpected(*args, **kwargs):
         pytest.fail("invalid controls reached scientific initialization")
@@ -290,7 +290,7 @@ def test_rna_resume_rejects_changed_identity_before_model_construction(
 ):
     from omegaconf import open_dict
 
-    import astrolabe.rna_beam as module
+    import astrolabe.design.beam.rna_beam as module
     from astrolabe.core import global_config
     from astrolabe.design.runtime import ContractConflict
 

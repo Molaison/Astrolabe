@@ -174,7 +174,7 @@ def _search_facts(cfg, algorithm, repeat):
             f"Eligibility uses gates={_value(cfg.protein_beam.get('gates'))} and "
             f"max_total_mutations={_value(cfg.protein_beam.get('max_total_mutations'))}.")
     elif algorithm == SearchAlgorithm.RNA_BEAM:
-        from astrolabe.rna_beam import execution_plan_settings
+        from astrolabe.design.beam.rna_beam import execution_plan_settings
 
         settings = execution_plan_settings(cfg, repeat=repeat)
         add("rna_beam.execution_plan_settings / BranchingPolicy",
