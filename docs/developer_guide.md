@@ -146,7 +146,7 @@ astrolabe/decision_maker.py  accept/reject、history、scores.csv
 astrolabe/mutators/           proposal engine、registry、backend wrapper
 astrolabe/selectors/         可复用位点选择语义
 astrolabe/structure_processors/         mutator 前的结构变换
-astrolabe/runtime_requirements.py
+astrolabe/runtime/runtime_requirements.py
                                  task-aware env/asset requirement inference
 astrolabe/posthoc/           collect/filter/refold/report 与 SQLite owner
 astrolabe/analysis/          跨项目复用的分析逻辑
@@ -1005,7 +1005,7 @@ Owner：`astrolabe/structure_processors/base.py`、具体 predocker 和 wrappers
 
 ### 4.12 Runtime requirements 与 env
 
-Owner：`astrolabe/runtime_requirements.py`、`config/third_party_envs.yaml`、
+Owner：`astrolabe/runtime/runtime_requirements.py`、`config/third_party_envs.yaml`、
 `scripts/installation/env_setup.py` 和 env configs。
 
 - `astrolabe env doctor` / wizard 必须 task-aware，说明哪个 evaluator/mutator/predocker/loss

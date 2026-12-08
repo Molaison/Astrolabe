@@ -461,7 +461,7 @@ NAMED_CONTACT_PAE_RAW_CODEC = DataclassCodec(
 
 
 def _normalize_contact_plan(entries, states):
-    from astrolabe.loss_config import resolve_sample_loss_selectors
+    from astrolabe.config.loss_config import resolve_sample_loss_selectors
     from astrolabe.selectors.utils import extract_variables
 
     if not isinstance(entries, tuple):

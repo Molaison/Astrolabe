@@ -13,7 +13,7 @@ from math import fsum, isfinite
 from astrolabe.design.native_confidence_prediction import (
     ConfidenceQuery, NamedContactPAE, _normalize_contact_plan,
 )
-from astrolabe.loss_config import resolve_sample_loss_selectors
+from astrolabe.config.loss_config import resolve_sample_loss_selectors
 from astrolabe.losses.base import loss_registry
 from astrolabe.selectors.spec import resolve_selector_spec
 

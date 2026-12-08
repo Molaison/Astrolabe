@@ -9,8 +9,8 @@ from astrolabe.evaluators.af3_turboab_assets import DATABASE_ENV
 from astrolabe.evaluators.backend_catalog import BACKENDS, get_backend, normalize_initializer_mode
 from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
 from astrolabe.config.predocker_config import predocker_implementation
-from astrolabe.runtime_requirements import task_requirements
-from astrolabe.runtime_usage import (
+from astrolabe.runtime.runtime_requirements import task_requirements
+from astrolabe.runtime.runtime_usage import (
     _used_evaluator_aliases, analyze_runtime_usage, selected_mutator_aliases,
 )
 from astrolabe.config.software_catalog import SOFTWARE, resolve_software, selected_host_envs, selected_submodules

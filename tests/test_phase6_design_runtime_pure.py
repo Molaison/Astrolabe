@@ -23,7 +23,7 @@ from astrolabe.core.runtime_context import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # 13 migrated non-refinement production modules.
-# Note: astrolabe/planning.py is intentionally excluded because it constructs
+# Note: astrolabe/config/planning.py is intentionally excluded because it constructs
 # an isolated blank RuntimeContext(RuntimeState()) for read-only StagePlanView
 # inspection, which is not exposed on ActiveRuntimeContext / reset_runtime_context.
 MIGRATED_FILES = (

@@ -1032,7 +1032,7 @@ def _active_loss_tool_keys(args: Any) -> tuple[str, ...]:
         extract_best_namespace_terms,
         extract_loss_terms,
     )
-    from astrolabe.runtime_requirements import task_requirements
+    from astrolabe.runtime.runtime_requirements import task_requirements
 
     selected = _selected_scientific_payload(args)
     stage = selected["stage"]
@@ -1615,7 +1615,7 @@ def validate_portable_native_profile(
             "portable native rejects legacy DPLM reinitialization"
         )
 
-    from astrolabe.per_residue_scores import (
+    from astrolabe.evaluators.per_residue_scores import (
         per_residue_scores_requires_complex_poses,
     )
 

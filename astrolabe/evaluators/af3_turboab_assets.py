@@ -47,7 +47,7 @@ def install_database(database: Path) -> None:
     """Download the pinned archive and publish the normalized directory once."""
     import fcntl
 
-    from astrolabe.asset_download import download_url
+    from astrolabe.utils.asset_download import download_url
 
     database.parent.mkdir(parents=True, exist_ok=True)
     with database.with_suffix(".lock").open("a+b") as lock:

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Mapping
 
 from astrolabe.evaluation_metric_reference import parse_score_expression
-from astrolabe.runtime_usage import selected_losses
+from astrolabe.runtime.runtime_usage import selected_losses
 
 
 SEQUENCE_ONLY_LOSSES = frozenset({

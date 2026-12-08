@@ -42,7 +42,7 @@ from astrolabe.config.hydra_compose import (
     _strip_defaults_key,
 )
 from astrolabe.mutator_config import DISABLED_MUTATOR_TYPES, MUTATOR_DEFAULTS
-from astrolabe.runtime_requirements import task_requirements as _task_requirements
+from astrolabe.runtime.runtime_requirements import task_requirements as _task_requirements
 
 
 def _sanitize_name(raw: str) -> str:

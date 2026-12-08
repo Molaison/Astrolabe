@@ -16,7 +16,7 @@ from Bio.PDB.Polypeptide import is_aa
 from Bio.PDB import PDBIO, PDBParser, MMCIFParser, Select
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
-from astrolabe.loss_config import parse_tmscore_selector
+from astrolabe.config.loss_config import parse_tmscore_selector
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 from astrolabe.selectors.measurement import CoordinateSelection
 

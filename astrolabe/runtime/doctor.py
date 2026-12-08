@@ -16,7 +16,7 @@ from typing import Any, Iterable, List, Tuple
 from omegaconf import OmegaConf, open_dict
 from omegaconf.errors import OmegaConfBaseException
 
-from astrolabe import runtime_requirements
+from astrolabe.runtime import runtime_requirements
 from astrolabe.dev_wrapper import default_local_env_path_for_config_dir
 from astrolabe.config.hydra_compose import (
     _apply_override_config_file,

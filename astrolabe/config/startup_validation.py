@@ -20,7 +20,7 @@ from astrolabe.config.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
 from astrolabe.evaluation_metric_reference import SCALAR_METRICS, inspect_score_expression, parse_score_expression
 from astrolabe.config.expression_typecheck import BOOLEAN, SCALAR, validate_score_expressions
-from astrolabe.loss_config import loss_needs_sample_evidence, loss_parameter_errors
+from astrolabe.config.loss_config import loss_needs_sample_evidence, loss_parameter_errors
 from astrolabe.config.loss_metadata import loss_index
 from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation, normalize_membrane_label_selectors, validate_mutator_entropy_cutoff
 from astrolabe.config.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
@@ -569,7 +569,7 @@ def validate_startup_config(
                 stage[key], f"stages.{name}.{key}", errors, qualified=qualified_references,
             )
 
-    from astrolabe.runtime_usage import _used_mutator_aliases
+    from astrolabe.runtime.runtime_usage import _used_mutator_aliases
     selected["mutator"].update(_used_mutator_aliases({**raw, "stages": stages}))
     for family, aliases in selected.items():
         section = raw.get(family) or {}
@@ -1172,7 +1172,7 @@ def validate_startup_config(
     _check_stage_metric_references(stages, dependencies, qualified_references, errors,
                                    producer_kinds=reference_kinds)
     from astrolabe.config.structure_reference_config import REFERENCE_SCORE_SYMBOLS
-    from astrolabe.per_residue_scores import mutator_selector_expression_symbols
+    from astrolabe.evaluators.per_residue_scores import mutator_selector_expression_symbols
     errors.extend(validate_score_expressions(
         stages=stages, expression_terms=expression_values,
         loss_names=set(active_losses) | loss_names, oligomers=oligos,
@@ -1289,7 +1289,7 @@ def validate_startup_config(
         raise StartupValidationError(f"Startup configuration errors:\n- {exc}") from exc
     if check_dependencies:
         from astrolabe.structure_processors.hole_assets import direct_hole_requirements, require_hole_assets
-        from astrolabe.runtime_usage import selected_losses
+        from astrolabe.runtime.runtime_usage import selected_losses
         from astrolabe.config.startup_dependencies import (
             check_core_runtime_dependencies, check_selector_dependencies,
             check_startup_dependencies,

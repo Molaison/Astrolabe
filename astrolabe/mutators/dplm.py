@@ -17,7 +17,7 @@ from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.state_protocol import ScientificState, digest, fields, natural, file_reference
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
 from astrolabe.mutators.utils import prepare_exclude_sites
-from astrolabe.per_residue_scores import mutator_site_score
+from astrolabe.evaluators.per_residue_scores import mutator_site_score
 from astrolabe.mutators.wrappers.dplm_runner import DPLMGenerationRequest, DPLMRunner
 from astrolabe.mutators.wrappers.dplm_quality_filter import (
     build_quality_filter_config,

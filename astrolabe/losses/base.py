@@ -33,7 +33,7 @@ from astrolabe.config.expression_typecheck import parse_expression
 from astrolabe.evaluators.evidence import resolve_evaluation_scalar
 from astrolabe.evaluators.contract import Metric, SampleKey
 from astrolabe.evaluators.scores import ScoreObservation, ScoreOrigin, Scores
-from astrolabe.loss_config import (
+from astrolabe.config.loss_config import (
     INTRINSIC_PARAMS, PAIR_PAE_LOSSES, SAMPLE_SELECTOR_LOSSES, TMSCORE_LOSSES,
     loss_needs_sample_evidence, loss_oligomers, loss_parameter_errors,
     resolve_sample_loss_selectors, resolve_tmscore_selectors,

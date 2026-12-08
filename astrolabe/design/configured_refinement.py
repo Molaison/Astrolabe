@@ -33,7 +33,7 @@ from astrolabe.design.owner import SCIENTIFIC_OWNER
 from astrolabe.design.retention import PersistenceLayout, resolve_retention_policy
 from astrolabe.design.store import BlobUnavailable, DataStore, DataclassCodec, design_codec
 from astrolabe.design.types import Blob, Candidate, Chemical, Key, SequenceEntity, key_for
-from astrolabe.runtime_requirements import task_requirements
+from astrolabe.runtime.runtime_requirements import task_requirements
 from astrolabe.evaluators.aggregation import evaluator_aliases
 
 
@@ -586,7 +586,7 @@ def _walk_asset_values(
 
 
 def _hash_selected_file(role: str, path: Path) -> _AssetFile:
-    from astrolabe.asset_download import sha256_file
+    from astrolabe.utils.asset_download import sha256_file
 
     if not path.is_file():
         raise FileNotFoundError(
@@ -1041,7 +1041,7 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
         raise ValueError(
             "configured refinement cannot preflight registered losses"
         ) from exc
-    from astrolabe.loss_config import (
+    from astrolabe.config.loss_config import (
         PAIR_PAE_LOSSES, SAMPLE_CONFIDENCE_LOSSES, loss_oligomers, resolve_confidence_selectors,
     )
     from astrolabe.losses.base import (
@@ -1049,7 +1049,7 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
         extract_loss_terms,
         loss_registry,
     )
-    from astrolabe.runtime_usage import selected_explicit_losses
+    from astrolabe.runtime.runtime_usage import selected_explicit_losses
     from astrolabe.selectors.spec import SAMPLE
     from .configured_sample_confidence import (
         ConfiguredSamplePlan, SampleConfidenceQuery, configured_sample_metrics, require_frozen_pde_selectors,
@@ -1250,13 +1250,13 @@ def _required_pair_metrics(
 ) -> tuple[str, ...]:
     """Compute residue-pair metrics required by active losses, selectors, or plans."""
     from astrolabe.evaluators.scores import CONFIDENCE_ALIASES
-    from astrolabe.loss_config import SAMPLE_CONFIDENCE_LOSSES, resolve_confidence_selectors
+    from astrolabe.config.loss_config import SAMPLE_CONFIDENCE_LOSSES, resolve_confidence_selectors
     from astrolabe.losses.base import (
         extract_best_namespace_terms,
         extract_loss_terms,
         loss_registry,
     )
-    from astrolabe.runtime_usage import selected_explicit_losses
+    from astrolabe.runtime.runtime_usage import selected_explicit_losses
     from astrolabe.selectors.spec import SAMPLE
 
     required: set[str] = set()
@@ -1471,7 +1471,7 @@ def _validate_static_preflight(run_module: Any, args: Any):
             "create or rewrite live pose state"
         )
 
-    from astrolabe.per_residue_scores import per_residue_scores_requires_complex_poses
+    from astrolabe.evaluators.per_residue_scores import per_residue_scores_requires_complex_poses
 
     if per_residue_scores_requires_complex_poses(
         getattr(args, "per_residue_scores", None)

@@ -14,7 +14,7 @@ from astrolabe.core.chain_resolution import (
 )
 from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
 from astrolabe.evaluators.scores import ScoreOrigin, confidence_scale, same_score_publication
-from astrolabe.loss_config import resolve_confidence_selectors
+from astrolabe.config.loss_config import resolve_confidence_selectors
 from astrolabe.losses.base import (
     loss_registry,
     resolve_loss_runtime_context,

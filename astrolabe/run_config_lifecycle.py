@@ -20,7 +20,7 @@ from typing import Any
 from omegaconf import OmegaConf
 
 from astrolabe.utils.git_provenance import collect_checkout_git, read_host_git_provenance
-from astrolabe.loss_config import canonicalize_legacy_loss_selectors
+from astrolabe.config.loss_config import canonicalize_legacy_loss_selectors
 from astrolabe.config.stage_config import STAGE_EXPRESSIONS
 
 
@@ -56,7 +56,7 @@ _TRUE_VALUES = {True, 1, "true", "True", "TRUE", "1", "yes", "Yes", "YES"}
 
 
 def _collect_refold_replay_evaluator_types(raw: dict[str, Any]) -> set[str]:
-    from astrolabe.runtime_usage import analyze_runtime_usage
+    from astrolabe.runtime.runtime_usage import analyze_runtime_usage
 
     evaluator_cfg = raw.get("evaluator")
     if not isinstance(evaluator_cfg, dict):
@@ -77,7 +77,7 @@ def _collect_refold_replay_evaluator_types(raw: dict[str, Any]) -> set[str]:
 
 
 def _collect_enabled_predocker_aliases(raw: dict[str, Any]) -> list[str]:
-    from astrolabe.runtime_usage import analyze_runtime_usage
+    from astrolabe.runtime.runtime_usage import analyze_runtime_usage
 
     return analyze_runtime_usage(raw).used_predocker_aliases
 
@@ -118,7 +118,7 @@ def _prune_env_sections(
     replay_evaluator_types: set[str] | None = None,
     usage: dict[str, Any] | None = None,
 ) -> None:
-    from astrolabe.runtime_requirements import task_requirements
+    from astrolabe.runtime.runtime_requirements import task_requirements
 
     requirements = task_requirements(raw if usage is None else usage)
     required_env_keys = {

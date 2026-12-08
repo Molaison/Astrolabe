@@ -11,7 +11,7 @@ import urllib.error
 
 import pytest
 
-from astrolabe import asset_download
+from astrolabe.utils import asset_download
 
 
 class _Response(io.BytesIO):

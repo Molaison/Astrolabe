@@ -20,7 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from astrolabe.asset_download import download_url, sha256_file, validate_file
+from astrolabe.utils.asset_download import download_url, sha256_file, validate_file
 from astrolabe.config.software_catalog import ESMFOLD2_CCD_REPO, ESMFOLD2_CCD_REVISION
 from installation.software_catalog import SOFTWARE, resolve_software
 

@@ -140,7 +140,7 @@ def resolve_structure_loss_selectors(kind, options):
 
 
 def odesign_tmscore_cache():
-    return Path(__file__).resolve().parents[2] / ".cache" / "odesign_tmscore" / "TMscore"
+    return Path(__file__).resolve().parents[3] / ".cache" / "odesign_tmscore" / "TMscore"
 
 
 def legacy_loss_params(kind):

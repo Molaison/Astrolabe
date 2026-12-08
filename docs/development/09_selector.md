@@ -109,8 +109,8 @@ position/atom)`；`chain` 的聚合物键是 `(protomer, sequence position)`；
 | Mutator 位点准备 | `mutators/utils.py::prepare_exclude_sites` → `selectors/utils.py::construct_position_selector` → `Selection.by_protomer` | `chain` 合并同一 protomer 的物理副本，`segment` 还传播到共享段的其他链位置；产出各 protomer 掩码，SegmentManager 再处理共享编辑。`complex` 在配置解析时拒绝，不能无损压成共享序列编辑。 |
 | 置信度 Loss | `losses/confidence.py::_selected_confidence`、`losses/sample_confidence.py` → `select().sites` | 三种身份都可请求；展开后按当前评估/样本的实际轴索引，再执行 Loss 自己的数值归约。Selector 不合并分数、坐标或样本。 |
 | 几何/结构 Loss | `selectors/measurement.py::CoordinateSelection.from_evaluation`、`selectors/frozen_reference.py` | 消费物理残基/原子及显式配对；缺少链、分段或分数轴的情形由对应消费者拒绝，不猜映射。 |
-| Mutator 选区的分数汇总 | `per_residue_scores.py::mutator_selector_score_delta_details` | 读取准备时冻结的 protomer `positions`（0-based）及 `before`，对相同位置报告修改前后数值；不重跑 Selector，也不改变 Loss 或接受规则。 |
-| Mutator 的逐位置分数聚合 | `mutators/utils.py::aggregate_per_proto_scores` → `per_residue_scores.py::combine_per_proto_mutator_scores` | 消费 Evaluator 的逐链/protomer 数组及其实际映射和权重；不消费 Selector 的 identity 键，也不把集合投影当成数值归约。 |
+| Mutator 选区的分数汇总 | `evaluators/per_residue_scores.py::mutator_selector_score_delta_details` | 读取准备时冻结的 protomer `positions`（0-based）及 `before`，对相同位置报告修改前后数值；不重跑 Selector，也不改变 Loss 或接受规则。 |
+| Mutator 的逐位置分数聚合 | `mutators/utils.py::aggregate_per_proto_scores` → `evaluators/per_residue_scores.py::combine_per_proto_mutator_scores` | 消费 Evaluator 的逐链/protomer 数组及其实际映射和权重；不消费 Selector 的 identity 键，也不把集合投影当成数值归约。 |
 | Beam 提案合法性检查 | `protein_beam.py::worker_task` | 用评分上下文的 `positions` 核对实际编辑是否落在允许位点及预算内；这发生在候选评分/保留之前。 |
 | Loss 聚合和搜索保留 | `losses/base.py::LossEngine.compute_loss`、`design/{search,branching}.py` | 前者消费 Loss 的数值结果，后者消费已评分候选；没有另一个 Selector 集合接口，也没有 Selector 直接选父代/保留成员的路径。 |
 

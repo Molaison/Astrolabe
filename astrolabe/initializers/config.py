@@ -13,7 +13,7 @@ from pathlib import Path
 
 from omegaconf import OmegaConf, open_dict
 
-from astrolabe.generation import generator_capabilities
+from astrolabe.core.generation import generator_capabilities
 
 
 KINDS = ("sequence_sampling", "from_mutator", "generator")

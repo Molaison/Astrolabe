@@ -6,7 +6,7 @@ import re
 
 from astrolabe.core.binding_site import parse_binding_site
 from astrolabe.core.chain_resolution import chain_to_protomer, resolve_selector_chain_ids
-from astrolabe.loss_config import loss_oligomers
+from astrolabe.config.loss_config import loss_oligomers
 
 
 _TYPE_ALIASES = {

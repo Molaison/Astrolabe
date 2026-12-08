@@ -35,6 +35,7 @@ BOMBS = {
 ALLOWED_EVALUATOR_METADATA = {
     "astrolabe.evaluators.backend_catalog",
     "astrolabe.evaluators.explicit_core",
+    "astrolabe.evaluators.per_residue_scores",
     "astrolabe.evaluators.rna_backend_catalog",
     "astrolabe.evaluators.rna_secondary_backends",
     "astrolabe.evaluators.optimized_backends",

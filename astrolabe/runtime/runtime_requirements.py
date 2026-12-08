@@ -14,15 +14,15 @@ from astrolabe.component_contracts import (
     af3_service_socket, opendde_python_path, protenix_uses_constraint_checkpoint,
 )
 from astrolabe.structure_processors.hole_assets import DIRECT_HOLE_LOSSES, direct_hole_requirements
-from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, DSSP_LOSSES, TMSCORE_LOSSES, odesign_tmscore_cache
+from astrolabe.config.loss_config import BINDCRAFT_DSSP_LOSSES, DSSP_LOSSES, TMSCORE_LOSSES, odesign_tmscore_cache
 from astrolabe.config.loss_metadata import pyrosetta_loss_types
 from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY, PROPKA_PYTHON_REFERENCE, propka_python_path
 from astrolabe.config.predocker_config import AUTODOCK_METHODS, fpocket_command, predocker_implementation
-from astrolabe.runtime_usage import analyze_runtime_usage
+from astrolabe.runtime.runtime_usage import analyze_runtime_usage
 
 
 def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[1]
+    return Path(__file__).resolve().parents[2]
 
 
 def af3_data_file(name: str, *, inspect_installation: bool = True) -> Path:

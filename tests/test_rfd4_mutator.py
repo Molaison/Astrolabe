@@ -39,7 +39,7 @@ from astrolabe.design.types import (
     manifest,
 )
 from astrolabe.evaluators.scores import ScoreArtifacts, Scores
-from astrolabe.generation import NativeGenerator
+from astrolabe.core.generation import NativeGenerator
 from astrolabe.mutators.rfd4 import RFD4Mutator, structure_sequences
 from astrolabe.mutators.rfd4_types import (
     ConditionPlan,

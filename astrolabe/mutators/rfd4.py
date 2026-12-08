@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 
 from astrolabe.core.runtime_context import resolve_runtime_context
-from astrolabe.generation import generator_capabilities
+from astrolabe.core.generation import generator_capabilities
 from astrolabe.mutators.state_protocol import (
     ScientificState, digest, fields, natural, file_reference, validate_reference,
 )
@@ -22,7 +22,7 @@ from astrolabe.mutators.rfd4_types import (
     HBondCondition, ResidueRef,
 )
 from astrolabe.mutators.utils import prepare_exclude_sites
-from astrolabe.per_residue_scores import combine_per_proto_mutator_scores
+from astrolabe.evaluators.per_residue_scores import combine_per_proto_mutator_scores
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 

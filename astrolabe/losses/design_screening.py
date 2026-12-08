@@ -267,7 +267,7 @@ _RMSD_RE = re.compile(r"RMSD\s*of\s*the\s*common\s*residues\s*=\s*([0-9.]+)")
 
 
 def _ensure_odesign_tmscore_binary(tmscore_cpp: Path | None = None) -> Path:
-    from astrolabe.loss_config import odesign_tmscore_cache
+    from astrolabe.config.loss_config import odesign_tmscore_cache
 
     exe = odesign_tmscore_cache()
     exe.parent.mkdir(parents=True, exist_ok=True)

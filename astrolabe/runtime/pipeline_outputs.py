@@ -14,7 +14,7 @@ from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.config.loss_metadata import PYROSETTA_LOSS_TYPES
 from astrolabe.losses.base import LossEngine
-from astrolabe.per_residue_scores import (
+from astrolabe.evaluators.per_residue_scores import (
     attach_per_residue_scores,
     per_residue_scores_enabled,
     per_residue_scores_requires_complex_poses,

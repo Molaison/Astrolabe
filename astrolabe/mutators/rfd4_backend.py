@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import threading
 
-from astrolabe.generation import NativeGenerator
+from astrolabe.core.generation import NativeGenerator
 from astrolabe.mutators.rfd4_types import GeneratedStructure, GenerationRequest
 
 _PROTOCOL = "astrolabe-rfd4-native-v1"
@@ -203,7 +203,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
             model = {str(path.relative_to(self.model_dir)): self._identity_file(path)
                      for path in sorted(self.model_dir.rglob("*")) if path.is_file()}
             adapter = {str(path.relative_to(_REPO)): self._identity_file(path) for path in
-                       (_WORKER, Path(__file__), _REPO / "astrolabe/generation.py",
+                       (_WORKER, Path(__file__), _REPO / "astrolabe/core/generation.py",
                         _REPO / "astrolabe/mutators/rfd4_types.py",
                         _REPO / "astrolabe/model_execution.py", _REPO / "astrolabe/model_daemon.py",
                         *sorted(_WORKER.parent.glob("rfd4_*worker.py")))}

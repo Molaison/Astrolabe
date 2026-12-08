@@ -11,8 +11,8 @@ from astrolabe.component_config import _declared_backend_defaults
 from astrolabe.config.environment_plan import plan_environment
 from astrolabe.config.loss_metadata import loss_index, pyrosetta_loss_types
 from astrolabe.config.predocker_config import SMALL_MOLECULE_METHODS
-from astrolabe.runtime_requirements import task_requirements
-from astrolabe.runtime_usage import analyze_runtime_usage
+from astrolabe.runtime.runtime_requirements import task_requirements
+from astrolabe.runtime.runtime_usage import analyze_runtime_usage
 from astrolabe.config.startup_validation import validate_startup_config
 
 

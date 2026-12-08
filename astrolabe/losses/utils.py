@@ -8,7 +8,7 @@ from typing import Callable, Dict, List, Optional
 import numpy as np
 
 from astrolabe.design.operations import OperationOwner
-from astrolabe.loss_config import legacy_loss_params
+from astrolabe.config.loss_config import legacy_loss_params
 
 
 def pae_residue_aggregation(token_res_ids, token_chain_ids, pae_matrix):

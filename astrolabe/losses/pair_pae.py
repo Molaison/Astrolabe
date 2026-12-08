@@ -6,7 +6,7 @@ import logging
 
 import numpy as np
 
-from astrolabe.loss_config import resolve_sample_loss_selectors
+from astrolabe.config.loss_config import resolve_sample_loss_selectors
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 from astrolabe.losses.sample_confidence import (
     _axis_indices, _measurement_sites, _native_confidence, _polymer_sites_by_label,

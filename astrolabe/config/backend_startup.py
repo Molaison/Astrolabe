@@ -14,7 +14,7 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
-from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, odesign_tmscore_cache
+from astrolabe.config.loss_config import BINDCRAFT_DSSP_LOSSES, odesign_tmscore_cache
 from astrolabe.mutator_config import PROTEIN_MPNN_MODEL_TYPES
 
 

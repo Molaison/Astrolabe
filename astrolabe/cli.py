@@ -21,7 +21,7 @@ from yaml import YAMLError
 from astrolabe import cli_command_definitions as cli_defs
 from astrolabe import cli_path_options as path_options
 from astrolabe.config import design_preset_builder
-from astrolabe import runtime_requirements
+from astrolabe.runtime import runtime_requirements
 from astrolabe.cli_interactive import _compose_validate_basic, _sanitize_name
 from astrolabe.dev_wrapper import default_local_env_path_for_config_dir
 from astrolabe.runtime.doctor import _cmd_doctor
@@ -356,7 +356,7 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
             )
         for message in preview_messages:
             print(f"[astrolabe] {message}", file=sys.stderr)
-        from astrolabe.planning import build_execution_plan
+        from astrolabe.config.planning import build_execution_plan
 
         plan = build_execution_plan(cfg, repeats=preview_repeats, gpus=gpus)
     if planned_repeats is not None:
@@ -377,7 +377,7 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
     if explain or ns.dry_run:
         print(plan.render(), file=sys.stderr if ns.print_config or ns.dry_run else sys.stdout)
     if ns.print_config or ns.dry_run:
-        from astrolabe.loss_config import canonicalize_legacy_loss_selectors
+        from astrolabe.config.loss_config import canonicalize_legacy_loss_selectors
 
         effective = OmegaConf.to_container(cfg, resolve=False)
         canonicalize_legacy_loss_selectors(effective, cfg)

@@ -11,7 +11,7 @@ import pytest
 
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
-from astrolabe.generation import GENERATOR_CAPABILITIES, NativeGenerator, generator_capabilities
+from astrolabe.core.generation import GENERATOR_CAPABILITIES, NativeGenerator, generator_capabilities
 from astrolabe.mutators.dplm import DPLMMutator
 from astrolabe.mutators.dynamicmpnn import DynamicMPNNMutator
 from astrolabe.mutators.ligandmpnn import GroupedLigandMPNNMutator, LigandMPNNMutator

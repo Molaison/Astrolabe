@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from astrolabe.generation import generator_capabilities
+from astrolabe.core.generation import generator_capabilities
 from astrolabe.initializers.base import Initializer, InitializerResult
 
 

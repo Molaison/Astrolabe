@@ -15,7 +15,7 @@ from astrolabe.initializers.runtime_state import InitializerState
 from astrolabe.design.decision_policy import DecisionPolicy
 from astrolabe.core.run_progress import CurrentRunState
 from astrolabe.selectors.preparation import SelectorState
-from astrolabe.runtime_resources import RuntimeResources
+from astrolabe.runtime.runtime_resources import RuntimeResources
 
 
 @dataclass

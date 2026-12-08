@@ -17,8 +17,8 @@ from astrolabe.run_config_lifecycle import (
     prepare_effective_config,
     resolve_construction_config,
 )
-from astrolabe.runtime_requirements import task_requirements
-from astrolabe.runtime_usage import analyze_runtime_usage
+from astrolabe.runtime.runtime_requirements import task_requirements
+from astrolabe.runtime.runtime_usage import analyze_runtime_usage
 from astrolabe.config.startup_validation import StartupValidationError, validate_startup_config
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -365,8 +365,8 @@ def test_run_module_helpers_delegate_to_single_lifecycle_boundary():
     "first_module",
     [
         "astrolabe.run_config_lifecycle",
-        "astrolabe.runtime_usage",
-        "astrolabe.runtime_requirements",
+        "astrolabe.runtime.runtime_usage",
+        "astrolabe.runtime.runtime_requirements",
         "astrolabe.config.environment_plan",
         "astrolabe.config.startup_validation",
         "astrolabe.cli",
@@ -379,8 +379,8 @@ import sys
 
 importlib.import_module({first_module!r})
 from astrolabe.run_config_lifecycle import resolve_construction_config, prepare_effective_config
-from astrolabe.runtime_usage import analyze_runtime_usage
-from astrolabe.runtime_requirements import task_requirements
+from astrolabe.runtime.runtime_usage import analyze_runtime_usage
+from astrolabe.runtime.runtime_requirements import task_requirements
 from astrolabe.config.environment_plan import plan_environment
 from astrolabe.config.startup_validation import validate_startup_config
 

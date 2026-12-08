@@ -23,7 +23,7 @@ from astrolabe.design.decision_policy import RejectionPenalty, rejection_supply_
 from astrolabe.design.decision_maker import Decisions
 from astrolabe.evaluators.scores import OverallScores, ScoreArtifacts, Scores
 from astrolabe.losses.base import LossEngine
-from astrolabe.per_residue_scores import (
+from astrolabe.evaluators.per_residue_scores import (
     _chain2proto_for_oligo,
     _protein_score_protomer,
     _score_config,
@@ -47,7 +47,7 @@ MIGRATED_FILES = (
     "astrolabe/core/repeat_symmetry.py",
     "astrolabe/design/decision_policy.py",
     "astrolabe/design/decision_maker.py",
-    "astrolabe/per_residue_scores.py",
+    "astrolabe/evaluators/per_residue_scores.py",
     "astrolabe/post_eval_hooks/rosetta_minimize.py",
     "astrolabe/reference_selection.py",
     "astrolabe/stage_manager.py",

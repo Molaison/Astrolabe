@@ -344,7 +344,7 @@ class InterfacePositionSelector(PositionSelector):
 
     @staticmethod
     def _pose_per_residue_sasa(pose) -> np.ndarray:
-        from astrolabe.per_residue_scores import _per_residue_sasa
+        from astrolabe.evaluators.per_residue_scores import _per_residue_sasa
 
         return _per_residue_sasa(pose)
 

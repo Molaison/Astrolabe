@@ -268,7 +268,7 @@ def _evaluate_setup(root: Path, path: str, raw: dict, case: SetupCase, receipt: 
 
     from astrolabe.config import software_catalog
     from astrolabe.config.environment_plan import plan_environment, selected_configuration
-    from astrolabe.runtime_requirements import task_requirements
+    from astrolabe.runtime.runtime_requirements import task_requirements
     from .graph import plan_findings
 
     findings = []

@@ -17,7 +17,7 @@ from astrolabe.core.mutation_budget import current_mutation_count
 from astrolabe.mutators.proposal_contract import probability_entropy
 from astrolabe.core.protomer_config_parser import MutableTypes, ProtomerTypes
 from astrolabe.selectors.utils import construct_position_selector
-from astrolabe.per_residue_scores import (
+from astrolabe.evaluators.per_residue_scores import (
     build_mutator_selector_score_context,
     combine_per_proto_mutator_scores,
 )
