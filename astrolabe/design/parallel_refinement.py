@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import copy_context
 from dataclasses import asdict, replace
+import functools
 import hashlib
 import inspect
 import json
@@ -37,6 +38,7 @@ from .native_refinement_runtime import (
     _SCORE_RECEIPT_CODEC,
     _source_identity,
 )
+from .retention import PersistenceLayout, RetentionPolicy, resolve_retention_policy
 from .runtime import ContractConflict
 from .store import design_codec
 from .types import Blob, History, Key, key_for
@@ -469,8 +471,13 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
 
     def __init__(self, spec, runtime, *, protocol, pool, worker, worker_output,
                  loss_order=None, score_context=None, async_mutator=False,
-                 root_prediction_import=None):
-        super().__init__(spec, runtime, protocol=protocol)
+                 root_prediction_import=None, retention_policy: RetentionPolicy | None = None,
+                 required_pair_metrics: tuple[str, ...] | None = None):
+        super().__init__(
+            spec, runtime, protocol=protocol,
+            retention_policy=retention_policy,
+            required_pair_metrics=required_pair_metrics,
+        )
         from .branch_types import BranchJob
         from .refinement_worker import execute, initialize
         from . import continuation
@@ -594,8 +601,7 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
         proposal = self._proposal_record(job)
         scores = _blob(raw["raw_scores"])
         # Decode and validate before a paid prediction is treated as complete.
-        from .native_scores import restore_scores
-        restore_scores(scores, self.data, self._score_destination(job, "worker-check"))
+        self._restore_scores(scores, job, "worker-check")
         prediction = RawPredictionReceipt(
             job, self._proposal_blob(job), proposal.candidate, scores,
         )
@@ -635,7 +641,7 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
             raise ContractConflict("Score directory escapes its worker output")
         if _sidecars(score_raw) != raw["score_sidecars"]:
             raise ContractConflict("Score sidecars changed after completion")
-        restore_scores(score.measured_scores, self.data, self._score_destination(job, "worker-score-check"))
+        self._restore_scores(score.measured_scores, job, "worker-score-check")
         self.data.get(score.after_rng, design_codec)
         # Worker receipts identify the admitted transport request; the durable
         # member operation identifies job + prediction + protocol + output.
@@ -776,6 +782,8 @@ def run_parallel_native_refinement(
     score_context=None,
     root_prediction_import=None,
     root_score_only=False,
+    retention_policy: RetentionPolicy | None = None,
+    required_pair_metrics: tuple[str, ...] | None = None,
 ):
     """Run the same branching policy with spawn-isolated resident evaluators.
 
@@ -793,6 +801,26 @@ def run_parallel_native_refinement(
 
     if runtime.root is None or spec.data.root is None:
         raise ValueError("Isolated refinement requires rooted runtime and data")
+    effective_retention = (
+        retention_policy
+        if retention_policy is not None
+        else spec.retention_policy
+        if spec.retention_policy is not None
+        else resolve_retention_policy()
+    )
+    effective_pair_metrics = tuple(
+        spec.required_pair_metrics if required_pair_metrics is None else required_pair_metrics
+    )
+    layout = PersistenceLayout.for_output(spec.output)
+    worker_initializer = functools.partial(
+        initialize,
+        sync_sidecars=effective_retention.sync_worker_sidecars,
+        deduplicate_structures=not effective_retention.keep_ephemeral_inputs,
+        structure_store=layout.dedup_structures_root,
+        retain_legacy_projection=effective_retention.retain_legacy_score_projection,
+        retain_pair_matrices=effective_retention.retain_all_pair_matrices,
+        required_pair_metrics=effective_pair_metrics,
+    )
     initargs = (config_yaml, str(spec.data.root), spec.assemblies,
                 spec.translation.state, str(worker_output))
     score_workers = workers if score_workers is None else score_workers
@@ -825,7 +853,7 @@ def run_parallel_native_refinement(
                                       else time.monotonic() + score_startup_timeout_s)
             score_readiness = context.Barrier(score_workers)
             score_pool = ProcessPoolExecutor(
-                max_workers=score_workers, mp_context=context, initializer=initialize,
+                max_workers=score_workers, mp_context=context, initializer=worker_initializer,
                 initargs=(*initargs, "score", score_readiness),
             )
             # Spawn every CPU resident before bootstrap/model load, but do not
@@ -846,7 +874,7 @@ def run_parallel_native_refinement(
                         os.environ[name] = value
         with ProcessPoolExecutor(
             max_workers=1 if root_score_only else workers,
-            mp_context=context, initializer=initialize, initargs=(*initargs, role),
+            mp_context=context, initializer=worker_initializer, initargs=(*initargs, role),
         ) as worker_pool:
             pool = worker_pool
             if score_pool is not None:
@@ -868,6 +896,8 @@ def run_parallel_native_refinement(
                 worker_output=worker_output,
                 score_context=score_context, async_mutator=async_mutator,
                 root_prediction_import=root_prediction_import,
+                retention_policy=effective_retention,
+                required_pair_metrics=effective_pair_metrics,
             )
             owner.bootstrap()
             if loss_order is not None:

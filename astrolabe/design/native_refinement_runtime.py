@@ -47,6 +47,7 @@ from .native_scores import (
 )
 from .native_support import LazyNativeOwner
 from .operations import INVOKE, operation
+from .retention import PersistenceLayout, RetentionPolicy, resolve_retention_policy
 from .runtime import ContractConflict, OutcomeUnknown, Runtime, outcome_is_unknown
 from .proposal_rejection import PROPOSAL_INFEASIBILITY_REASONS, ProposalInfeasible
 from .store import DataclassCodec, JSONCodec, design_codec
@@ -263,6 +264,8 @@ class DurableNativeRefinementOwner:
         runtime: Runtime,
         *,
         protocol: Key,
+        retention_policy: RetentionPolicy | None = None,
+        required_pair_metrics: tuple[str, ...] | None = None,
     ) -> None:
         if not isinstance(spec, NativeRefinementSpec):
             raise TypeError("spec must be a NativeRefinementSpec")
@@ -274,11 +277,29 @@ class DurableNativeRefinementOwner:
             raise ValueError("Runtime.data must be the exact DataStore owned by spec.data")
         if not isinstance(protocol, Key):
             raise TypeError("protocol must be a content Key")
+        if retention_policy is not None and not isinstance(retention_policy, RetentionPolicy):
+            raise TypeError("retention_policy must be a RetentionPolicy or None")
 
         self.spec = spec
         self.runtime = runtime
         self.data = spec.data
         self.protocol = protocol
+        self.layout = PersistenceLayout.for_output(spec.output)
+        self.retention_policy = (
+            retention_policy
+            if retention_policy is not None
+            else spec.retention_policy
+            if spec.retention_policy is not None
+            else resolve_retention_policy("durable")
+        )
+        self.required_pair_metrics = tuple(
+            spec.required_pair_metrics if required_pair_metrics is None else required_pair_metrics
+        )
+        self.snapshot_options = {
+            "retain_legacy_projection": self.retention_policy.retain_legacy_score_projection,
+            "retain_pair_matrices": self.retention_policy.retain_all_pair_matrices,
+            "required_pair_metrics": self.required_pair_metrics,
+        }
         self.controller_state = None
         self.member_blobs: dict[int, Blob] = {}
         self._observed_proposals: set[int] = set()
@@ -507,9 +528,20 @@ class DurableNativeRefinementOwner:
 
     def _score_destination(self, job: BranchJob, stage: str) -> Path:
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{job.phase}_{job.id}")
-        destination = self.spec.output / ".native_refinement" / f"{stage}_{safe}"
+        destination = self.layout.native_refinement_root / f"{stage}_{safe}"
         destination.mkdir(parents=True, exist_ok=True)
         return destination
+
+    def _restore_scores(self, blob: Blob, job: BranchJob, stage: str):
+        if self.retention_policy.keep_ephemeral_inputs:
+            return restore_scores(blob, self.data, self._score_destination(job, stage))
+        return restore_scores(
+            blob,
+            self.data,
+            self.layout.dedup_structures_root,
+            deduplicate_structures=True,
+            sync_files=self.retention_policy.sync_worker_sidecars,
+        )
 
     def _propose(self, request: DurableProposalRequest) -> BranchProposal:
         from .continuation import complete
@@ -543,11 +575,7 @@ class DurableNativeRefinementOwner:
             proposal_step=job.id,
             seed=proposal_seed,
         )
-        scores = restore_scores(
-            parent.scores,
-            self.data,
-            self._score_destination(job, "proposal-input"),
-        )
+        scores = self._restore_scores(parent.scores, job, "proposal-input")
         loaded = self.models.get()
         try:
             arguments = dict(
@@ -715,7 +743,7 @@ class DurableNativeRefinementOwner:
                 )
                 if type(scores) is not Scores:
                     raise TypeError("native evaluator must return Scores unchanged")
-                scores_blob = snapshot_scores(scores, self.data)
+                scores_blob = snapshot_scores(scores, self.data, **self.snapshot_options)
                 self.data.persist((scores_blob,))
         except BaseException as error:
             self.spec.event(
@@ -749,9 +777,8 @@ class DurableNativeRefinementOwner:
         if prediction.job != request.job:
             raise ContractConflict("Score request belongs to another prediction job")
         proposal = self.data.get(prediction.proposal, _PROPOSAL_CODEC)
-        scores = restore_scores(
-            prediction.scores, self.data,
-            self._score_destination(request.job, "measurement-input"),
+        scores = self._restore_scores(
+            prediction.scores, request.job, "measurement-input",
         )
         self.models.get()
         try:
@@ -764,7 +791,7 @@ class DurableNativeRefinementOwner:
                 metrics=_json_metric(dict(measurement.metrics)),
                 structure_path=str(measurement.structure_path),
             )
-            measured_scores = snapshot_scores(scores, self.data)
+            measured_scores = snapshot_scores(scores, self.data, **self.snapshot_options)
             after_rng = self.runtime._capture_rng()
             self.data.persist((measured_scores, after_rng))
             return ScoreReceipt(
@@ -1249,12 +1276,20 @@ def run_durable_native_refinement(
     policy: Any,
     protocol: Key,
     runtime: Runtime,
+    retention_policy: RetentionPolicy | None = None,
+    required_pair_metrics: tuple[str, ...] | None = None,
 ) -> NativeRefinementResult:
     from astrolabe.app import Astrolabe
 
     from .composition import ControlRun
 
-    owner = DurableNativeRefinementOwner(spec, runtime, protocol=protocol)
+    owner = DurableNativeRefinementOwner(
+        spec,
+        runtime,
+        protocol=protocol,
+        retention_policy=retention_policy,
+        required_pair_metrics=required_pair_metrics,
+    )
     try:
         owner.bootstrap()
         initial = policy.start(owner.root_job(protocol=protocol))

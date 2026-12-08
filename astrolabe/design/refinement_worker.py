@@ -33,6 +33,7 @@ from .legacy import LEGACY_REFERENCE_CODECS, LegacyContext
 from .native_refinement import REFINEMENT_REFERENCE_CODECS
 from .native_scores import NATIVE_SCORES_ENVELOPE_CODEC, _write_exact, restore_scores, snapshot_scores
 from .native_refinement_runtime import ScoreReceipt, _SCORE_RECEIPT_CODEC
+from .retention import PersistenceLayout
 from .runtime import ContractConflict, OutcomeUnknown
 from .store import ArrayCodec, DataStore, JSONCodec, design_codec
 from .types import Blob, Candidate, Key
@@ -128,22 +129,10 @@ def _prediction_capture(
     """Bind worker materialization options at the existing capture boundary."""
     from .configured_refinement import _prediction_capture as configured_capture
 
-    if mode is None or (not deduplicate_structures and sync_files):
-        return configured_capture(mode, data, directory, request_id, frozen_plan, sample_plan)
-    from .configured_frozen_af3 import capture_frozen_af3
-
-    required, contacts, regions, mixed, summaries = frozen_plan
-
-    def capture(evaluator, inputs, runtime_config):
-        return capture_frozen_af3(
-            evaluator, inputs, runtime_config, data=data, directory=directory, request_id=request_id,
-            required_queries=required, contact_plan=contacts, region_plan=regions,
-            mixed_plan=mixed, summary_plan=summaries, sample_plan=sample_plan,
-            protein_ipsae2=any(len(fold.chains) > 1 for fold in inputs.values()),
-            deduplicate_structures=deduplicate_structures, sync_files=sync_files,
-        )
-
-    return {"capture": capture}
+    return configured_capture(
+        mode, data, directory, request_id, frozen_plan, sample_plan,
+        deduplicate_structures=deduplicate_structures, sync_files=sync_files,
+    )
 
 
 def _private_score_paths(value, raw_root, score_root):
@@ -218,14 +207,15 @@ def read_root_prediction(path):
     path = Path(path).expanduser().resolve(strict=True)
     reader = _Worker.__new__(_Worker)
     reader.root = path.parent.parent
-    if path.parent.name != "receipts" or reader.root.name != ".prediction_workers":
-        raise ContractConflict("expected an original .prediction_workers/receipts receipt")
+    layout = PersistenceLayout.for_output(reader.root.parent)
+    if path.parent.name != "receipts" or reader.root != layout.worker_root:
+        raise ContractConflict("expected an original prediction-workers receipt")
     original = path.read_bytes()
     task = json.loads(original)["request"]
     _require_root(task)
     if path.name != task["_request_hash"] + ".json":
         raise ContractConflict("expected a completed raw receipt, not an issued/Score receipt")
-    reader.data = DataStore(reader.root.parent / ".framework" / "data")
+    reader.data = DataStore(layout.checkpoint_data_root)
     reader.codecs = _worker_codecs()
     for codec in reader.codecs.values():
         reader.data.register(codec)

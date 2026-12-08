@@ -15,11 +15,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 import hashlib
 import json
 import math
 import os
+import logging
+import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -27,10 +30,34 @@ from astrolabe.configuration import SearchAlgorithm, validate_execution_selectio
 from astrolabe.design.refinement_execution import refinement_model_sharing
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.owner import SCIENTIFIC_OWNER
+from astrolabe.design.retention import PersistenceLayout, resolve_retention_policy
 from astrolabe.design.store import BlobUnavailable, DataStore, DataclassCodec, design_codec
 from astrolabe.design.types import Blob, Candidate, Chemical, Key, SequenceEntity, key_for
 from astrolabe.runtime_requirements import task_requirements
 from astrolabe.evaluators.aggregation import evaluator_aliases
+
+
+LOGGER = logging.getLogger(__name__)
+
+_PAE_MATRIX_LOSSES = frozenset(
+    {
+        "pae",
+        "contact_pae",
+        "interchain_pae",
+        "ipsae",
+        "ipsae_min",
+        "pae_min",
+        "scaled_pae_min",
+        "ipae",
+        "ipae_mean",
+        "ipae_min",
+        "ipae_minimal",
+        "ipae_max",
+        "halludesign_af3_ipae",
+    }
+)
+_PDE_MATRIX_LOSSES = frozenset({"pde"})
+_CONTACT_PROBS_LOSSES = frozenset({"contact_probs"})
 
 
 _SEARCH_KEYS = frozenset(
@@ -157,6 +184,7 @@ class _SearchSettings:
     resampling: str | None = None
     selection_rule: str | None = None
     exploration_constant: float | None = None
+    retention: str | None = None
 
 
 @dataclass(frozen=True)
@@ -329,9 +357,13 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
     mode, sharing, score_queue_size = refinement_model_sharing(execution)
     unknown_execution = set(execution) - {"mode", "workers", "score_workers", "in_flight", "model_sharing",
                                             "reuse_durable_closures", "async_mutator", "score_queue_size",
-                                            "score_startup_timeout_s"}
+                                            "score_startup_timeout_s", "retention"}
     if unknown_execution:
         raise ValueError(f"Unsupported search.execution fields: {sorted(unknown_execution)}")
+    retention = execution.get("retention")
+    resolved_retention = resolve_retention_policy(retention, resume=resume)
+    if retention is not None:
+        retention = resolved_retention.mode
     available_cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
     workers = execution.get("workers", min(2, available_cpus) if mode == "isolated" else 1)
     score_workers = execution.get("score_workers", workers)
@@ -430,6 +462,7 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         resampling=resampling,
         selection_rule=selection_rule,
         exploration_constant=exploration_constant,
+        retention=retention,
     )
 
 
@@ -969,11 +1002,9 @@ def _validate_resume_assets(
 ) -> None:
     if not search.resume:
         return
-    manifest_path = (
+    manifest_path = PersistenceLayout.for_output(
         Path(str(cfg.get("out_dir"))).expanduser().resolve()
-        / ".framework"
-        / "assets.json"
-    )
+    ).assets_manifest_path
     saved = _read_asset_manifest(manifest_path)
     if not saved.complete:
         unsupported = [
@@ -1209,6 +1240,120 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     return frozen_plan, ConfiguredSamplePlan(
         sample_metrics, retain_pde_matrix, tuple(required_samples), retain_coordinates=non_af3,
     )
+
+
+def _required_pair_metrics(
+    run_module: Any,
+    cfg: Any,
+    frozen_plan: Any,
+    sample_plan: Any,
+) -> tuple[str, ...]:
+    """Compute residue-pair metrics required by active losses, selectors, or plans."""
+    from astrolabe.evaluators.scores import CONFIDENCE_ALIASES
+    from astrolabe.loss_config import SAMPLE_CONFIDENCE_LOSSES, resolve_confidence_selectors
+    from astrolabe.losses.base import (
+        extract_best_namespace_terms,
+        extract_loss_terms,
+        loss_registry,
+    )
+    from astrolabe.runtime_usage import selected_explicit_losses
+    from astrolabe.selectors.spec import SAMPLE
+
+    required: set[str] = set()
+    loss_cfg = cfg.get("loss") or {}
+    stages = _plain_mapping(cfg.get("stages"))
+    stage = _plain_mapping(stages.get("default"))
+    expression_terms = _plain_mapping(loss_cfg.get("expression_terms"))
+    defined_losses = loss_cfg.get("loss_terms") or {}
+    expressions = [
+        stage.get("weighted_score_expression"),
+        stage.get("acceptance_gate"),
+        stage.get("acceptance_threshold"),
+        stage.get("early_stopping"),
+        stage.get("prefix_early_stopping"),
+        *expression_terms.values(),
+    ]
+    referenced = set(
+        extract_loss_terms(
+            expressions,
+            loss_aliases=(
+                set(defined_losses)
+                | set(expression_terms)
+                | set(loss_registry.valid_losses)
+            ),
+        )
+    )
+    referenced.update(extract_best_namespace_terms(stage.get("prefix_early_stopping")))
+    active = stage.get("active_loss_terms")
+    measured = (
+        referenced | set(selected_explicit_losses(cfg)) if active is None else set(active)
+    )
+    frozen = _plain_mapping(cfg.get("search")).get("prediction_artifact") == _FROZEN_AF3
+
+    for name in sorted(measured):
+        configured = defined_losses.get(name)
+        if configured is None:
+            spec_name = name
+        else:
+            configured = _plain_mapping(configured)
+            spec_name = str(configured.get("_type", "")).strip() or name
+        configured_sample = False
+        if configured is not None and spec_name in SAMPLE_CONFIDENCE_LOSSES:
+            source, _ = resolve_confidence_selectors(spec_name, configured)
+            configured_sample = source == SAMPLE
+        planned_contact = frozen and spec_name == "contact_pae"
+        if spec_name in _PAE_MATRIX_LOSSES and not (planned_contact or configured_sample):
+            required.update(CONFIDENCE_ALIASES["pae"])
+        if spec_name in _PDE_MATRIX_LOSSES and not configured_sample:
+            required.update(CONFIDENCE_ALIASES["pde"])
+        if spec_name in _CONTACT_PROBS_LOSSES or name == "contact_probs":
+            required.add("contact_probs")
+
+    if run_module._selects_hipae(cfg):
+        required.update(CONFIDENCE_ALIASES["pae"])
+    if sample_plan is not None and getattr(sample_plan, "retain_pde_matrix", False):
+        required.update(CONFIDENCE_ALIASES["pde"])
+    # frozen_plan materializes its own frozen evidence blobs at prediction time;
+    # keep the parameter explicit at this boundary for callers and future plans.
+    _ = frozen_plan
+    return tuple(sorted(required))
+
+
+def _cleanup_ephemeral_native_scratch(layout: PersistenceLayout) -> None:
+    """Remove empty or ephemeral scratch directories under ``.native_refinement``."""
+    root = layout.native_refinement_root
+    if not root.is_dir():
+        return
+    ephemeral_prefixes = (
+        "proposal-input_",
+        "measurement-input_",
+        "worker-check_",
+        "worker-score-check_",
+        "evaluation_",
+    )
+    for child in list(root.iterdir()):
+        if child == layout.dedup_structures_root:
+            continue
+        if child.is_dir():
+            if child.name.startswith(ephemeral_prefixes):
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                try:
+                    if not any(child.iterdir()):
+                        child.rmdir()
+                except OSError:
+                    pass
+    if layout.dedup_structures_root.is_dir():
+        try:
+            if not any(layout.dedup_structures_root.iterdir()):
+                layout.dedup_structures_root.rmdir()
+        except OSError:
+            pass
+    try:
+        if not any(root.iterdir()):
+            root.rmdir()
+    except OSError:
+        pass
 
 
 def _validate_static_preflight(run_module: Any, args: Any):
@@ -1656,7 +1801,17 @@ def snapshot_score_context(runtime_config, data) -> Blob:
     return reference
 
 
-def _prediction_capture(mode, data, directory, request_id, frozen_plan, sample_plan):
+def _prediction_capture(
+    mode,
+    data,
+    directory,
+    request_id,
+    frozen_plan,
+    sample_plan,
+    *,
+    deduplicate_structures: bool = False,
+    sync_files: bool = True,
+):
     if mode is None:
         if not sample_plan.metrics:
             return {}
@@ -1676,6 +1831,8 @@ def _prediction_capture(mode, data, directory, request_id, frozen_plan, sample_p
             mixed_plan=mixed_plan, summary_plan=summary_plan,
             sample_plan=sample_plan,
             protein_ipsae2=any(len(fold.chains) > 1 for fold in inputs.values()),
+            deduplicate_structures=deduplicate_structures,
+            sync_files=sync_files,
         )
 
     return {"capture": capture}
@@ -1713,6 +1870,8 @@ def _canonical_config(cfg: Any, repeat: RepeatRun, search: _SearchSettings) -> A
                 "score_workers": search.score_workers,
                 **({"score_startup_timeout_s": search.score_startup_timeout_s}
                    if search.score_startup_timeout_s is not None else {}),
+                **({"retention": search.retention}
+                   if search.retention is not None else {}),
                 "in_flight": search.evaluation_width,
                 "reuse_durable_closures": search.reuse_durable_closures,
                 "async_mutator": search.async_mutator,
@@ -2060,10 +2219,13 @@ def _scientific_config_payload(args: Any) -> dict[str, Any]:
             result = {}
             for name, item in value.items():
                 key = str(name)
-                # This optional CPU readiness deadline is execution-only. Keep
-                # the exact pre-deadline scientific payload for old configs; do
-                # not exempt similarly named backend or scientific parameters.
-                if path == "cfg.search.execution" and key == "score_startup_timeout_s":
+                # Optional execution-only controls (CPU readiness deadline and
+                # operational persistence retention) never change the scientific
+                # payload; do not exempt similarly named backend/scientific fields.
+                if path == "cfg.search.execution" and key in {
+                    "score_startup_timeout_s",
+                    "retention",
+                }:
                     continue
                 if key in _EXCLUDED_SCIENTIFIC_KEYS:
                     continue
@@ -2105,9 +2267,10 @@ def _validate_resume_root(cfg: Any, search: _SearchSettings, repeat: RepeatRun) 
         raise ValueError("search.resume=true requires cfg.out_dir to be the original run root")
     if not configured.is_dir():
         raise FileNotFoundError(f"Resume run directory does not exist: {configured}")
+    layout = PersistenceLayout.for_output(configured)
     required = (
-        configured / ".framework" / "journal.sqlite",
-        configured / ".framework" / "assets.json",
+        layout.journal_path,
+        layout.assets_manifest_path,
         configured / "config.yaml",
         configured / "provenance.json",
         configured / "01_evaluations.jsonl",
@@ -2187,7 +2350,7 @@ def _prepare_root_prediction_import(args, search, selected_assets, candidate, *,
     saved_search = _search_settings(saved)
     if saved_search.prediction_rng != "fixed_request" or saved_search.execution_mode != "isolated":
         raise ContractConflict("source root has no fixed-request isolated prediction contract")
-    saved_assets = _read_asset_manifest(source_root / ".framework" / "assets.json")
+    saved_assets = _read_asset_manifest(PersistenceLayout.for_output(source_root).assets_manifest_path)
     old_science, new_science = _scientific_config_payload(saved), _scientific_config_payload(args)
     old_protocol = key_for((
         "astrolabe.configured-refinement.protocol/v3",
@@ -2350,6 +2513,11 @@ def _run_configured_refinement_locked(
     run_module = _load_run_module()
 
     frozen_plan, sample_plan = _validate_static_preflight(run_module, run_cfg)
+    retention_policy = resolve_retention_policy(search.retention, resume=search.resume)
+    effective_retention = retention_policy.to_dict()["effective_retention"]
+    required_pair_metrics = _required_pair_metrics(
+        run_module, run_cfg, frozen_plan, sample_plan,
+    )
     try:
         existing_run_dir = (
             Path(str(run_cfg.out_dir)).expanduser().resolve()
@@ -2362,11 +2530,24 @@ def _run_configured_refinement_locked(
             persist_config=not search.resume,
         )
         run_module.setup_logging(args.out_dir, getattr(args, "logging", None))
+        LOGGER.info(
+            "Configured refinement effective retention: %s",
+            json.dumps(effective_retention, sort_keys=True),
+        )
+        output = Path(args.out_dir)
+        provenance_path = output / "provenance.json"
         if search.resume:
             provenance = json.loads(
-                (Path(args.out_dir) / "provenance.json").read_text(encoding="utf-8")
+                provenance_path.read_text(encoding="utf-8")
             )
             completed_existing = provenance.get("state") == "completed"
+        if provenance_path.is_file() and not completed_existing:
+            provenance_record = json.loads(
+                provenance_path.read_text(encoding="utf-8")
+            )
+            if isinstance(provenance_record, dict):
+                provenance_record["effective_retention"] = effective_retention
+                _write_json_atomic(provenance_path, provenance_record)
 
         scientific_config = (
             _validate_persisted_scientific_config(args)
@@ -2388,15 +2569,15 @@ def _run_configured_refinement_locked(
             )
         )
 
-        output = Path(args.out_dir)
-        runtime_root = output / ".framework"
+        layout = PersistenceLayout.for_output(output)
+        runtime_root = layout.framework_root
         if not search.resume:
             runtime_root.mkdir(parents=True, exist_ok=True)
             _write_json_atomic(
-                runtime_root / "assets.json",
+                layout.assets_manifest_path,
                 _asset_manifest_record(selected_assets),
             )
-        data = DataStore(runtime_root / "data")
+        data = DataStore(layout.checkpoint_data_root)
         data.reuse_durable_closures = search.reuse_durable_closures
         if search.prediction_artifact == _FROZEN_AF3 or sample_plan.metrics:
             from .configured_frozen_af3 import CONFIGURED_FROZEN_AF3_CODECS
@@ -2408,6 +2589,7 @@ def _run_configured_refinement_locked(
             root=runtime_root,
             data=data,
             scientific_contract=scientific_identity,
+            retention=retention_policy.mode,
         )
         runtime.data.register(_PREPARED_CHECKPOINT_CODEC)
 
@@ -2497,13 +2679,19 @@ def _run_configured_refinement_locked(
                 return
             from .native_scores import snapshot_scores
 
-            reference = snapshot_scores(source, data)
+            reference = snapshot_scores(
+                source,
+                data,
+                retain_legacy_projection=retention_policy.retain_legacy_score_projection,
+                retain_pair_matrices=retention_policy.retain_all_pair_matrices,
+                required_pair_metrics=required_pair_metrics,
+            )
             data.persist((reference,))
             runtime.save(f"configured-refinement/producer-scores/{step}", reference)
             # A duplicate proposal still owns real observations. Retain them
             # without forcing another evaluation or changing search dedup.
             proposal_score_evidence[str(step)] = {
-                "schema": "astrolabe.scores.reference/v1", "store": str(data.root),
+                "schema": "astrolabe.scores.reference/v1", "store": str(data.storage_path),
                 "reference": {"codec": reference.codec, "digest": reference.identity.digest},
             }
         from .mutator_state import MutatorStateJournal, STATEFUL_MUTATORS
@@ -2807,8 +2995,18 @@ def _run_configured_refinement_locked(
                 list(assemblies),
                 loss_computer=session.loss_computer,
                 **_prediction_capture(
-                    search.prediction_artifact, data, output / "frozen-af3",
-                    confidence_request_id(proposal_id, candidate), frozen_plan, sample_plan,
+                    search.prediction_artifact,
+                    data,
+                    (
+                        layout.dedup_structures_root
+                        if not retention_policy.keep_ephemeral_inputs
+                        else output / "frozen-af3"
+                    ),
+                    confidence_request_id(proposal_id, candidate),
+                    frozen_plan,
+                    sample_plan,
+                    deduplicate_structures=not retention_policy.keep_ephemeral_inputs,
+                    sync_files=retention_policy.sync_worker_sidecars,
                 ),
             )
 
@@ -2914,6 +3112,8 @@ def _run_configured_refinement_locked(
                                 "score_workers": search.score_workers,
                                 **({"score_startup_timeout_s": search.score_startup_timeout_s}
                                    if search.score_startup_timeout_s is not None else {}),
+                                **({"retention": search.retention}
+                                   if search.retention is not None else {}),
                                 "in_flight": search.evaluation_width,
                                 "reuse_durable_closures": search.reuse_durable_closures,
                                 "async_mutator": search.async_mutator,
@@ -2925,6 +3125,7 @@ def _run_configured_refinement_locked(
                                     else "legacy-continuation"
                                 ),
                             },
+                            "effective_retention": effective_retention,
                         }
                     if search.inverse_temperature is not None:
                         started["inverse_temperature"] = search.inverse_temperature
@@ -2969,6 +3170,8 @@ def _run_configured_refinement_locked(
                     label=_candidate_label,
                     proposal_seed=_generic_proposal_seed,
                     on_event=event,
+                    retention_policy=retention_policy,
+                    required_pair_metrics=required_pair_metrics,
                 )
                 if search.execution_mode == "isolated":
                     from .parallel_refinement import run_parallel_native_refinement
@@ -2979,7 +3182,7 @@ def _run_configured_refinement_locked(
                         workers=search.workers,
                         score_workers=search.score_workers,
                         score_startup_timeout_s=search.score_startup_timeout_s,
-                        worker_output=output / ".prediction_workers",
+                        worker_output=layout.worker_root,
                         model_sharing=search.model_sharing,
                         score_queue_size=search.score_queue_size,
                         prediction_width=search.evaluation_width,
@@ -2988,6 +3191,8 @@ def _run_configured_refinement_locked(
                         score_context=score_context,
                         root_prediction_import=root_prediction_import,
                         root_score_only=root_score_only,
+                        retention_policy=retention_policy,
+                        required_pair_metrics=required_pair_metrics,
                     )
                 else:
                     result = run_native_refinement(
@@ -3008,7 +3213,7 @@ def _run_configured_refinement_locked(
                     # cleanup. Expose that committed reference, never snapshot
                     # the live measurement view here or inside compute_loss.
                     return {
-                        "schema": "astrolabe.scores.reference/v1", "store": str(data.root),
+                        "schema": "astrolabe.scores.reference/v1", "store": str(data.storage_path),
                         "reference": {"codec": record.scores.codec,
                                       "digest": record.scores.identity.digest},
                         "candidate_id": record.candidate.identity.digest,
@@ -3037,7 +3242,7 @@ def _run_configured_refinement_locked(
                     reference = runtime.load(f"configured-refinement/producer-scores/{step}")
                     if reference is not None:
                         proposal_score_evidence[str(step)] = {
-                            "schema": "astrolabe.scores.reference/v1", "store": str(data.root),
+                            "schema": "astrolabe.scores.reference/v1", "store": str(data.storage_path),
                             "reference": {"codec": reference.codec, "digest": reference.identity.digest},
                         }
                 beam = []
@@ -3076,6 +3281,8 @@ def _run_configured_refinement_locked(
                             "score_workers": search.score_workers,
                             **({"score_startup_timeout_s": search.score_startup_timeout_s}
                                if search.score_startup_timeout_s is not None else {}),
+                            **({"retention": search.retention}
+                               if search.retention is not None else {}),
                             "in_flight": search.evaluation_width,
                             "reuse_durable_closures": search.reuse_durable_closures,
                             "async_mutator": search.async_mutator,
@@ -3089,6 +3296,7 @@ def _run_configured_refinement_locked(
                         "stop_reason": getattr(state, "stop_reason", None),
                         "budget_complete": result.evaluations >= search.max_evaluations,
                     },
+                    "effective_retention": effective_retention,
                     "components": {
                         "mutators": list(mutator_aliases),
                         "evaluator": evaluator_alias,
@@ -3172,6 +3380,28 @@ def _run_configured_refinement_locked(
                             "duplicates": summary["search"]["duplicates"],
                         },
                     )
+                if retention_policy.compact_on_finish:
+                    keep_checkpoints = {
+                        "configured_refinement/prepare",
+                        "control/contract",
+                        "control/state",
+                        "parallel-refinement/loss-order",
+                    }
+                    extra_blobs: list[Blob] = []
+                    for _, member in result.member_items():
+                        extra_blobs.append(member.scores)
+                        extra_blobs.append(member.metrics)
+                    for step in proposal_score_evidence:
+                        checkpoint_name = f"configured-refinement/producer-scores/{step}"
+                        keep_checkpoints.add(checkpoint_name)
+                        reference = runtime.load(checkpoint_name)
+                        if isinstance(reference, Blob):
+                            extra_blobs.append(reference)
+                    runtime.compact_storage(
+                        keep_checkpoints=keep_checkpoints,
+                        extra_blobs=extra_blobs,
+                    )
+                    _cleanup_ephemeral_native_scratch(layout)
             except BaseException as error:
                 event("search_failed", {"error": repr(error)})
                 raise

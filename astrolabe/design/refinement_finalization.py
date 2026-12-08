@@ -33,6 +33,7 @@ from .native_refinement import NativeRefinementOwner, NativeRefinementResult
 from .native_refinement_runtime import _REFERENCE_CODECS
 from .native_support import ModelInitializationRequest, ModelReady
 from .refinement_worker import _Worker, _blob as _worker_blob
+from .retention import PersistenceLayout
 from .runtime import ContractConflict, OutcomeUnknown, _blob
 from .store import ArrayCodec, DataStore, DataclassCodec, JSONCodec, design_codec
 from .types import Key, key_for
@@ -208,9 +209,10 @@ def _reject_unverifiable_rna(source, rows, data, verify, checkpoint):
 
 
 def _validate(source, output, connection):
+    layout = PersistenceLayout.for_output(source)
     rows = {(kind, name): json.loads(value) for kind, name, value in
             connection.execute("SELECT kind,name,value FROM records")}
-    data = _data(source / ".framework" / "data")
+    data = _data(layout.checkpoint_data_root)
     verified = set()
 
     def verify(reference):
@@ -246,7 +248,7 @@ def _validate(source, output, connection):
                           _scientific_config_payload(cfg)))
     if rows["meta", "contract"]["revision"] != scientific.digest:
         raise ValueError("Source scientific configuration does not match its journal")
-    assets = _read_asset_manifest(source / ".framework" / "assets.json")
+    assets = _read_asset_manifest(layout.assets_manifest_path)
     protocol = key_for(("astrolabe.configured-refinement.protocol/v3",
                         scientific, _asset_manifest_identity(assets)))
     prepared = checkpoint("configured_refinement/prepare")
@@ -289,7 +291,7 @@ def _validate(source, output, connection):
 
     # Use only the worker's read validator, never its model/session initializer.
     worker = _Worker.__new__(_Worker)
-    worker.root = source / ".prediction_workers"
+    worker.root = layout.worker_root
     worker.data = data
     worker.codecs = data._codecs
     jobs, proofs = {}, {}
@@ -423,8 +425,8 @@ def _validate(source, output, connection):
             stop_reason="proposal_cap", budget_complete=False,
         ), beam=beam, evaluations=evaluations,
     )
-    for path in (config_path, source / "provenance.json", source / ".framework" / "assets.json",
-                 source / ".framework" / "journal.sqlite"):
+    for path in (config_path, source / "provenance.json", layout.assets_manifest_path,
+                 layout.journal_path):
         proofs[str(path)] = _sha256(path)
     # Record the actual exporting code, separately from historical run provenance.
     tool_files = [Path(__file__), Path(__file__).parents[1] / "cli.py"]
@@ -454,12 +456,13 @@ def finalize_run(run, output, *, dry_run=False):
     if destination.exists():
         raise FileExistsError(f"Finalization output already exists: {destination}")
     try:
+        layout = PersistenceLayout.for_output(source)
         # rb is intentional: lock an existing owner inode without creating or
         # writing it; this also works on a read-only bind on Linux.
-        with (source / ".framework" / "owner.lock").open("rb") as lock:
+        with layout.owner_lock_path.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             connection = sqlite3.connect(
-                (source / ".framework" / "journal.sqlite").as_uri() + "?mode=ro", uri=True)
+                layout.journal_path.as_uri() + "?mode=ro", uri=True)
             try:
                 connection.execute("PRAGMA query_only=ON")
                 connection.execute("BEGIN")

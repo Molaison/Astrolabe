@@ -31,6 +31,7 @@ from .native_scores import (
     restore_scores,
     snapshot_scores,
 )
+from .retention import PersistenceLayout, RetentionPolicy, resolve_retention_policy
 from .store import DataStore, DataclassCodec, JSONCodec
 from .types import (
     Assignment,
@@ -198,6 +199,8 @@ class NativeRefinementSpec:
     label: Callable[[Candidate], str]
     proposal_seed: Callable[[int, int], int]
     on_event: Callable[[str, Mapping[str, Any]], None] | None = None
+    retention_policy: RetentionPolicy | None = None
+    required_pair_metrics: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "output", Path(self.output))
@@ -205,6 +208,15 @@ class NativeRefinementSpec:
             self,
             "assemblies",
             tuple(str(name) for name in self.assemblies),
+        )
+        if self.retention_policy is not None and not isinstance(
+            self.retention_policy, RetentionPolicy
+        ):
+            raise TypeError("retention_policy must be a RetentionPolicy or None")
+        object.__setattr__(
+            self,
+            "required_pair_metrics",
+            tuple(str(name) for name in self.required_pair_metrics),
         )
         if type(self.seed) is not int or not 1 <= self.seed <= 2**32 - 1:
             raise ValueError("seed must be an integer in 1..2**32-1")
@@ -265,6 +277,18 @@ class NativeRefinementOwner:
         if not isinstance(spec, NativeRefinementSpec):
             raise TypeError("spec must be a NativeRefinementSpec")
         self.spec = spec
+        self.layout = PersistenceLayout.for_output(spec.output)
+        self.retention_policy = (
+            spec.retention_policy
+            if spec.retention_policy is not None
+            else resolve_retention_policy("durable")
+        )
+        self.required_pair_metrics = tuple(spec.required_pair_metrics)
+        self.snapshot_options = {
+            "retain_legacy_projection": self.retention_policy.retain_legacy_score_projection,
+            "retain_pair_matrices": self.retention_policy.retain_all_pair_matrices,
+            "required_pair_metrics": self.required_pair_metrics,
+        }
         self._mutator = spec.load_mutator()
         try:
             self._evaluator = spec.load_evaluator()
@@ -297,11 +321,7 @@ class NativeRefinementOwner:
         )
 
     def _activate_score_destination(self, identifier: int | str) -> Path:
-        destination = (
-            self.spec.output
-            / ".native_refinement"
-            / f"evaluation_{identifier}"
-        )
+        destination = self.layout.native_refinement_root / f"evaluation_{identifier}"
         destination.mkdir(parents=True, exist_ok=True)
         return destination
 
@@ -332,7 +352,7 @@ class NativeRefinementOwner:
         proposal_step: int,
         measurement: NativeMeasurement,
     ) -> BranchMember:
-        score_blob = snapshot_scores(scores, self.spec.data)
+        score_blob = snapshot_scores(scores, self.spec.data, **self.snapshot_options)
         metrics_blob = self.spec.data.put(
             _json_metric(dict(measurement.metrics)),
             _METRICS_CODEC,
@@ -396,8 +416,17 @@ class NativeRefinementOwner:
             raise TypeError("parent member did not decode to a refinement record")
         if parent.score != job.parent.score or parent.label != job.parent.key:
             raise ValueError("parent BranchMember does not match its owner record")
-        destination = self._activate_score_destination(f"proposal_{job.id:08d}")
-        scores = restore_scores(parent.scores, self.spec.data, destination)
+        if self.retention_policy.keep_ephemeral_inputs:
+            destination = self._activate_score_destination(f"proposal_{job.id:08d}")
+            scores = restore_scores(parent.scores, self.spec.data, destination)
+        else:
+            scores = restore_scores(
+                parent.scores,
+                self.spec.data,
+                self.layout.dedup_structures_root,
+                deduplicate_structures=True,
+                sync_files=self.retention_policy.sync_worker_sidecars,
+            )
         proposal_seed = self.spec.proposal_seed(self.spec.seed, job.id)
         if type(proposal_seed) is not int or not 0 <= proposal_seed <= 2**32 - 1:
             raise ValueError("proposal seed callback must return a valid uint32 seed")
@@ -726,6 +755,8 @@ def run_native_refinement(
             policy=policy,
             protocol=protocol,
             runtime=runtime,
+            retention_policy=spec.retention_policy,
+            required_pair_metrics=spec.required_pair_metrics,
         )
     from astrolabe.app import Astrolabe
 
