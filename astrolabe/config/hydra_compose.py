@@ -13,7 +13,7 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 
 
 def _repo_root() -> pathlib.Path:
-    return pathlib.Path(__file__).resolve().parents[1]
+    return pathlib.Path(__file__).resolve().parents[2]
 
 
 def _ensure_sys_path_has_repo_root(_config_dir: pathlib.Path | None = None) -> pathlib.Path:
@@ -146,7 +146,7 @@ def _apply_override_config_file(cfg, override_config_path):  # type: (Any, Optio
     if not override_config_path:
         return cfg
     override_cfg = _load_run_config_file(pathlib.Path(override_config_path))
-    from astrolabe.config_merge import merge_configs
+    from astrolabe.config.config_merge import merge_configs
     return merge_configs(cfg, override_cfg)
 
 

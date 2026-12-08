@@ -2223,7 +2223,7 @@ def _require_path(
 
 
 def _fpocket_host_binary(command: str, *, label: str) -> Path:
-    from astrolabe.predocker_config import fpocket_command
+    from astrolabe.config.predocker_config import fpocket_command
 
     command = fpocket_command({"fpocket_path": command})
     resolved = shutil.which(command)
@@ -4896,7 +4896,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.plan and not from_config:
         raise SystemExit("--plan requires --command, --task or --config.")
     try:
-        from astrolabe.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
+        from astrolabe.config.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
         from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
 
         if from_config:
@@ -4904,7 +4904,7 @@ def main(argv: list[str] | None = None) -> int:
             from hydra.errors import HydraException
 
             from astrolabe.cli import _compose_run_task, resolve_command_requirements
-            from astrolabe.environment_plan import (
+            from astrolabe.config.environment_plan import (
                 _absolute_site_path, _command_path, _uses_runner_env, plan_command_environment, plan_environment,
                 selected_configuration, selected_environment_paths,
             )

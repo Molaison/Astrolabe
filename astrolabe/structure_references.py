@@ -14,7 +14,7 @@ import json
 from typing import Any
 
 from astrolabe.core import global_config
-from astrolabe.structure_reference_config import StructureReferenceSpec, reference_directory_name
+from astrolabe.config.structure_reference_config import StructureReferenceSpec, reference_directory_name
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 

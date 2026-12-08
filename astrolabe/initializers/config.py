@@ -296,7 +296,7 @@ def normalize_construction_config(cfg):
         alias = select_dplm_alias(raw.get("mutator") or {}, init)
         if alias:
             init["dplm_alias"] = alias
-    from astrolabe.structure_reference_config import migrate_structure_references
+    from astrolabe.config.structure_reference_config import migrate_structure_references
     references, selection, mutator = migrate_structure_references(raw)
     if init["kind"] == "from_mutator" and isinstance(init["structure"], dict):
         old = init["structure"]
@@ -318,7 +318,7 @@ def normalize_construction_config(cfg):
                 raise ValueError("Legacy initializer reference name collides with structure_references.initializer_reference")
             references[name] = {"file": source, "chain_map": old.get("chain_map"), "sequence_policy": "length_only"}
         init["structure"] = name
-    from astrolabe.structure_reference_config import validate_structure_references
+    from astrolabe.config.structure_reference_config import validate_structure_references
     validate_structure_references(references, raw.get("named_files") or {})
     if init["kind"] == "from_mutator" and init["structure"] not in references:
         raise ValueError(f"initializer.structure: unknown structure reference {init['structure']!r}")

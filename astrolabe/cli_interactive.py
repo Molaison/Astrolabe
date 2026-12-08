@@ -18,7 +18,7 @@ from typing import Any, List, Optional
 
 from omegaconf import OmegaConf
 
-from astrolabe import backend_catalog
+from astrolabe.evaluators import backend_catalog
 from astrolabe.dev_wrapper import (
     default_local_env_path_for_config_dir,
     write_astrolabe_python_hint_for_config_dir,
@@ -30,7 +30,7 @@ from astrolabe.doctor import (
     _extract_oc_env_name,
     _validate_path_value,
 )
-from astrolabe.hydra_compose import (
+from astrolabe.config.hydra_compose import (
     _compose_hydra_config,
     _default_config_dir,
     _ensure_sys_path_has_repo_root,
@@ -1078,9 +1078,9 @@ def _compose_section_loss(overlay_obj: dict) -> None:
 
 
 def _compose_section_predocker(overlay_obj: dict) -> None:
-    from astrolabe.predocker_config import SMALL_MOLECULE_METHODS, public_predocker_types
+    from astrolabe.config.predocker_config import SMALL_MOLECULE_METHODS, public_predocker_types
     from astrolabe.structure_processors.base import _PREDOCKER_TYPE_TO_MODULE  # type: ignore
-    from astrolabe.structure_expressions import parse_structure_expression
+    from astrolabe.config.structure_expressions import parse_structure_expression
 
     pred_terms = _ensure_dict_at(overlay_obj, "predocker.predocker_terms")
 

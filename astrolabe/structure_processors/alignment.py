@@ -1,6 +1,6 @@
 """Predocker adapter for the shared, score-independent structure expression."""
 from astrolabe.core import global_config
-from astrolabe.structure_expressions import parse_structure_expression, resolve_structure_expression
+from astrolabe.config.structure_expressions import parse_structure_expression, resolve_structure_expression
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
 from astrolabe.structure_processors.delivery import StructureDelivery
 

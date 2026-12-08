@@ -372,7 +372,7 @@ def _check_case(plan, case, catalog):
 
 
 def collect(root, *, focus=None):
-    from astrolabe import software_catalog as catalog
+    from astrolabe.config import software_catalog as catalog
 
     report = {"checked": 0, "findings": [], "cases": []}
     plan_env = {

@@ -243,7 +243,7 @@ def _framework(cfg, ns):
     name = ns.framework or OmegaConf.select(cfg, "paper_protocol.framework")
     if not name:
         return
-    from astrolabe.antibody_framework_presets import get_antibody_framework_preset, build_framework_homology_config
+    from astrolabe.config.antibody_framework_presets import get_antibody_framework_preset, build_framework_homology_config
     with open_dict(cfg):
         if OmegaConf.is_missing(cfg.seqs, "A") or ns.framework:
             cfg.seqs.A = get_antibody_framework_preset(name).binder_seq()

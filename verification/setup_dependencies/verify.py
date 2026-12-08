@@ -29,18 +29,18 @@ class Mutation:
 
 
 _MUTATIONS = (
-    Mutation("omit-transitive-dependency", "graph", "astrolabe/software_catalog.py",
+    Mutation("omit-transitive-dependency", "graph", "astrolabe/config/software_catalog.py",
              "                selected.append(dependency)", "                pass  # omit dependency",
              "bounded-closure"),
-    Mutation("accept-dependency-cycle", "graph", "astrolabe/software_catalog.py",
+    Mutation("accept-dependency-cycle", "graph", "astrolabe/config/software_catalog.py",
              "        TopologicalSorter(graph).prepare()", "        pass  # accept cycles", "bounded-cycle"),
-    Mutation("select-unknown-host-recipe", "graph", "astrolabe/software_catalog.py",
+    Mutation("select-unknown-host-recipe", "graph", "astrolabe/config/software_catalog.py",
              '        host_envs=("hole2",),', '        host_envs=("missing-hole-recipe",),', "recipe-ownership"),
-    Mutation("image-feature-without-recipe", "graph", "astrolabe/environment_plan.py",
+    Mutation("image-feature-without-recipe", "graph", "astrolabe/config/environment_plan.py",
              '    "anarcii", "abnumber", "prody", "kalign", "cxx", "viennarna", "openmm",',
              '    "anarcii", "abnumber", "prody", "kalign", "cxx", "viennarna", "openmm", "tmol",',
              "image-recipe-ownership"),
-    Mutation("omit-turboab-assets", "options", "astrolabe/environment_plan.py",
+    Mutation("omit-turboab-assets", "options", "astrolabe/config/environment_plan.py",
              '                add("af3-turboab", reason)', '                pass  # omit TurboAb', "af3-001"),
     Mutation("omit-rna-secondary-software", "options", "astrolabe/runtime_requirements.py",
              '        require_software(backend, f"loss.loss_terms.{alias}")',

@@ -16,7 +16,7 @@ import subprocess
 import threading
 from typing import Any, Literal
 
-from astrolabe.backend_catalog import get_backend
+from astrolabe.evaluators.backend_catalog import get_backend
 
 
 ROOT = Path(__file__).resolve().parents[2]

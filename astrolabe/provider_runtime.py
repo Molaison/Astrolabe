@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
-from astrolabe.backend_catalog import get_backend
+from astrolabe.evaluators.backend_catalog import get_backend
 from astrolabe.evaluators.optimized_backends import (
     KitSelection,
     OptimizedBackendError,

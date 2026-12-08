@@ -65,8 +65,8 @@ def load_composed_config(path: str | Path) -> Any:
     from omegaconf import OmegaConf, open_dict
 
     from astrolabe import config_dir
-    from astrolabe.config_merge import merge_configs
-    from astrolabe.hydra_compose import _compose_hydra_config
+    from astrolabe.config.config_merge import merge_configs
+    from astrolabe.config.hydra_compose import _compose_hydra_config
 
     config_path = Path(path).expanduser().resolve()
     repository_config = Path(config_dir()).expanduser().resolve()

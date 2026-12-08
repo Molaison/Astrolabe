@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from astrolabe.backend_catalog import normalize_initializer_mode
+from astrolabe.evaluators.backend_catalog import normalize_initializer_mode
 from astrolabe.evaluation_metric_reference import parse_score_expression
-from astrolabe.predocker_config import referenced_predockers
+from astrolabe.config.predocker_config import referenced_predockers
 
 
 @dataclass(frozen=True)

@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from astrolabe.selectors.selection import AtomName, SelectionContext
-from astrolabe.expression_typecheck import parse_expression
+from astrolabe.config.expression_typecheck import parse_expression
 from astrolabe.selectors.spec import EVALUATION, resolve_selector_spec
 from astrolabe.selectors.utils import (
     resolve_selector_runtime,

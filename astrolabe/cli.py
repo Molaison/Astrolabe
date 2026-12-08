@@ -20,14 +20,14 @@ from yaml import YAMLError
 
 from astrolabe import cli_command_definitions as cli_defs
 from astrolabe import cli_path_options as path_options
-from astrolabe import design_preset_builder
+from astrolabe.config import design_preset_builder
 from astrolabe import runtime_requirements
 from astrolabe.cli_interactive import _compose_validate_basic, _sanitize_name
 from astrolabe.dev_wrapper import default_local_env_path_for_config_dir
 from astrolabe.doctor import _cmd_doctor
 from astrolabe.evaluator_startup import EvaluatorInitializationError
 # Keep the original helper imports available to callers of astrolabe.cli.
-from astrolabe.hydra_compose import (
+from astrolabe.config.hydra_compose import (
     _apply_override_config_file,
     _compose_hydra_config,
     _default_config_dir,
@@ -228,7 +228,7 @@ def _compose_run_task(ns: argparse.Namespace) -> Any:
         overrides=compose_overrides,
     )
     if config_file_path is not None:
-        from astrolabe.config_merge import merge_configs
+        from astrolabe.config.config_merge import merge_configs
         external_cfg = _load_run_config_file(config_file_path)
         external_cfg = _strip_defaults_key(external_cfg)
         with open_dict(cfg):
@@ -2637,7 +2637,7 @@ def _cmd_bench_antibody_v1(ns: argparse.Namespace) -> int:
     if getattr(ns, "list_frameworks", False):
         if getattr(ns, "_capture_run_config", None) is not None:
             raise ValueError("--list-frameworks does not select a run configuration.")
-        from astrolabe.antibody_framework_presets import list_antibody_framework_presets
+        from astrolabe.config.antibody_framework_presets import list_antibody_framework_presets
 
         for preset in list_antibody_framework_presets():
             aliases = ",".join(preset.aliases) if preset.aliases else "-"
@@ -2679,7 +2679,7 @@ def _cmd_bench_antibody_v1(ns: argparse.Namespace) -> int:
 
     binder_homology_cfg = None
     if framework or framework_pdb:
-        from astrolabe.antibody_framework_presets import (
+        from astrolabe.config.antibody_framework_presets import (
             build_framework_layout_from_structure,
             build_framework_homology_config,
             get_antibody_framework_preset,

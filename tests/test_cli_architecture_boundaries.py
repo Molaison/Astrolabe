@@ -78,7 +78,8 @@ def test_compose_uses_catalog_choices_and_saves_selected_type(
     from prompt_toolkit.completion import CompleteEvent
     from prompt_toolkit.document import Document
 
-    from astrolabe import backend_catalog, cli
+    from astrolabe import cli
+    from astrolabe.evaluators import backend_catalog
     from astrolabe.mutator_config import DISABLED_MUTATOR_TYPES
 
     expected = {

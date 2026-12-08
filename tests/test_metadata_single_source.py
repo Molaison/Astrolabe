@@ -6,11 +6,11 @@ import sys
 from omegaconf import OmegaConf
 import pytest
 
-from astrolabe.backend_catalog import BACKENDS, get_backend, normalize_initializer_mode
+from astrolabe.evaluators.backend_catalog import BACKENDS, get_backend, normalize_initializer_mode
 from astrolabe.component_config import _declared_backend_defaults
-from astrolabe.environment_plan import plan_environment
+from astrolabe.config.environment_plan import plan_environment
 from astrolabe.loss_metadata import loss_index, pyrosetta_loss_types
-from astrolabe.predocker_config import SMALL_MOLECULE_METHODS
+from astrolabe.config.predocker_config import SMALL_MOLECULE_METHODS
 from astrolabe.runtime_requirements import task_requirements
 from astrolabe.runtime_usage import analyze_runtime_usage
 from astrolabe.startup_validation import validate_startup_config

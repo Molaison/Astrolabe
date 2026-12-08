@@ -44,7 +44,7 @@ from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
 from astrolabe.structure_processors.base import _current_step
 from astrolabe.structure_processors.delivery import StructureDelivery
-from astrolabe.predocker_config import alanine_preprocessing, docking_failure_policy
+from astrolabe.config.predocker_config import alanine_preprocessing, docking_failure_policy
 from astrolabe.utils.extra_residues import resolve_ligand_resname_for_protomer
 
 # Constants for atom types used in AutoDock
@@ -2216,7 +2216,7 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
         ).getrandbits(128))
 
     def trajectory_assets(self):
-        from astrolabe.predocker_config import vina_trajectory_assets
+        from astrolabe.config.predocker_config import vina_trajectory_assets
 
         return vina_trajectory_assets({
             "vina_path": self.autodock_vina_executable, "obabel_path": self.obabel_executable,
@@ -2970,7 +2970,7 @@ class LigandPocketAlignmentProcessor(AutoDockProcessorBase):
     """Align ligand centroid to an fpocket pocket center."""
 
     def __init__(self, **kwargs):
-        from astrolabe.predocker_config import fpocket_command
+        from astrolabe.config.predocker_config import fpocket_command
 
         super().__init__(**kwargs)
         self.fpocket_executable = fpocket_command(kwargs)

@@ -9,11 +9,11 @@ from inspect import Parameter, Signature, signature
 import math
 from types import CodeType
 
-from astrolabe.expression_typecheck import (
+from astrolabe.config.expression_typecheck import (
     ANY, BOOLEAN, INTEGER, MAPPING, NONE, NUMBER, SCALAR, SEQUENCE, STRING,
     ExpressionContract, ExpressionTypeError, FunctionSpec, expression_source, parse_expression,
 )
-from astrolabe.stage_config import expression_text
+from astrolabe.config.stage_config import expression_text
 
 
 # Existing Scores report metrics: see score_snapshot.safe_metric_mean.

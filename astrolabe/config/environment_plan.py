@@ -6,14 +6,14 @@ from pathlib import Path
 import re
 
 from astrolabe.evaluators.af3_turboab_assets import DATABASE_ENV
-from astrolabe.backend_catalog import BACKENDS, get_backend, normalize_initializer_mode
+from astrolabe.evaluators.backend_catalog import BACKENDS, get_backend, normalize_initializer_mode
 from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
-from astrolabe.predocker_config import predocker_implementation
+from astrolabe.config.predocker_config import predocker_implementation
 from astrolabe.runtime_requirements import task_requirements
 from astrolabe.runtime_usage import (
     _used_evaluator_aliases, analyze_runtime_usage, selected_mutator_aliases,
 )
-from astrolabe.software_catalog import SOFTWARE, resolve_software, selected_host_envs, selected_submodules
+from astrolabe.config.software_catalog import SOFTWARE, resolve_software, selected_host_envs, selected_submodules
 
 # Build features with concrete recipes. Names absent here either use a host
 # environment, explicit site resources, or source/checkpoints already in-tree.
@@ -84,7 +84,7 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
 
     from astrolabe.component_config import merge_component_config
     from astrolabe.mutator_config import MUTATOR_DEFAULTS
-    from astrolabe.predocker_config import merge_predocker_config
+    from astrolabe.config.predocker_config import merge_predocker_config
 
     def planning_value(options, field):
         try:

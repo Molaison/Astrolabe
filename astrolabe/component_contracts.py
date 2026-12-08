@@ -10,7 +10,7 @@ from copy import deepcopy
 from math import isfinite
 import os
 
-from astrolabe.software_catalog import ESMFOLD2_MODEL_REVISIONS
+from astrolabe.config.software_catalog import ESMFOLD2_MODEL_REVISIONS
 
 
 INFERENCE_FIELDS = {

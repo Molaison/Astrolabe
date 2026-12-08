@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 from omegaconf import DictConfig, OmegaConf, open_dict, read_write
-from astrolabe.config_merge import merge_configs
+from astrolabe.config.config_merge import merge_configs
 
 
 @lru_cache(maxsize=4)

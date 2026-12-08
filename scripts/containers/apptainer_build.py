@@ -1854,8 +1854,8 @@ def main(argv=None):
     parent_entry = None
     if args.partial_runtime:
         sys.path.insert(0, str(repo_root))
-        from astrolabe.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
-        from astrolabe.software_catalog import selected_submodules as software_submodules
+        from astrolabe.config.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
+        from astrolabe.config.software_catalog import selected_submodules as software_submodules
 
         if def_file != (repo_root / "container/Astrolabe.af3.def").resolve():
             raise SystemExit("--partial-runtime requires the built-in container recipe")

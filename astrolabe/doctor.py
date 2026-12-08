@@ -18,7 +18,7 @@ from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe import runtime_requirements
 from astrolabe.dev_wrapper import default_local_env_path_for_config_dir
-from astrolabe.hydra_compose import (
+from astrolabe.config.hydra_compose import (
     _apply_override_config_file,
     _compose_hydra_config,
     _default_config_dir,
@@ -386,7 +386,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
     req = getattr(ns, "task_requirements", None)
     rapidock_ckpt = "rapidock_global.pt"
     if task_name:
-        from astrolabe.environment_plan import selected_configuration
+        from astrolabe.config.environment_plan import selected_configuration
 
         task_cfg = _compose_hydra_config(
             config_dir=config_dir, config_name=_resolve_template_config(config_dir, task_name), overrides=[],

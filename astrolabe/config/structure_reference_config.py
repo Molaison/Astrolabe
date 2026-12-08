@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 from omegaconf import OmegaConf
-from astrolabe.expression_typecheck import expression_source
+from astrolabe.config.expression_typecheck import expression_source
 
 REFERENCE_SCORE_SYMBOLS = (
     "reference_tmscore", "reference_gate_passed", "reference_tmscore_threshold",

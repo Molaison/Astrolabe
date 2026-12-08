@@ -54,35 +54,35 @@
     },
     {
       "parameter": "homologies.A.unpairedMsa",
-      "source": "astrolabe/task_startup.py:247",
+      "source": "astrolabe/config/task_startup.py:247",
       "case_ids": [
         "task.invalid_unpairedMsa_list"
       ]
     },
     {
       "parameter": "homologies.A.pairedMsa",
-      "source": "astrolabe/task_startup.py:247",
+      "source": "astrolabe/config/task_startup.py:247",
       "case_ids": [
         "task.invalid_pairedMsa_list"
       ]
     },
     {
       "parameter": "homologies.A.templates",
-      "source": "astrolabe/task_startup.py:219",
+      "source": "astrolabe/config/task_startup.py:219",
       "case_ids": [
         "task.invalid_template_type"
       ]
     },
     {
       "parameter": "homologies.A.0.templateIndices",
-      "source": "astrolabe/task_startup.py:229",
+      "source": "astrolabe/config/task_startup.py:229",
       "case_ids": [
         "task.invalid_template_index_length"
       ]
     },
     {
       "parameter": "homologies.A.0.mmcif",
-      "source": "astrolabe/task_startup.py:240",
+      "source": "astrolabe/config/task_startup.py:240",
       "case_ids": [
         "task.invalid_template_mmcif_type"
       ]
@@ -262,28 +262,28 @@
     },
     {
       "parameter": "search.algorithm",
-      "source": "astrolabe/task_startup.py:378",
+      "source": "astrolabe/config/task_startup.py:378",
       "case_ids": [
         "task.invalid_search_missing_algorithm"
       ]
     },
     {
       "parameter": "search.owner",
-      "source": "astrolabe/task_startup.py:378",
+      "source": "astrolabe/config/task_startup.py:378",
       "case_ids": [
         "task.invalid_search_owner_type"
       ]
     },
     {
       "parameter": "search.summary_format",
-      "source": "astrolabe/task_startup.py:385",
+      "source": "astrolabe/config/task_startup.py:385",
       "case_ids": [
         "task.invalid_search_summary_format"
       ]
     },
     {
       "parameter": "search.resume",
-      "source": "astrolabe/task_startup.py:388",
+      "source": "astrolabe/config/task_startup.py:388",
       "case_ids": [
         "task.invalid_search_resume_type",
         "semantic.resume_missing_out_dir",
@@ -726,7 +726,7 @@
     },
     {
       "parameter": "mutator.mutator_terms.candidate.temperature",
-      "source": "astrolabe/backend_startup.py:214",
+      "source": "astrolabe/config/backend_startup.py:214",
       "case_ids": [
         "semantic.selected_mutator_temperature"
       ]

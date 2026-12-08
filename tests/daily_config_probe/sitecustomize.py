@@ -17,9 +17,9 @@ STACK = []
 HEAVY = {"torch", "jax", "pyrosetta", "tensorflow", "alphafold", "alphafold3", "run"}
 STAGES = {
     "astrolabe.startup_validation": {"validate_startup_config": "startup"},
-    "astrolabe.task_startup": {"validate_task_config": "task"},
-    "astrolabe.scoring_startup": {"validate_scoring_settings": "scoring"},
-    "astrolabe.backend_startup": {"validate_backend_settings": "backend"},
+    "astrolabe.config.task_startup": {"validate_task_config": "task"},
+    "astrolabe.config.scoring_startup": {"validate_scoring_settings": "scoring"},
+    "astrolabe.config.backend_startup": {"validate_backend_settings": "backend"},
     "astrolabe.startup_dependencies": {
         "check_startup_dependencies": "dependencies",
         "check_core_runtime_dependencies": "core_dependencies",
@@ -31,6 +31,12 @@ BOMBS = {
     # CLI software catalog reads declarative RNA metadata from these modules.
     "astrolabe.evaluators.base": ["Evaluator.__init__"],
     "astrolabe.evaluators.rna": ["RnaEvaluator.__init__", "_backend_kernel"],
+}
+ALLOWED_EVALUATOR_METADATA = {
+    "astrolabe.evaluators.backend_catalog",
+    "astrolabe.evaluators.rna_backend_catalog",
+    "astrolabe.evaluators.rna_secondary_backends",
+    "astrolabe.evaluators.optimized_backends",
 }
 
 
@@ -97,7 +103,9 @@ class Boundary(importlib.abc.MetaPathFinder):
         if fullname.split(".")[0] in HEAVY:
             emit("forbidden_import", module=fullname)
             raise RuntimeError("DAILY_CONFIG_BOUNDARY: heavy import " + fullname)
-        if fullname.startswith("astrolabe.evaluators.") and fullname not in BOMBS:
+        if (fullname.startswith("astrolabe.evaluators.")
+                and fullname not in BOMBS
+                and fullname not in ALLOWED_EVALUATOR_METADATA):
             emit("forbidden_evaluator_import", module=fullname)
             raise RuntimeError("DAILY_CONFIG_BOUNDARY: evaluator import " + fullname)
         if fullname in STAGES or fullname in BOMBS:

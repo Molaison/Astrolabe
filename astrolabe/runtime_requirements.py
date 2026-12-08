@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any, Iterable
 
-from astrolabe.backend_catalog import get_backend, normalize_initializer_mode
+from astrolabe.evaluators.backend_catalog import get_backend, normalize_initializer_mode
 from astrolabe.component_contracts import (
     PROTENIX_CONSTRAINT_CHECKPOINT_KEY, PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE,
     af3_service_socket, opendde_python_path, protenix_uses_constraint_checkpoint,
@@ -17,7 +17,7 @@ from astrolabe.structure_processors.hole_assets import DIRECT_HOLE_LOSSES, direc
 from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, DSSP_LOSSES, TMSCORE_LOSSES, odesign_tmscore_cache
 from astrolabe.loss_metadata import pyrosetta_loss_types
 from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY, PROPKA_PYTHON_REFERENCE, propka_python_path
-from astrolabe.predocker_config import AUTODOCK_METHODS, fpocket_command, predocker_implementation
+from astrolabe.config.predocker_config import AUTODOCK_METHODS, fpocket_command, predocker_implementation
 from astrolabe.runtime_usage import analyze_runtime_usage
 
 

@@ -23,7 +23,7 @@ from astrolabe.component_contracts import (
     ESMFOLD2_FOLD_OVERRIDES,
 )
 from astrolabe.evaluators.runtime_stages import DirectKernel
-from astrolabe.software_catalog import ESMFOLD2_CCD_REPO, ESMFOLD2_CCD_REVISION, ESMFOLD2_MODEL_REVISIONS
+from astrolabe.config.software_catalog import ESMFOLD2_CCD_REPO, ESMFOLD2_CCD_REVISION, ESMFOLD2_MODEL_REVISIONS
 
 
 _DAEMON_FACTORY = "astrolabe.evaluators.wrappers.esmfold2:daemon_factory"

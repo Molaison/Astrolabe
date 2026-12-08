@@ -7,7 +7,7 @@ from typing import Any
 from filelock import FileLock
 from omegaconf import DictConfig, OmegaConf, open_dict
 
-from astrolabe.backend_catalog import normalize_initializer_mode
+from astrolabe.evaluators.backend_catalog import normalize_initializer_mode
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import register_files
 from astrolabe.evaluators.aggregation import evaluator_aliases
@@ -254,7 +254,7 @@ def parse_arguments(
         args.mutator.enabled_aliases = enabled_aliases
 
     if getattr(args, "predocker", None) is not None:
-        from astrolabe.predocker_config import selected_mutator_predockers
+        from astrolabe.config.predocker_config import selected_mutator_predockers
 
         selected_predockers = selected_mutator_predockers(args, enabled_aliases)
         with open_dict(args.predocker):

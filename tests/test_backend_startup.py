@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from astrolabe.backend_startup import validate_backend_settings
+from astrolabe.config.backend_startup import validate_backend_settings
 
 
 EVALUATORS = (

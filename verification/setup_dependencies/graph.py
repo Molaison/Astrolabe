@@ -129,9 +129,9 @@ def plan_findings(plan, catalog):
 
 
 def collect(root):
-    from astrolabe import software_catalog as catalog
-    from astrolabe.backend_catalog import BACKENDS
-    from astrolabe.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
+    from astrolabe.config import software_catalog as catalog
+    from astrolabe.evaluators.backend_catalog import BACKENDS
+    from astrolabe.config.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
     from scripts import install
     from scripts.installation import container_runtime
     from yaml import safe_load

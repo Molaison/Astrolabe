@@ -14,18 +14,18 @@ from copy import deepcopy
 
 from omegaconf import OmegaConf
 from omegaconf.errors import InterpolationResolutionError, MissingMandatoryValue, OmegaConfBaseException
-from astrolabe.backend_catalog import normalize_initializer_mode
-from astrolabe.backend_startup import validate_backend_settings
-from astrolabe.scoring_startup import validate_scoring_settings
+from astrolabe.evaluators.backend_catalog import normalize_initializer_mode
+from astrolabe.config.backend_startup import validate_backend_settings
+from astrolabe.config.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
 from astrolabe.evaluation_metric_reference import SCALAR_METRICS, inspect_score_expression, parse_score_expression
-from astrolabe.expression_typecheck import BOOLEAN, SCALAR, validate_score_expressions
+from astrolabe.config.expression_typecheck import BOOLEAN, SCALAR, validate_score_expressions
 from astrolabe.loss_config import loss_needs_sample_evidence, loss_parameter_errors
 from astrolabe.loss_metadata import loss_index
 from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation, normalize_membrane_label_selectors, validate_mutator_entropy_cutoff
-from astrolabe.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
-from astrolabe.stage_config import STAGE_EXPRESSIONS, resolve_mutation_num
-from astrolabe.task_startup import validate_task_config
+from astrolabe.config.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
+from astrolabe.config.stage_config import STAGE_EXPRESSIONS, resolve_mutation_num
+from astrolabe.config.task_startup import validate_task_config
 
 
 _INHERITED_STAGE_EXPRESSIONS = {
@@ -831,7 +831,7 @@ def validate_startup_config(
                             elif predocker_enabled is not None and isinstance(predocker_enabled, list) and ref not in predocker_enabled:
                                 errors.append(f"{path}.predocker: disabled predocker alias {ref!r}")
             if family == "predocker":
-                from astrolabe.structure_expressions import parse_structure_expression
+                from astrolabe.config.structure_expressions import parse_structure_expression
                 try:
                     kind = predocker_implementation(kind, resolved)
                     validate_predocker_options(kind, resolved)
@@ -1031,7 +1031,7 @@ def validate_startup_config(
                 errors.append("RFD3 without a post-generator Mutator requires read_sequence_from_sequence_head=true")
         selection = raw.get("reference_selection")
         if selection is not None:
-            from astrolabe.structure_reference_config import ReferenceSelectionConfig
+            from astrolabe.config.structure_reference_config import ReferenceSelectionConfig
             config = ReferenceSelectionConfig.from_raw(resolve(cfg["reference_selection"], "reference_selection"), raw.get("structure_references"))
             if config and config.reference_tmscore.enabled and any(kind == "sequence" for _alias, kind, _unused, _options in active_evaluators):
                 errors.append("reference TM-score selection requires coordinate-producing Evaluators; sequence does not provide coordinates")
@@ -1171,7 +1171,7 @@ def validate_startup_config(
                 )
     _check_stage_metric_references(stages, dependencies, qualified_references, errors,
                                    producer_kinds=reference_kinds)
-    from astrolabe.structure_reference_config import REFERENCE_SCORE_SYMBOLS
+    from astrolabe.config.structure_reference_config import REFERENCE_SCORE_SYMBOLS
     from astrolabe.per_residue_scores import mutator_selector_expression_symbols
     errors.extend(validate_score_expressions(
         stages=stages, expression_terms=expression_values,
@@ -1190,7 +1190,7 @@ def validate_startup_config(
                        if value is None and stages[name].get(field) is not None},
     ))
 
-    from astrolabe.structure_only_startup import validate_structure_only_scores
+    from astrolabe.config.structure_only_startup import validate_structure_only_scores
     errors.extend(validate_structure_only_scores(
         active_evaluators=active_evaluators, active_mutators=active_mutators,
         active_losses=active_losses,

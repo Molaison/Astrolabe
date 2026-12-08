@@ -13,7 +13,7 @@ from astrolabe.stage_transition import (
     TransitionConsistencyGateResult,
     compute_reference_consistency,
 )
-from astrolabe.structure_reference_config import (
+from astrolabe.config.structure_reference_config import (
     ReferenceSelectionConfig,
 )
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping
-from astrolabe.expression_typecheck import parse_expression
+from astrolabe.config.expression_typecheck import parse_expression
 
 
 _CONFIDENCE_LOSSES = frozenset({

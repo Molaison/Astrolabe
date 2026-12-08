@@ -8,7 +8,7 @@ from inspect import signature
 from typing import Callable
 
 from astrolabe.design.operations import OperationOwner
-from astrolabe.expression_typecheck import FunctionSpec
+from astrolabe.config.expression_typecheck import FunctionSpec
 from astrolabe.selectors import backends
 from astrolabe.selectors.backends import SelectorBackend
 

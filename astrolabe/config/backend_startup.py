@@ -743,7 +743,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
         elif kind == 'rhofold':
             asset('checkpoint', required=True, base=child_base)
         elif kind == 'esmfold2':
-            from astrolabe.software_catalog import ESMFOLD2_MODEL_REVISIONS
+            from astrolabe.config.software_catalog import ESMFOLD2_MODEL_REVISIONS
 
             if value('python_bin') not in _MISSING:
                 asset('python_bin', executable=True)

@@ -38,7 +38,7 @@ from astrolabe.evaluators.scores import (
     Scores,
 )
 from astrolabe.evaluators.wrappers.esmfold2 import ESMFold2Runner
-from astrolabe.software_catalog import ESMFOLD2_MODEL_REVISIONS
+from astrolabe.config.software_catalog import ESMFOLD2_MODEL_REVISIONS
 
 
 def _as_array(value: Any) -> np.ndarray:

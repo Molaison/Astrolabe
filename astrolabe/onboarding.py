@@ -25,7 +25,7 @@ from typing import Iterable, Sequence
 
 from astrolabe import __version__, config_dir
 from astrolabe.cli_command_definitions import core_requirements, set_handler
-from astrolabe.software_catalog import (
+from astrolabe.config.software_catalog import (
     SOFTWARE,
     SOFTWARE_PROFILES,
     SoftwareSpec,

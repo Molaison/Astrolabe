@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 
-from astrolabe.backend_startup import validate_backend_settings
+from astrolabe.config.backend_startup import validate_backend_settings
 
 
 _INTERFACE_PAE = {"ipae", "ipae_min", "ipae_minimal", "ipae_max", "ipsae"}

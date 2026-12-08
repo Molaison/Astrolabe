@@ -176,7 +176,7 @@ def construct_evaluators(
 
             try:
                 term_conf = _merge_conf_with_defaults(evaluator_conf, name, conf, alias=alias)
-                from astrolabe.backend_startup import validate_backend_settings
+                from astrolabe.config.backend_startup import validate_backend_settings
 
                 validation_conf = term_conf
                 if name == "protenix" and _protenix_constraint_checkpoint_required(term_conf):

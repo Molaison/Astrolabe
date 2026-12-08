@@ -48,7 +48,7 @@ class BioEmu2Evaluator(Evaluator):
                  initial_cif=None, lag_time_ns=1.0, propagation_steps=1,
                  device="cuda", precision="bf16-mixed", matmul_precision="high",
                  execution_mode="daemon", compile_denoiser=False):
-        from astrolabe.backend_startup import validate_backend_settings
+        from astrolabe.config.backend_startup import validate_backend_settings
 
         errors = validate_backend_settings(
             "evaluator", "bioemu2",

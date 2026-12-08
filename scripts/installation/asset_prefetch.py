@@ -21,7 +21,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from astrolabe.asset_download import download_url, sha256_file, validate_file
-from astrolabe.software_catalog import ESMFOLD2_CCD_REPO, ESMFOLD2_CCD_REVISION
+from astrolabe.config.software_catalog import ESMFOLD2_CCD_REPO, ESMFOLD2_CCD_REVISION
 from installation.software_catalog import SOFTWARE, resolve_software
 
 

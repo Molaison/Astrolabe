@@ -393,7 +393,7 @@ def validate_score_expressions(*, stages, expression_terms, loss_names, oligomer
                                required_loss_parameters=None, loss_result_scopes=None, reference_kinds=None):
     """Traverse effective score consumers and their derived Loss dependencies."""
     from astrolabe.evaluation_metric_reference import score_expression_contract
-    from astrolabe.stage_config import (
+    from astrolabe.config.stage_config import (
         DECISION_EXPRESSION_PREFIXES, DECISION_EXPRESSION_TYPES, STAGE_EXPRESSION_TYPES,
     )
 

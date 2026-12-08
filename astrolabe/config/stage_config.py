@@ -3,7 +3,7 @@
 import math
 
 from astrolabe.mutation_budget import resolve_mutation_num
-from astrolabe.expression_typecheck import BOOLEAN, NUMBER, SCALAR, STRING
+from astrolabe.config.expression_typecheck import BOOLEAN, NUMBER, SCALAR, STRING
 
 STAGE_EXPRESSIONS = frozenset({
     "weighted_score_expression", "acceptance_gate", "acceptance_threshold",

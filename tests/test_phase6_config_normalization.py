@@ -11,7 +11,7 @@ from omegaconf import OmegaConf
 import pytest
 
 from astrolabe import cli
-from astrolabe.environment_plan import plan_environment, selected_configuration
+from astrolabe.config.environment_plan import plan_environment, selected_configuration
 from astrolabe.run_config_lifecycle import (
     build_persisted_run_config,
     prepare_effective_config,
@@ -367,7 +367,7 @@ def test_run_module_helpers_delegate_to_single_lifecycle_boundary():
         "astrolabe.run_config_lifecycle",
         "astrolabe.runtime_usage",
         "astrolabe.runtime_requirements",
-        "astrolabe.environment_plan",
+        "astrolabe.config.environment_plan",
         "astrolabe.startup_validation",
         "astrolabe.cli",
     ],
@@ -381,7 +381,7 @@ importlib.import_module({first_module!r})
 from astrolabe.run_config_lifecycle import resolve_construction_config, prepare_effective_config
 from astrolabe.runtime_usage import analyze_runtime_usage
 from astrolabe.runtime_requirements import task_requirements
-from astrolabe.environment_plan import plan_environment
+from astrolabe.config.environment_plan import plan_environment
 from astrolabe.startup_validation import validate_startup_config
 
 sample = {{"enable_pyrosetta": False}}

@@ -15,7 +15,7 @@ from astrolabe.core import global_config
 from astrolabe.runtime_support import ResourceOwner
 from astrolabe.design.operations import OperationOwner
 from astrolabe.utils.log_events import event_span, log_event
-from astrolabe.predocker_config import (
+from astrolabe.config.predocker_config import (
     merge_predocker_config, predocker_implementation, validate_predocker_options,
 )
 from astrolabe.mutators.state_protocol import (

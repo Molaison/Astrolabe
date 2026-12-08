@@ -24,7 +24,7 @@ _VHH_LOOPS: tuple[str, ...] = ("H1", "H2", "H3")
 _LIGHT_LOOPS: tuple[str, ...] = ("L1", "L2", "L3")
 _SCFV_VHVL_LOOPS: tuple[str, ...] = ("H1", "H2", "H3", "L1", "L2", "L3")
 _SCFV_VLVH_LOOPS: tuple[str, ...] = ("L1", "L2", "L3", "H1", "H2", "H3")
-_FRAMEWORK_HOMOLOGY_DIR = pathlib.Path(__file__).resolve().parents[1] / "data" / "framework_homologies"
+_FRAMEWORK_HOMOLOGY_DIR = pathlib.Path(__file__).resolve().parents[2] / "data" / "framework_homologies"
 
 _LEN_RANGE_RE = re.compile(r"^\d+(?:-\d+)?$")
 

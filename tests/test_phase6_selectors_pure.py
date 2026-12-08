@@ -13,7 +13,7 @@ import pytest
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.utils import ComplexPoses
-from astrolabe.expression_typecheck import ExpressionTypeError
+from astrolabe.config.expression_typecheck import ExpressionTypeError
 from astrolabe.selectors.selection import SelectionContext, Site
 from astrolabe.selectors.utils import (
     SelectorRuntimeContext,

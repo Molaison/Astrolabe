@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
-from astrolabe.backend_catalog import BACKENDS
+from astrolabe.evaluators.backend_catalog import BACKENDS
 
 DEFAULT_REFOLD_BACKENDS = ("af3", "protenix")
 REFOLD_BACKEND_ALIASES = {

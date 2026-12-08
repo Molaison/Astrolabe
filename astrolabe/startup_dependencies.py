@@ -89,7 +89,7 @@ def selector_module_error(module, required_by):
         detail = "module is not discoverable"
     except (ImportError, ValueError, OSError) as exc:
         detail = str(exc)
-    from astrolabe.software_catalog import SOFTWARE
+    from astrolabe.config.software_catalog import SOFTWARE
 
     recipe = SOFTWARE[module].asset_source if module in SOFTWARE else "Supply the Astrolabe CPU package dependencies."
     return (
@@ -225,7 +225,7 @@ def check_startup_dependencies(cfg: dict, *, timeout: float = 5.0) -> Path | Non
     from astrolabe.structure_processors.ph_protocol import propka_python_path
     from astrolabe.structure_processors.propka_runtime import probe_propka_python
     from astrolabe.evaluators.rna_secondary_backends import RNA_SECONDARY_MODULES, selected_rna_secondary_backends
-    from astrolabe.software_catalog import SOFTWARE
+    from astrolabe.config.software_catalog import SOFTWARE
 
     wyman_paths = {}
     terms = (cfg.get("loss") or {}).get("loss_terms") or {}

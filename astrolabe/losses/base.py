@@ -29,7 +29,7 @@ from astrolabe.core.runtime_context import (
 from astrolabe.evaluation_metric_reference import (
     EvaluatorMetricReferenceError, parse_score_expression,
 )
-from astrolabe.expression_typecheck import parse_expression
+from astrolabe.config.expression_typecheck import parse_expression
 from astrolabe.evaluators.evidence import resolve_evaluation_scalar
 from astrolabe.evaluators.contract import Metric, SampleKey
 from astrolabe.evaluators.scores import ScoreObservation, ScoreOrigin, Scores
@@ -46,7 +46,7 @@ from astrolabe.score_contributions import (
 from astrolabe.selectors.backends import HOLE
 from astrolabe.selectors.frozen_reference import frozen_references_active
 from astrolabe.selectors.spec import SAMPLE
-from astrolabe.stage_config import expression_text
+from astrolabe.config.stage_config import expression_text
 from astrolabe.selectors.utils import selector_backends
 from astrolabe.utils.log_events import event_span, summarize_event_items
 

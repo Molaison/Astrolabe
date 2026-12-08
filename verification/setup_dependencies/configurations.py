@@ -214,7 +214,7 @@ def _declared_aliases(cfg) -> dict[str, list[str]]:
 
 
 def _alias_findings(path: str, cfg, plan: dict, aliases: dict) -> list[dict]:
-    from astrolabe.backend_catalog import BACKENDS
+    from astrolabe.evaluators.backend_catalog import BACKENDS
     from astrolabe.component_config import merge_component_config
 
     catalog = {
@@ -266,8 +266,8 @@ def _missing_layer_fields(expected: dict, actual: dict, prefix: str = "") -> lis
 def _evaluate_setup(root: Path, path: str, raw: dict, case: SetupCase, receipt: dict) -> list[dict]:
     from omegaconf import OmegaConf
 
-    from astrolabe import software_catalog
-    from astrolabe.environment_plan import plan_environment, selected_configuration
+    from astrolabe.config import software_catalog
+    from astrolabe.config.environment_plan import plan_environment, selected_configuration
     from astrolabe.runtime_requirements import task_requirements
     from .graph import plan_findings
 

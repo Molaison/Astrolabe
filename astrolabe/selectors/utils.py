@@ -27,7 +27,7 @@ from astrolabe.core.runtime_context import (
 from astrolabe.selectors.registry import SelectorRegistry
 from astrolabe.selectors.selection import Selection, SelectionContext
 from astrolabe.selectors.spec import resolve_selector_spec, selector_expression
-from astrolabe.expression_typecheck import (
+from astrolabe.config.expression_typecheck import (
     INTEGER, MAPPING, NONE, NUMBER, SELECTION, SEQUENCE, STRING, ExpressionChecker,
     ExpressionContract, parse_expression, source_function_spec,
 )

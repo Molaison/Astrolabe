@@ -21,7 +21,7 @@ from astrolabe.mutator_config import (
     ProposalBatchConfig, legacy_mutator_selectors,
     mutator_implementation, mutator_position_selector,
 )
-from astrolabe.predocker_config import (
+from astrolabe.config.predocker_config import (
     merge_predocker_config, predocker_implementation, referenced_predockers, vina_trajectory_assets,
 )
 from .runtime import ContractConflict, RecoveryDataUnavailable
