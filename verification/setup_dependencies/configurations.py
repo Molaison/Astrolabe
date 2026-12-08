@@ -215,7 +215,7 @@ def _declared_aliases(cfg) -> dict[str, list[str]]:
 
 def _alias_findings(path: str, cfg, plan: dict, aliases: dict) -> list[dict]:
     from astrolabe.evaluators.backend_catalog import BACKENDS
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
 
     catalog = {
         (backend.component, alias.lower()): backend.software

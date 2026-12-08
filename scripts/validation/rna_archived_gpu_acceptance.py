@@ -122,7 +122,7 @@ def _compose_archived_config(out_dir: Path) -> Any:
 
 def _archive_profile(cfg: Any) -> dict[str, Any]:
     from omegaconf import OmegaConf
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
 
     af3 = merge_component_config(
         cfg.evaluator, "alphafold3", cfg.evaluator.evaluator_terms.Alphafold3,

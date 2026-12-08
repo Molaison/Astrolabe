@@ -412,7 +412,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
         return [f'{root}: expected a mapping of resolved backend settings']
     cfg = options
     served_opendde = False
-    from astrolabe.component_contracts import component_ownership_errors, normalize_evaluator_options
+    from astrolabe.core.component_contracts import component_ownership_errors, normalize_evaluator_options
 
     if family == 'evaluator':
         try:

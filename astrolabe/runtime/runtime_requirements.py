@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from astrolabe.evaluators.backend_catalog import get_backend, normalize_initializer_mode
-from astrolabe.component_contracts import (
+from astrolabe.core.component_contracts import (
     PROTENIX_CONSTRAINT_CHECKPOINT_KEY, PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE,
     af3_service_socket, opendde_python_path, protenix_uses_constraint_checkpoint,
 )

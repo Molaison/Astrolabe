@@ -82,7 +82,7 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
     from omegaconf import OmegaConf
     from omegaconf.errors import OmegaConfBaseException
 
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
     from astrolabe.mutator_config import MUTATOR_DEFAULTS
     from astrolabe.config.predocker_config import merge_predocker_config
 

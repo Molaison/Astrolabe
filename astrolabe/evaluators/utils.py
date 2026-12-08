@@ -119,7 +119,7 @@ def _merge_conf_with_defaults(
     *,
     alias: str,
 ):
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
 
     try:
         evaluator_name = {"mol-1": "mol1"}.get(evaluator_name, evaluator_name)
@@ -250,7 +250,7 @@ def _build_alphafold3_evaluator(
     oligo_names,
     evaluator_conf,
 ):
-    from astrolabe.component_contracts import af3_service_socket
+    from astrolabe.core.component_contracts import af3_service_socket
     from astrolabe.evaluators.alphafold3 import AlphaFold3Evaluator
     from astrolabe.evaluators.wrappers.alphafold3 import alphafold3_setup
     from astrolabe.evaluators.af3_featurisation_settings import featurisation_environment
@@ -370,7 +370,7 @@ def _esmfold_kwargs_from_config(config) -> dict[str, typing.Any]:
 
 
 def _esmfold2_kwargs_from_config(config) -> dict[str, typing.Any]:
-    from astrolabe.component_contracts import esmfold2_arguments
+    from astrolabe.core.component_contracts import esmfold2_arguments
 
     if config is None:
         return {}
@@ -567,7 +567,7 @@ def _build_protenix_evaluator(
 
 
 def _protenix_constraint_checkpoint_required(options):
-    from astrolabe.component_contracts import protenix_uses_constraint_checkpoint
+    from astrolabe.core.component_contracts import protenix_uses_constraint_checkpoint
 
     input_factory = resolve_runtime_context().input_factory
     return protenix_uses_constraint_checkpoint(
@@ -579,8 +579,8 @@ def _protenix_constraint_checkpoint_required(options):
 
 
 def _protenix_constraint_config(evaluator_conf, options):
-    from astrolabe.component_config import merge_component_config
-    from astrolabe.component_contracts import PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE
+    from astrolabe.config.component_config import merge_component_config
+    from astrolabe.core.component_contracts import PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE
 
     selected = OmegaConf.to_container(options, resolve=False)
     selected.update(model_name="protenix_base_constraint_v0.5.0",

@@ -7,7 +7,7 @@ from omegaconf import OmegaConf
 import pytest
 
 from astrolabe.evaluators.backend_catalog import BACKENDS, get_backend, normalize_initializer_mode
-from astrolabe.component_config import _declared_backend_defaults
+from astrolabe.config.component_config import _declared_backend_defaults
 from astrolabe.config.environment_plan import plan_environment
 from astrolabe.config.loss_metadata import loss_index, pyrosetta_loss_types
 from astrolabe.config.predocker_config import SMALL_MOLECULE_METHODS

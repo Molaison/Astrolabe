@@ -342,7 +342,7 @@ class OwnedAF3:
         require_private_evaluator_owner(self.service_settings.adaptive.enabled
                                         or self.service_settings.concurrency_mode == "resident",
                                         environment=gpu_environment)
-        from astrolabe.component_config import merge_component_config
+        from astrolabe.config.component_config import merge_component_config
 
         owner = merge_component_config(cfg.evaluator, "alphafold3", {}, family="evaluator")
         self.environment = dict(gpu_environment)

@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from astrolabe.component_contracts import ESMFOLD2_DEFAULT_MODEL, ESMFOLD2_FAST_MODEL
+from astrolabe.core.component_contracts import ESMFOLD2_DEFAULT_MODEL, ESMFOLD2_FAST_MODEL
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.folding_input import ProteinChain
 from astrolabe.core.protomer_config_parser import ProtomerTypes

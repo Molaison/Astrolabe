@@ -116,7 +116,7 @@ def _prepare(
     from astrolabe.design.beam.protein_beam import load_config
 
     cfg = load_config(public_root / plan["cases"][0]["config"])
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
     af3 = merge_component_config(cfg.evaluator, "alphafold3", None, family="evaluator")
     science = {
         "max_evaluations": int(cfg.protein_beam.max_evaluations),

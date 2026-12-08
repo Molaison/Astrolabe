@@ -404,7 +404,7 @@ def _select_protenix_model_name(raw: Mapping[str, Any]) -> str:
 
 
 def _normalize_protenix_configs(configs: Any, *, request_derived: bool = False) -> Any:
-    from astrolabe.component_contracts import component_ownership_errors, normalize_evaluator_options
+    from astrolabe.core.component_contracts import component_ownership_errors, normalize_evaluator_options
 
     raw = normalize_evaluator_options("protenix", _as_plain_mapping(configs), path="protenix")
     errors = component_ownership_errors("evaluator", "protenix", raw, path="protenix", runtime=True)

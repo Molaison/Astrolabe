@@ -543,7 +543,7 @@ def _validate_rna_af3_context(effective) -> dict[str, str]:
     """Keep parent source/asset manifests within their attested local context."""
     import os
     import sys
-    from astrolabe.component_contracts import af3_service_socket
+    from astrolabe.core.component_contracts import af3_service_socket
     from astrolabe.evaluators.utils import _execution_controls
     from astrolabe.runtime.model_daemon import DaemonSpec
     from astrolabe.model_execution import execution_directory
@@ -602,7 +602,7 @@ def _rna_selection_projection(
     This copy exists only while computing scientific and asset identities. It
     never replaces or writes the configuration used to construct native models.
     """
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
     from omegaconf import OmegaConf, open_dict
 
     # Every factory resolves against the original root. Resolve all selected
@@ -1531,7 +1531,7 @@ def _execution_selection(cfg):
 
 def _validate_static_inputs(cfg, *, bivalent):
     """Check native RNA inputs without initializing sequences or models."""
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
 
     _validate_sequence_statements({name: statement for name, statement in cfg.seqs.items()
                                    if not bivalent or name != "A"})
@@ -1646,7 +1646,7 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
         legacy_search["archived_start"] = archived_start
 
     from omegaconf import OmegaConf, open_dict
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
 
     with open_dict(translated):
         translated.seed = repeat.seed

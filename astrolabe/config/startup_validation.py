@@ -17,7 +17,7 @@ from omegaconf.errors import InterpolationResolutionError, MissingMandatoryValue
 from astrolabe.evaluators.backend_catalog import normalize_initializer_mode
 from astrolabe.config.backend_startup import validate_backend_settings
 from astrolabe.config.scoring_startup import validate_scoring_settings
-from astrolabe.component_config import merge_component_config
+from astrolabe.config.component_config import merge_component_config
 from astrolabe.evaluators.evaluation_metric_reference import SCALAR_METRICS, inspect_score_expression, parse_score_expression
 from astrolabe.config.expression_typecheck import BOOLEAN, SCALAR, validate_score_expressions
 from astrolabe.config.loss_config import loss_needs_sample_evidence, loss_parameter_errors
@@ -711,7 +711,7 @@ def validate_startup_config(
                     merged_cfg = merge_component_config(section_cfg, (base_kind,), selected_term_cfg, resolve=resolve_environment, family="evaluator")
                     resolved = OmegaConf.to_container(merged_cfg, resolve=resolve_environment)
                     if raw_kind == "protenix" and resolve_environment:
-                        from astrolabe.component_contracts import (
+                        from astrolabe.core.component_contracts import (
                             PROTENIX_CONSTRAINT_CHECKPOINT_KEY, protenix_uses_constraint_checkpoint,
                         )
 

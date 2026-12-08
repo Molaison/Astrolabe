@@ -5132,7 +5132,7 @@ def main(argv: list[str] | None = None) -> int:
     ]
     runner_opendde_python = None
     if default_opendde_python and "GH_OPENDDE_PYTHON" in provided_env:
-        from astrolabe.component_contracts import opendde_python_path
+        from astrolabe.core.component_contracts import opendde_python_path
 
         runner_opendde_python = opendde_python_path(provided_env["GH_OPENDDE_PYTHON"])
         if runner_opendde_python is None:

@@ -86,7 +86,7 @@ def _batch_settings(mutator):
 
 
 def open_trajectory(cfg, run_module):
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
     from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields
 
     mutator = cfg.mutator
@@ -263,7 +263,7 @@ def _dependency_versions():
 
 
 def _native_evaluator_assets(args):
-    from astrolabe.component_contracts import af3_service_socket
+    from astrolabe.core.component_contracts import af3_service_socket
     from astrolabe.evaluators.utils import _execution_controls, _merge_conf_with_defaults
     from .configured_refinement import _model_component_assets
     from .portable_native_builder import _runtime_package_records, _selected_evaluator_assets
@@ -292,7 +292,7 @@ def _native_evaluator_assets(args):
 
 
 def _scientific_contract(args, run_module):
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
     from astrolabe.run_config_lifecycle import build_persisted_run_config
     from .portable_native_builder import content_manifest, source_manifest
     from .types import key_for

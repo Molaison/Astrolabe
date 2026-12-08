@@ -372,7 +372,7 @@ class RemoteModelRunner:
     extract_embeddings = ModelRunner.extract_embeddings
 
     def __init__(self, config):
-        from astrolabe.component_contracts import af3_service_socket
+        from astrolabe.core.component_contracts import af3_service_socket
 
         self._socket = af3_service_socket(config.service_socket)
         self._opaque_rpc = bool(getattr(config, "service_opaque_rpc", False))
@@ -776,7 +776,7 @@ from astrolabe.evaluators.af3_featurisation_settings import (
 
 
 def alphafold3_setup(config):
-    from astrolabe.component_contracts import af3_service_socket
+    from astrolabe.core.component_contracts import af3_service_socket
     from astrolabe.evaluators.runtime_stages import configured_device_hint
 
     _configure_refstructure_env(config)

@@ -17,7 +17,7 @@ from typing import Any
 import warnings
 
 
-from astrolabe.component_contracts import (
+from astrolabe.core.component_contracts import (
     ESMFOLD2_DEFAULT_MODEL,
     ESMFOLD2_FAST_MODEL,
     ESMFOLD2_FOLD_OVERRIDES,
@@ -306,7 +306,7 @@ def _resolve_native_fold_options(options: dict[str, Any], native_fold, *, native
 
 
 def _validate_scientific_knobs(options: dict[str, Any]) -> None:
-    from astrolabe.component_contracts import esmfold2_request_errors
+    from astrolabe.core.component_contracts import esmfold2_request_errors
 
     errors = esmfold2_request_errors(options, path="evaluator.esmfold2")
     if errors:
@@ -919,7 +919,7 @@ class ESMFold2Runner:
 
     @classmethod
     def from_config(cls, config: Any) -> "ESMFold2Runner":
-        from astrolabe.component_contracts import esmfold2_arguments, normalize_evaluator_options
+        from astrolabe.core.component_contracts import esmfold2_arguments, normalize_evaluator_options
 
         if hasattr(config, "items"):
             container = dict(config)

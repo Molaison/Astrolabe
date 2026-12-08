@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from omegaconf import OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 
-from astrolabe.component_config import merge_component_config
+from astrolabe.config.component_config import merge_component_config
 from astrolabe.config.loss_config import (
     SAMPLE_SELECTOR_LOSSES, STRUCTURE_SELECTOR_LOSSES, TMSCORE_LOSSES,
     resolve_sample_loss_selectors, resolve_structure_loss_selectors, resolve_tmscore_selectors,

@@ -1094,7 +1094,7 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     evaluator_kind = str(evaluator_term.get("_type", "")).strip().lower()
     sample_options = None
     if evaluator_kind == "boltz":
-        from astrolabe.component_config import merge_component_config
+        from astrolabe.config.component_config import merge_component_config
 
         sample_options = merge_component_config(
             evaluator_section, ("boltz",), evaluator_term, family="evaluator", resolve=False,
@@ -1426,7 +1426,7 @@ def _validate_static_preflight(run_module: Any, args: Any):
         term = _plain_mapping(terms.get(alias))
         kind = str(term.get("_type", "")).lower()
         if kind == "dplm":
-            from astrolabe.component_config import merge_component_config
+            from astrolabe.config.component_config import merge_component_config
             effective = merge_component_config(mutator, ("DPLM",), terms[alias])
             if effective.get("response_cache", True):
                 raise ValueError("durable DPLM requires response_cache=false; shared disk queue is live-only")

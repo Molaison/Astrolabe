@@ -12,8 +12,8 @@ import json
 from omegaconf import OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 
-from astrolabe.component_config import merge_component_config
-from astrolabe.component_contracts import INFERENCE_FIELDS
+from astrolabe.config.component_config import merge_component_config
+from astrolabe.core.component_contracts import INFERENCE_FIELDS
 from astrolabe.configuration import (
     SearchAlgorithm, selects_proposal_only, validate_execution_selection,
 )

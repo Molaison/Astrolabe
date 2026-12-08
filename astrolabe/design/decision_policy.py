@@ -59,7 +59,7 @@ def validate_rejection_penalty(cfg) -> RejectionPenalty:
 
 
 def _validate_rejection_supply(cfg):
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
     from astrolabe.mutator_config import (
         MUTATOR_DEFAULTS, ProposalBatchConfig, effective_mutator_fields,
         is_sequence_proposal_selector, legacy_mutator_selectors,

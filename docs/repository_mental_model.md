@@ -386,7 +386,7 @@ at selection; the merger rejects a missing declared block instead of accepting
 alias options alone.
 See the [component layout and merge order](developer_guide.md#component-default-layout).
 
-`component_config.merge_component_config` merges defaults and an alias before
+`astrolabe.config.component_config.merge_component_config` merges defaults and an alias before
 resolving its interpolations into an independent snapshot. That is appropriate
 for initialization settings, not for live scientific state. A config expression
 referencing a mutable count does not become a proposal-time dependency after

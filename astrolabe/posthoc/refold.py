@@ -906,7 +906,7 @@ def _selected_refold_config(cfg: Any, backend: str, *, for_setup=False) -> dict[
     key = _backend_config_key(backend)
     if backend in refold_backends.DEFAULT_REFOLD_BACKENDS:
         return _load_eval_subcfg(cfg, key, for_setup=for_setup)
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
 
     section = cfg.get("evaluator")
     if not OmegaConf.is_dict(section):

@@ -49,7 +49,7 @@ def initialization_options(evaluator_conf):
 def validate_independent_plan(plan, seed):
     if seed is None:
         return
-    from astrolabe.component_contracts import af3_service_socket
+    from astrolabe.core.component_contracts import af3_service_socket
     from astrolabe.model_execution import execution_mode
     for alias, name, _factory, conf in plan:
         if name not in _INDEPENDENT_IMPORTS:

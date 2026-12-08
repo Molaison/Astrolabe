@@ -600,7 +600,7 @@ decision Metropolis acceptance，不能和 backend sampling temperature 合并�
 可变位点重新计算并应用 selector/cap。不要在 wrapper 再解释百分比、重复乘权重，
 或通过初始化时解析 interpolation 来传递动态数量。
 
-新增/修改 evaluator 控制时，先更新 `component_contracts.py` 的公共名和原生名
+新增/修改 evaluator 控制时，先更新 `astrolabe/core/component_contracts.py` 的公共名和原生名
 映射，再走 `merge_component_config`；普通 factory 和独立 service 都要经过这个
 边界。禁止把供应商完整训练配置复制进公共 defaults。配置规则的入口是根目录
 `AGENTS.md` 与 [ownership contract](repository_mental_model.md#configuration-and-mutation-ownership)。

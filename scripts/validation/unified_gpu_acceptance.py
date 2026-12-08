@@ -726,7 +726,7 @@ def _digest_config(cfg: Any) -> dict[str, Any]:
         allow_nan=False,
         default=_json_default,
     ).encode("utf-8")
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
 
     term = merge_component_config(
         cfg.evaluator, "alphafold3", cfg.evaluator.evaluator_terms.Alphafold3,

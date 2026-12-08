@@ -405,7 +405,7 @@ def _validate_scenario(
                 f"{scenario}/{job_id} lacks completed CLI provenance"
             )
         final = receipt.final_config
-        from astrolabe.component_config import merge_component_config
+        from astrolabe.config.component_config import merge_component_config
         from omegaconf import OmegaConf
 
         evaluator_config = OmegaConf.create(final).evaluator

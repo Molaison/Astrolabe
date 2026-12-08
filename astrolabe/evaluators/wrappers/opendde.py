@@ -318,7 +318,7 @@ class OpenDDERunner:
 
     @classmethod
     def from_config(cls, conf: Any) -> "OpenDDERunner":
-        from astrolabe.component_contracts import opendde_python_path
+        from astrolabe.core.component_contracts import opendde_python_path
 
         def get(name: str, default: Any = None) -> Any:
             if conf is None:

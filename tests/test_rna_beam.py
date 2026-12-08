@@ -126,7 +126,7 @@ def _install_fake_rna_components(
 ):
     from astrolabe.core import global_config
     from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
-    import astrolabe.component_config as component_config
+    import astrolabe.config.component_config as component_config
     import astrolabe.evaluators.utils as evaluator_utils
     import astrolabe.mutators.base as mutator_base
     import astrolabe.utils.base as utils_base

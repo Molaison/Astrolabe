@@ -126,7 +126,7 @@ def validate_evaluator_provider(backend, options):
     from astrolabe.runtime.model_daemon import DaemonSpec
 
     if backend == "esmfold2":
-        from astrolabe.component_contracts import ESMFOLD2_DEFAULT_MODEL
+        from astrolabe.core.component_contracts import ESMFOLD2_DEFAULT_MODEL
 
         validate_staged_esmfold2_provider(options.get("model_name") or ESMFOLD2_DEFAULT_MODEL, options)
         return

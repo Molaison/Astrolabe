@@ -210,7 +210,7 @@ class ExplicitCoreEvaluation:
             seeds = sample_seeds(self.rng_seeds[0], num_samples)
             expected = tuple(SampleKey(f"Sample_{index}", seed) for index, seed in enumerate(seeds))
         elif self.schema == _RF3_SCHEMA:
-            from astrolabe.component_contracts import INFERENCE_FIELDS
+            from astrolabe.core.component_contracts import INFERENCE_FIELDS
             from astrolabe.evaluators.rf3 import RoseTTAFold3Evaluator
 
             if not isinstance(evaluator, RoseTTAFold3Evaluator):

@@ -36,7 +36,7 @@ def predocker_implementation(kind, options):
 
 
 def merge_predocker_config(section, term, *, resolve=True):
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
 
     kind = str(term.get("_type", "")).strip()
     implementation = predocker_implementation(kind, term)
@@ -95,7 +95,7 @@ def referenced_predockers(chains):
 
 def selected_mutator_predockers(cfg, aliases):
     """Resolve only predocker references, not paths/weights in these mutators."""
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
     from astrolabe.mutator_config import MUTATOR_DEFAULTS
 
     chains = []

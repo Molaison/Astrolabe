@@ -211,7 +211,7 @@ def select_dplm_alias(section, initializer):
 
 def dplm_runner_configuration(cfg, *, resolve=False):
     """Compose only the chosen DPLM settings, using the shared config merger."""
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
 
     initializer = cfg["initializer"]
     section = cfg.get("mutator") or {}

@@ -13,7 +13,7 @@ from astrolabe.config.config_merge import merge_configs
 @lru_cache(maxsize=4)
 def _declared_backend_defaults(family):
     """Read the same backend inventory Hydra composes, without loading models."""
-    directory = Path(__file__).resolve().parents[1] / "config" / "components"
+    directory = Path(__file__).resolve().parents[2] / "config" / "components"
     manifest = OmegaConf.load(directory / f"{family}.yaml")
     prefix = f"{family}/"
     return {
@@ -49,7 +49,7 @@ def merge_component_config(section, default_keys, override, *, resolve=True, fam
     def disposable_layer(value):
         raw = OmegaConf.to_container(value, resolve=False) if OmegaConf.is_config(value) else value
         if family == "evaluator" and isinstance(raw, Mapping):
-            from astrolabe.component_contracts import normalize_evaluator_options
+            from astrolabe.core.component_contracts import normalize_evaluator_options
 
             raw = normalize_evaluator_options(kind, raw, path=f"evaluator.{kind}")
         return OmegaConf.create(raw)

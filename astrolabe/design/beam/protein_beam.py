@@ -253,7 +253,7 @@ def _beam_settings(cfg):
 
 def validate_config(cfg):
     from omegaconf import OmegaConf
-    from astrolabe.component_config import merge_component_config
+    from astrolabe.config.component_config import merge_component_config
     from astrolabe.mutator_config import (
         MUTATOR_DEFAULTS, effective_mutator_fields, mpnn_mutator_variant,
         mutator_implementation,

@@ -24,8 +24,8 @@ def resident_mode(config):
 def load_service_config(path):
     """Use the same inherited AF3 settings as clients, or a legacy mapping."""
     from omegaconf import OmegaConf
-    from astrolabe.component_config import merge_component_config
-    from astrolabe.component_contracts import normalize_evaluator_options
+    from astrolabe.config.component_config import merge_component_config
+    from astrolabe.core.component_contracts import normalize_evaluator_options
     config = OmegaConf.load(path)
     if "defaults" in config or "evaluator" in config:
         from astrolabe.configuration import load_composed_config as load_config

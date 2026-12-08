@@ -29,7 +29,7 @@ from astrolabe.mutators.utils import (
     mutation_output_supports_sampling_probs,
 )
 from omegaconf import OmegaConf
-from astrolabe.component_config import merge_component_config
+from astrolabe.config.component_config import merge_component_config
 
 
 class Mutator:
