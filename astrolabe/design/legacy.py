@@ -22,12 +22,11 @@ import re
 import threading
 from typing import Any, Literal
 
-from astrolabe.core import global_config
 from astrolabe.core.chain_resolution import chain_ids_for_oligo
+from astrolabe.core.runtime_context import resolve_runtime_context
 
-# Temporary shared owner seam until the main thread moves this lock to a small
-# ``design.owner`` module.  Using the Runtime RLock directly prevents lock-order
-# inversion between random-state continuation and legacy scientific state.
+# Using the Runtime RLock directly prevents lock-order inversion between
+# random-state continuation and legacy scientific state.
 from .owner import SCIENTIFIC_OWNER as _LEGACY_OWNER
 from .reference_codecs import (
     UnsupportedLegacyState,
@@ -36,7 +35,9 @@ from .reference_codecs import (
     _TOPOLOGY_CODEC,
     _blob_record,
     _canonical_metadata,
+    _chemical_payload,
     _decode_chemical,
+    _segment_type,
 )
 from .store import DataStore
 from .types import (
@@ -50,29 +51,6 @@ from .types import (
     key_for,
     make_candidate,
     make_system,
-)
-
-_SNAPSHOT_CONSTANTS = frozenset(
-    {
-        "binding_site",
-        "chai_restraints",
-        "covalent_bonds",
-        "cyclization",
-        "dynamic_binding_site",
-        "dynamic_binding_site_enabled",
-        "enable_pyrosetta",
-        "initial_temperature",
-        "ligand_resnames",
-        "nonstandard_aliases",
-        "num_tokens",
-        "out_dir",
-        "per_residue_scores",
-        "protenix_constraint",
-        "skip_complex_poses",
-        "structure_references",
-        "use_metropolis_acceptance",
-        "user_ccd",
-    }
 )
 
 
@@ -158,12 +136,22 @@ _RUNTIME_PATHS = {
     "use_metropolis_acceptance": ("decision_policy", "use_metropolis_acceptance"),
     "user_ccd": ("nonstandard_residues", "custom_ccd"),
 }
+_SNAPSHOT_CONSTANTS = frozenset(_RUNTIME_PATHS) - {"protomers", "segment_manager", "segments"}
+_SNAPSHOT_VARIABLES = (
+    "step",
+    "ignored_complexes",
+    "negative_design_complexes",
+    "mutation_num",
+    "pore_bottleneck_activation_index",
+)
 
 
-def _require_initialized(name: str, default: Any = None) -> Any:
+def _require_initialized(
+    name: str, default: Any = None, *, runtime_context: Any = None
+) -> Any:
     try:
         owner, attribute = _RUNTIME_PATHS[name]
-        return getattr(getattr(global_config, owner), attribute)
+        return getattr(getattr(resolve_runtime_context(runtime_context), owner), attribute)
     except (KeyError, AttributeError, RuntimeError):
         return default
 
@@ -171,9 +159,11 @@ def _require_initialized(name: str, default: Any = None) -> Any:
 def _protomerize_assemblies(
     assemblies: Sequence[str] | None,
     protomers: Mapping[str, Any],
+    *,
+    runtime_context: Any = None,
 ) -> tuple[str, ...]:
     if assemblies is None:
-        configured = _require_initialized("num_tokens", None)
+        configured = _require_initialized("num_tokens", None, runtime_context=runtime_context)
         if isinstance(configured, Mapping) and configured:
             assemblies = tuple(str(name) for name in configured)
         else:
@@ -192,43 +182,6 @@ def _protomerize_assemblies(
     return normalized
 
 
-def _segment_type(segment: Any) -> tuple[str, Literal["protein", "rna", "dna", "chemical"]]:
-    type_name = getattr(getattr(segment, "type", None), "name", None)
-    if type_name == "PROTEIN":
-        return "p", "protein"
-    if type_name == "RNA":
-        return "r", "rna"
-    if type_name == "DNA":
-        return "d", "dna"
-    if type_name in {"SMILES", "CCD"}:
-        return str(getattr(segment.type, "value", type_name)), "chemical"
-    raise UnsupportedLegacyState(
-        f"unsupported legacy segment type {getattr(segment, 'type', None)!r}"
-    )
-
-
-def _chemical_payload(segment: Any) -> dict[str, Any]:
-    type_name = getattr(getattr(segment, "type", None), "name", None)
-    if type_name not in {"SMILES", "CCD"}:
-        raise UnsupportedLegacyState(f"segment is not a supported chemical: {type_name!r}")
-    if not isinstance(getattr(segment, "sequence", None), str):
-        raise UnsupportedLegacyState(
-            "legacy chemical metadata must be an explicit SMILES/CCD string; "
-            f"got {type(getattr(segment, 'sequence', None)).__name__}"
-        )
-    if not segment.sequence:
-        raise UnsupportedLegacyState("legacy chemical value cannot be empty")
-    return {
-        "schema": "astrolabe.legacy.chemical/v1",
-        "kind": type_name.lower(),
-        "value": segment.sequence,
-        "is_fixed": bool(getattr(segment, "is_fixed", True)),
-        "initialized_from_random": bool(
-            getattr(segment, "initialized_from_random", False)
-        ),
-    }
-
-
 def _deduplicated_variables(
     protomers: Mapping[str, Any],
     segments: Mapping[str, Any],
@@ -241,7 +194,7 @@ def _deduplicated_variables(
         segment = segments.get(name)
         if segment is None:
             raise UnsupportedLegacyState(
-                f"configured segment {name!r} is absent from global_config.design_state.segments"
+                f"configured segment {name!r} is absent from runtime design_state.segments"
             )
         if id(segment) not in seen_ids:
             seen_ids.add(id(segment))
@@ -271,47 +224,69 @@ def _deduplicated_variables(
             if candidate_segment is segment
         )
         _, kind = _segment_type(segment)
-        variables.append(
-            LegacyVariable(
-                identity=identity,
-                segment_name=str(first_name),
-                aliases=aliases,
-                kind=kind,
-            )
-        )
+        variables.append(LegacyVariable(identity, str(first_name), aliases, kind))
     return tuple(variables)
 
 
-def _validate_variable_topology(protomers, segments, variables, assemblies) -> bool:
-    declared = [variable for variable in variables
-                if getattr(segments[variable.segment_name], "length_bounds", None) is not None]
+def _validate_variable_topology(
+    protomers, segments, variables, assemblies, *, runtime_context: Any = None
+) -> bool:
+    declared = [
+        variable for variable in variables
+        if getattr(segments[variable.segment_name], "length_bounds", None) is not None
+    ]
     if not declared:
         return False
     if len(declared) != 1 or len(variables) != 2 or len(protomers) != 2:
-        raise UnsupportedLegacyState("variable length requires one protein and one fixed single-CCD ligand")
+        raise UnsupportedLegacyState(
+            "variable length requires one protein and one fixed single-CCD ligand"
+        )
     variable = declared[0]
     segment = segments[variable.segment_name]
-    owners = [protomer for protomer in protomers.values()
-              for name in protomer.components if segments[name] is segment]
-    if (variable.kind != "protein" or segment.is_fixed or segment.ptm_dict
-            or len(owners) != 1 or len(owners[0].components) != 1
-            or getattr(owners[0], "_locked_positions", ())
-            or getattr(owners[0], "_homology", {})
-            or not set(segment.sequence) <= set("ACDEFGHIKLMNPQRSTVWY")):
-        raise UnsupportedLegacyState("variable length requires one unshared, unlocked, unmodified canonical protein segment without homology")
+    owners = [
+        protomer for protomer in protomers.values()
+        for name in protomer.components if segments[name] is segment
+    ]
+    if (
+        variable.kind != "protein"
+        or segment.is_fixed
+        or segment.ptm_dict
+        or len(owners) != 1
+        or len(owners[0].components) != 1
+        or getattr(owners[0], "_locked_positions", ())
+        or getattr(owners[0], "_homology", {})
+        or not set(segment.sequence) <= set("ACDEFGHIKLMNPQRSTVWY")
+    ):
+        raise UnsupportedLegacyState(
+            "variable length requires one unshared, unlocked, unmodified canonical protein segment without homology"
+        )
     ligand = next(item for item in variables if item is not variable)
     ligand_segment = segments[ligand.segment_name]
-    if (ligand.kind != "chemical" or getattr(ligand_segment.type, "name", "") != "CCD"
-            or not ligand_segment.is_fixed
-            or re.fullmatch(r"[A-Za-z0-9]+", ligand_segment.sequence) is None
-            or any(len(protomer.components) != 1 for protomer in protomers.values())):
-        raise UnsupportedLegacyState("variable length requires a fixed single-CCD ligand target")
-    if (len(assemblies) != 1 or len(assemblies[0]) != 2
-            or set(assemblies[0]) != set(protomers)):
-        raise UnsupportedLegacyState("variable length requires exactly one physical occurrence of protein and ligand")
-    if (_require_initialized("covalent_bonds", None)
-            or _require_initialized("cyclization", None)):
-        raise UnsupportedLegacyState("variable length does not support covalent bonds or cyclization")
+    if (
+        ligand.kind != "chemical"
+        or getattr(ligand_segment.type, "name", "") != "CCD"
+        or not ligand_segment.is_fixed
+        or re.fullmatch(r"[A-Za-z0-9]+", ligand_segment.sequence) is None
+        or any(len(protomer.components) != 1 for protomer in protomers.values())
+    ):
+        raise UnsupportedLegacyState(
+            "variable length requires a fixed single-CCD ligand target"
+        )
+    if (
+        len(assemblies) != 1
+        or len(assemblies[0]) != 2
+        or set(assemblies[0]) != set(protomers)
+    ):
+        raise UnsupportedLegacyState(
+            "variable length requires exactly one physical occurrence of protein and ligand"
+        )
+    if (
+        _require_initialized("covalent_bonds", None, runtime_context=runtime_context)
+        or _require_initialized("cyclization", None, runtime_context=runtime_context)
+    ):
+        raise UnsupportedLegacyState(
+            "variable length does not support covalent bonds or cyclization"
+        )
     return True
 
 
@@ -320,6 +295,7 @@ def translate_legacy_state(
     assemblies: Sequence[str] | None = None,
     state: str = "legacy",
     data: DataStore | None = None,
+    runtime_context: Any = None,
 ) -> LegacyTranslation:
     """Translate current shared Segment/Protomer state to System + Candidate."""
 
@@ -327,19 +303,22 @@ def translate_legacy_state(
     if not isinstance(state, str) or not state:
         raise ValueError("legacy state label must be a non-empty string")
 
-    protomers = _require_initialized("protomers", None)
-    segments = _require_initialized("segments", None)
-    manager = _require_initialized("segment_manager", None)
+    ctx = resolve_runtime_context(runtime_context)
+    protomers = _require_initialized("protomers", None, runtime_context=ctx)
+    segments = _require_initialized("segments", None, runtime_context=ctx)
+    manager = _require_initialized("segment_manager", None, runtime_context=ctx)
     if not isinstance(protomers, Mapping) or not isinstance(segments, Mapping):
         raise UnsupportedLegacyState(
-            "global_config.design_state.protomers and global_config.design_state.segments must be initialized"
+            "runtime design_state.protomers and design_state.segments must be initialized"
         )
     if manager is None:
-        raise UnsupportedLegacyState("global_config.design_state.segment_manager must be initialized")
+        raise UnsupportedLegacyState("runtime design_state.segment_manager must be initialized")
 
-    assembly_names = _protomerize_assemblies(assemblies, protomers)
+    assembly_names = _protomerize_assemblies(assemblies, protomers, runtime_context=ctx)
     variables = _deduplicated_variables(protomers, segments, manager)
-    variable_topology = _validate_variable_topology(protomers, segments, variables, assembly_names)
+    variable_topology = _validate_variable_topology(
+        protomers, segments, variables, assembly_names, runtime_context=ctx
+    )
     variable_by_segment_id = {
         id(segments[variable.segment_name]): variable for variable in variables
     }
@@ -354,9 +333,10 @@ def translate_legacy_state(
             continue
 
         modifications = tuple(
-            sorted((int(index), str(name)) for index, name in (
-                getattr(segment, "ptm_dict", None) or {}
-            ).items())
+            sorted(
+                (int(index), str(name))
+                for index, name in (getattr(segment, "ptm_dict", None) or {}).items()
+            )
         )
         assignment = Assignment(
             variable.identity,
@@ -367,8 +347,7 @@ def translate_legacy_state(
             domains.append(
                 EditSpace(
                     variable=variable.identity,
-                    fixed_tokens=(tuple(range(len(assignment.value.tokens)))
-                                  if segment.is_fixed else ()),
+                    fixed_tokens=(tuple(range(len(assignment.value.tokens))) if segment.is_fixed else ()),
                     fixed_atoms=(),
                     allowed_values=None,
                     length_bounds=getattr(segment, "length_bounds", None),
@@ -391,9 +370,7 @@ def translate_legacy_state(
             for component_index, component_name in enumerate(protomer.components):
                 segment = segments[component_name]
                 variable = variable_by_segment_id[id(segment)]
-                variable_length = (
-                    1 if variable.kind == "chemical" else len(segment.sequence)
-                )
+                variable_length = 1 if variable.kind == "chemical" else len(segment.sequence)
                 index_payload = {
                     "schema": "astrolabe.legacy.index-map/v1",
                     "assembly": assembly_name,
@@ -403,64 +380,58 @@ def translate_legacy_state(
                     "component_index": component_index,
                     "variable": variable.identity,
                     "variable_range": [0, variable_length],
-                    "protomer_range": [
-                        protomer_offset,
-                        protomer_offset + variable_length,
-                    ],
-                    "assembly_range": [
-                        assembly_offset,
-                        assembly_offset + variable_length,
-                    ],
+                    "protomer_range": [protomer_offset, protomer_offset + variable_length],
+                    "assembly_range": [assembly_offset, assembly_offset + variable_length],
                 }
                 if getattr(protomer, "type", None).name == "PROTEIN":
-                    locked = sorted(
+                    index_payload["locked_positions"] = sorted(
                         int(position)
                         for position in getattr(protomer, "_locked_positions", ())
                         if protomer_offset <= int(position) < protomer_offset + variable_length
                     )
-                    index_payload["locked_positions"] = locked
                 if variable_topology:
                     index_payload.update({
                         "schema": "astrolabe.legacy.index-map/v2",
                         "variable_range": [0, {"variables": [variable.identity]}],
-                        "protomer_range": [{"variables": list(protomer_variables)},
-                                           {"variables": protomer_variables + [variable.identity]}],
-                        "assembly_range": [{"variables": list(assembly_variables)},
-                                           {"variables": assembly_variables + [variable.identity]}],
+                        "protomer_range": [
+                            {"variables": list(protomer_variables)},
+                            {"variables": protomer_variables + [variable.identity]},
+                        ],
+                        "assembly_range": [
+                            {"variables": list(assembly_variables)},
+                            {"variables": assembly_variables + [variable.identity]},
+                        ],
                     })
                 index_map = data.put(index_payload, _INDEX_MAP_CODEC)
-                occurrence_identity = key_for(
-                    (
-                        "astrolabe.design.legacy.occurrence/v1",
-                        assembly_name,
-                        chain_id,
-                        protomer_name,
-                        component_index,
-                        variable.identity,
-                        index_map,
+                occurrence_identity = key_for((
+                    "astrolabe.design.legacy.occurrence/v1",
+                    assembly_name,
+                    chain_id,
+                    protomer_name,
+                    component_index,
+                    variable.identity,
+                    index_map,
+                ))
+                occurrences.append(
+                    SegmentPlacement(
+                        identity=occurrence_identity,
+                        state=state,
+                        assembly=assembly_name,
+                        chain=chain_id,
+                        component=variable.identity,
+                        variable=variable.identity,
+                        index_map=index_map,
                     )
                 )
-                occurrence = SegmentPlacement(
-                    identity=occurrence_identity,
-                    state=state,
-                    assembly=assembly_name,
-                    chain=chain_id,
-                    component=variable.identity,
-                    variable=variable.identity,
-                    index_map=index_map,
-                )
-                occurrences.append(occurrence)
-                component_entries.append(
-                    {
-                        "component": str(component_name),
-                        "component_index": component_index,
-                        "variable": variable.identity,
-                        "variable_length": variable_length,
-                        "protomer_offset": protomer_offset,
-                        "assembly_offset": assembly_offset,
-                        "index_map": _blob_record(index_map),
-                    }
-                )
+                component_entries.append({
+                    "component": str(component_name),
+                    "component_index": component_index,
+                    "variable": variable.identity,
+                    "variable_length": variable_length,
+                    "protomer_offset": protomer_offset,
+                    "assembly_offset": assembly_offset,
+                    "index_map": _blob_record(index_map),
+                })
                 if variable_topology:
                     component_entries[-1].update({
                         "variable_length": {"variables": [variable.identity]},
@@ -471,23 +442,18 @@ def translate_legacy_state(
                 assembly_variables.append(variable.identity)
                 assembly_offset += variable_length
                 protomer_offset += variable_length
-            chain_entries.append(
-                {
-                    "chain": chain_id,
-                    "protomer": protomer_name,
-                    "components": component_entries,
-                }
-            )
-        assembly_payloads.append(
-            {"name": assembly_name, "chains": chain_entries,
-             "residue_length": ({"variables": assembly_variables} if variable_topology else assembly_offset)}
-        )
+            chain_entries.append({
+                "chain": chain_id,
+                "protomer": protomer_name,
+                "components": component_entries,
+            })
+        assembly_payloads.append({
+            "name": assembly_name,
+            "chains": chain_entries,
+            "residue_length": ({"variables": assembly_variables} if variable_topology else assembly_offset),
+        })
         legacy_assemblies.append(
-            LegacyAssembly(
-                identity=assembly_name,
-                protomers=tuple(assembly_name),
-                chains=tuple(zip(chain_ids, assembly_name)),
-            )
+            LegacyAssembly(assembly_name, tuple(assembly_name), tuple(zip(chain_ids, assembly_name)))
         )
 
     topology_payload = {
@@ -497,45 +463,33 @@ def translate_legacy_state(
             str(name): {
                 "type": str(getattr(getattr(protomer, "type", None), "value", "")),
                 "components": list(getattr(protomer, "components", ())),
-                "locked_positions": sorted(
-                    int(position)
-                    for position in getattr(protomer, "_locked_positions", ())
-                ),
-                "mask_mutable_msa": bool(
-                    getattr(protomer, "_mask_mutable_msa", True)
-                ),
+                "locked_positions": sorted(int(p) for p in getattr(protomer, "_locked_positions", ())),
+                "mask_mutable_msa": bool(getattr(protomer, "_mask_mutable_msa", True)),
                 "homology": _canonical_metadata(
-                    getattr(protomer, "_homology", {}),
-                    path=f"protomers.{name}.homology",
-                    data=data,
+                    getattr(protomer, "_homology", {}), path=f"protomers.{name}.homology", data=data
                 ),
             }
             for name, protomer in protomers.items()
         },
         "covalent_bonds": _canonical_metadata(
-            _require_initialized("covalent_bonds", None),
-            path="covalent_bonds",
-            data=data,
+            _require_initialized("covalent_bonds", None, runtime_context=ctx),
+            path="covalent_bonds", data=data,
         ),
         "cyclization": _canonical_metadata(
-            _require_initialized("cyclization", None),
-            path="cyclization",
-            data=data,
+            _require_initialized("cyclization", None, runtime_context=ctx),
+            path="cyclization", data=data,
         ),
         "nonstandard_aliases": _canonical_metadata(
-            _require_initialized("nonstandard_aliases", {}),
-            path="nonstandard_aliases",
-            data=data,
+            _require_initialized("nonstandard_aliases", {}, runtime_context=ctx),
+            path="nonstandard_aliases", data=data,
         ),
         "user_ccd": _canonical_metadata(
-            _require_initialized("user_ccd", None),
-            path="user_ccd",
-            data=data,
+            _require_initialized("user_ccd", None, runtime_context=ctx),
+            path="user_ccd", data=data,
         ),
         "ligand_resnames": _canonical_metadata(
-            _require_initialized("ligand_resnames", None),
-            path="ligand_resnames",
-            data=data,
+            _require_initialized("ligand_resnames", None, runtime_context=ctx),
+            path="ligand_resnames", data=data,
         ),
     }
     topology = data.put(topology_payload, _TOPOLOGY_CODEC)
@@ -560,15 +514,18 @@ def capture_legacy_candidate(
     assemblies: Sequence[str] | None = None,
     state: str = "legacy",
     data: DataStore | None = None,
+    runtime_context: Any = None,
 ) -> LegacyTranslation:
-    return translate_legacy_state(assemblies=assemblies, state=state, data=data)
+    return translate_legacy_state(
+        assemblies=assemblies, state=state, data=data, runtime_context=runtime_context
+    )
 
 
 class LegacyContext:
     """Serialized owner for legacy mutable globals and candidate application."""
 
-    def __init__(self) -> None:
-        self.runtime_context = global_config.build_runtime_context()
+    def __init__(self, runtime_context: Any = None) -> None:
+        self.runtime_context = resolve_runtime_context(runtime_context)
         self._translations: dict[str, LegacyTranslation] = {}
         self._active = False
         self._owner_thread: int | None = None
@@ -594,6 +551,7 @@ class LegacyContext:
                 assemblies=assemblies,
                 state=state,
                 data=data,
+                runtime_context=self.runtime_context,
             )
             self._translations[translation.system.identity.digest] = translation
             return translation
@@ -626,9 +584,7 @@ class LegacyContext:
 
         with _LEGACY_OWNER:
             found = self._translation_for(candidate, translation)
-            active_data = data
-            if active_data is None:
-                active_data = DataStore()
+            active_data = DataStore() if data is None else data
             snapshot = self.capture_state()
             try:
                 self._apply_candidate(candidate, found, active_data)
@@ -647,19 +603,15 @@ class LegacyContext:
         if translation.system.edit(translation.candidate, candidate.assignments, data=data) != candidate:
             raise ValueError("candidate identity differs from validated assignments")
 
-        segments = _require_initialized("segments", None)
-        protomers = _require_initialized("protomers", None)
-        manager = _require_initialized("segment_manager", None)
+        segments = _require_initialized("segments", None, runtime_context=self.runtime_context)
+        protomers = _require_initialized("protomers", None, runtime_context=self.runtime_context)
+        manager = _require_initialized("segment_manager", None, runtime_context=self.runtime_context)
         if not isinstance(segments, Mapping) or not isinstance(protomers, Mapping):
             raise UnsupportedLegacyState("legacy segment/protomer globals are unavailable")
 
         variables = {variable.identity: variable for variable in translation.variables}
-        old_assignments = {
-            assignment.variable: assignment for assignment in translation.candidate.assignments
-        }
-        new_assignments = {
-            assignment.variable: assignment for assignment in candidate.assignments
-        }
+        old_assignments = {a.variable: a for a in translation.candidate.assignments}
+        new_assignments = {a.variable: a for a in candidate.assignments}
         domains = {domain.variable: domain for domain in translation.system.domains}
         changed_segments: list[Any] = []
 
@@ -667,10 +619,11 @@ class LegacyContext:
             new = new_assignments[variable_id]
             variable = variables[variable_id]
             segment = segments[variable.segment_name]
-            if (getattr(segment, "length_bounds", None) is None
-                    and old_assignments[variable_id].value == new.value
-                    and (variable.kind == "chemical"
-                         or tuple(str(segment.sequence)) == new.value.tokens)):
+            if (
+                getattr(segment, "length_bounds", None) is None
+                and old_assignments[variable_id].value == new.value
+                and (variable.kind == "chemical" or tuple(str(segment.sequence)) == new.value.tokens)
+            ):
                 # Fixed-length callers retain their pending mutation when the
                 # accepted assignment is already active. A different live
                 # assignment must still be restored, including the initial one.
@@ -720,9 +673,9 @@ class LegacyContext:
 
         with _LEGACY_OWNER:
             self.runtime_context.require_current()
-            segments = _require_initialized("segments", {})
-            protomers = _require_initialized("protomers", {})
-            manager = _require_initialized("segment_manager", None)
+            segments = _require_initialized("segments", {}, runtime_context=self.runtime_context)
+            protomers = _require_initialized("protomers", {}, runtime_context=self.runtime_context)
+            manager = _require_initialized("segment_manager", None, runtime_context=self.runtime_context)
             if not isinstance(segments, Mapping) or not isinstance(protomers, Mapping):
                 raise UnsupportedLegacyState("legacy segment/protomer globals are unavailable")
             if manager is None:
@@ -739,22 +692,18 @@ class LegacyContext:
 
             constants: list[_ConstantSnapshot] = []
             for name in sorted(_SNAPSHOT_CONSTANTS):
-                initialized = True
-                value = _require_initialized(name)
+                value = _require_initialized(name, runtime_context=self.runtime_context)
                 try:
                     copied = deepcopy(value)
                 except Exception as error:
                     raise UnsupportedLegacyState(
                         f"cannot snapshot legacy constant {name!r}: {error}"
                     ) from error
-                constants.append(_ConstantSnapshot(name, initialized, copied))
+                constants.append(_ConstantSnapshot(name, True, copied))
 
             variables: list[tuple[str, Any]] = []
-            for name in (
-                "step", "ignored_complexes", "negative_design_complexes",
-                "mutation_num", "pore_bottleneck_activation_index",
-            ):
-                value = getattr(global_config.current_run_state, name)
+            for name in _SNAPSHOT_VARIABLES:
+                value = getattr(self.runtime_context.current_run_state, name)
                 try:
                     copied = deepcopy(value)
                 except Exception as error:
@@ -765,26 +714,17 @@ class LegacyContext:
 
             pre_update = getattr(manager, "_pre_update_snapshot", None)
             return LegacyStateSnapshot(
-                segments=tuple(
-                    self._capture_object(segment, "segment") for segment in segment_values
-                ),
-                protomers=tuple(
-                    self._capture_object(protomer, "protomer")
-                    for protomer in protomers.values()
-                ),
+                segments=tuple(self._capture_object(s, "segment") for s in segment_values),
+                protomers=tuple(self._capture_object(p, "protomer") for p in protomers.values()),
                 manager=_ManagerSnapshot(
                     segments=tuple((str(name), segment) for name, segment in segments.items()),
                     unique_segments=tuple(
                         (int(identity), segment)
-                        for identity, segment in getattr(
-                            manager, "unique_segments", {}
-                        ).items()
+                        for identity, segment in getattr(manager, "unique_segments", {}).items()
                     ),
                     primary_names=tuple(
                         (int(identity), str(name))
-                        for identity, name in getattr(
-                            manager, "primary_names", {}
-                        ).items()
+                        for identity, name in getattr(manager, "primary_names", {}).items()
                     ),
                     pre_update=deepcopy(pre_update),
                 ),
@@ -827,13 +767,10 @@ class LegacyContext:
             variables = tuple((name, deepcopy(value)) for name, value in snapshot.variables)
             if any(name not in _SNAPSHOT_CONSTANTS for name, _, _ in constants):
                 raise UnsupportedLegacyState("snapshot contains unknown runtime constants")
-            if any(name not in {
-                "step", "ignored_complexes", "negative_design_complexes",
-                "mutation_num", "pore_bottleneck_activation_index",
-            } for name, _ in variables):
+            if any(name not in _SNAPSHOT_VARIABLES for name, _ in variables):
                 raise UnsupportedLegacyState("snapshot contains unknown runtime variables")
-            segments = _require_initialized("segments", None)
-            manager = _require_initialized("segment_manager", None)
+            segments = _require_initialized("segments", None, runtime_context=self.runtime_context)
+            manager = _require_initialized("segment_manager", None, runtime_context=self.runtime_context)
             if not isinstance(segments, dict) or manager is None:
                 raise UnsupportedLegacyState("snapshot requires its live segment manager")
             if {id(item.value) for item in snapshot.segments} != {
@@ -844,24 +781,22 @@ class LegacyContext:
                 target.__dict__.clear()
                 target.__dict__.update(attributes)
 
-            if isinstance(segments, dict):
-                segments.clear()
-                segments.update(snapshot.manager.segments)
-            if manager is not None:
-                manager.segments.clear()
-                manager.segments.update(snapshot.manager.segments)
-                manager.unique_segments.clear()
-                manager.unique_segments.update(snapshot.manager.unique_segments)
-                manager.primary_names.clear()
-                manager.primary_names.update(snapshot.manager.primary_names)
-                manager._pre_update_snapshot = pre_update
+            segments.clear()
+            segments.update(snapshot.manager.segments)
+            manager.segments.clear()
+            manager.segments.update(snapshot.manager.segments)
+            manager.unique_segments.clear()
+            manager.unique_segments.update(snapshot.manager.unique_segments)
+            manager.primary_names.clear()
+            manager.primary_names.update(snapshot.manager.primary_names)
+            manager._pre_update_snapshot = pre_update
 
             for name, initialized, value in constants:
                 if initialized:
                     owner, attribute = _RUNTIME_PATHS[name]
-                    setattr(getattr(global_config, owner), attribute, value)
+                    setattr(getattr(self.runtime_context, owner), attribute, value)
             for name, value in variables:
-                setattr(global_config.current_run_state, name, value)
+                setattr(self.runtime_context.current_run_state, name, value)
 
     @contextmanager
     def activate(
@@ -903,61 +838,7 @@ def candidate_for_mutation(
     data: DataStore,
 ) -> Candidate:
     """Build a proposed candidate without mutating globals."""
-
-    return translation.system.edit(
-        translation.candidate,
-        tuple(replacements),
-        data=data,
-    )
-
-
-def restore_native_sequence(sequence: str, protomer, segments) -> None:
-    """Restore the unique shared sequence; repeated segment references update once."""
-    if (len(protomer.components) == 1
-            and getattr(segments[protomer.components[0]], "length_bounds", None) is not None):
-        segment = segments[protomer.components[0]]
-        segment.clear_mutations()
-        segment.stage_sequence(sequence)
-        segment.apply_mutations()
-        _require_initialized("segment_manager").refresh_protomers()
-        return
-    offset = 0
-    restored = set()
-    for name in protomer.components:
-        segment = segments[name]
-        if id(segment) in restored:
-            continue
-        restored.add(id(segment))
-        length = len(segment.sequence)
-        segment.sequence = sequence[offset:offset + length]
-        segment.clear_mutations()
-        segment.clean_up()
-        offset += length
-
-
-def native_sequence_key(protomer, segments, *, mutated: bool = False) -> str:
-    seen = set()
-    parts = []
-    for name in protomer.components:
-        segment = segments[name]
-        if id(segment) not in seen:
-            parts.append(segment.mutated_sequence if mutated else segment.sequence)
-            seen.add(id(segment))
-    return "".join(parts)
-
-
-def finalize_pending_mutations(manager=None) -> None:
-    """Commit queued legacy segment mutations before candidate capture."""
-
-    if manager is None:
-        from astrolabe.core import global_config
-
-        manager = global_config.design_state.segment_manager
-    apply = getattr(manager, "apply_mutations", None)
-    if not callable(apply):
-        raise RuntimeError("legacy segment manager cannot apply pending mutations")
-    apply()
-
+    return translation.system.edit(translation.candidate, tuple(replacements), data=data)
 
 
 __all__ = [
@@ -969,8 +850,5 @@ __all__ = [
     "UnsupportedLegacyState",
     "candidate_for_mutation",
     "capture_legacy_candidate",
-    "finalize_pending_mutations",
-    "native_sequence_key",
-    "restore_native_sequence",
     "translate_legacy_state",
 ]

@@ -476,7 +476,7 @@ def test_hipae_initialize_protomers_returns_scoped_active_runtime_context(monkey
 def test_protein_beam_worker_task_resolves_scoped_runtime_context(monkeypatch, tmp_path):
     import pickle
     from astrolabe.design.beam import protein_beam
-    from astrolabe.design import legacy as design_legacy
+    from astrolabe.design import native_sequence as design_native_sequence
 
     scoped, ctx = _new_scoped_context(tmp_path)
 
@@ -514,8 +514,8 @@ def test_protein_beam_worker_task_resolves_scoped_runtime_context(monkeypatch, t
         }
     )
     monkeypatch.setattr(protein_beam, "_RUNTIME", (cfg, None, _FakeMutator(), None, tmp_path))
-    monkeypatch.setattr(design_legacy, "restore_native_sequence", lambda *_a, **_kw: None)
-    monkeypatch.setattr(design_legacy, "native_sequence_key", lambda proto, _segs, mutated=True: proto.mutated_sequence)
+    monkeypatch.setattr(design_native_sequence, "restore_native_sequence", lambda *_a, **_kw: None)
+    monkeypatch.setattr(design_native_sequence, "native_sequence_key", lambda proto, _segs, mutated=True: proto.mutated_sequence)
 
     with monkeypatch.context() as mp:
         _forbid_global_config(mp)

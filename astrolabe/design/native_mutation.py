@@ -41,10 +41,8 @@ from .generated_structure import (
     bind_generated_structure,
 )
 
-from .legacy import (
-    capture_legacy_candidate,
-    finalize_pending_mutations,
-)
+from .legacy import capture_legacy_candidate
+from .native_sequence import finalize_pending_mutations
 from .reference_codecs import LEGACY_REFERENCE_CODECS
 from .native_mutation_state import (
     NATIVE_MUTATION_REFERENCE_CODECS,

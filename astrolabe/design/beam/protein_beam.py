@@ -714,8 +714,10 @@ def worker_task(task):
     import numpy as np
     from astrolabe.core.runtime_context import resolve_runtime_context
     from astrolabe.argparser import set_random_seeds
-    from astrolabe.design.legacy import restore_native_sequence as _restore_sequence
-    from astrolabe.design.legacy import native_sequence_key as _sequence_key
+    from astrolabe.design.native_sequence import (
+        native_sequence_key as _sequence_key,
+        restore_native_sequence as _restore_sequence,
+    )
     from astrolabe.utils.base import construct_standard_input
     from astrolabe.evaluators.utils import ComplexPoses
     cfg, evaluator, mutator, loss, output = _RUNTIME

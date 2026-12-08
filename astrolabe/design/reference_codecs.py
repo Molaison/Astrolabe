@@ -12,7 +12,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from astrolabe.core.folding_input import Template
 
@@ -469,6 +469,41 @@ def _canonical_metadata(
         f"unsupported legacy metadata at {path}: "
         f"{type(value).__module__}.{type(value).__qualname__}"
     )
+
+
+def _segment_type(segment: Any) -> tuple[str, Literal["protein", "rna", "dna", "chemical"]]:
+    type_name = getattr(getattr(segment, "type", None), "name", None)
+    if type_name == "PROTEIN":
+        return "p", "protein"
+    if type_name == "RNA":
+        return "r", "rna"
+    if type_name == "DNA":
+        return "d", "dna"
+    if type_name in {"SMILES", "CCD"}:
+        return str(getattr(segment.type, "value", type_name)), "chemical"
+    raise UnsupportedLegacyState(
+        f"unsupported legacy segment type {getattr(segment, 'type', None)!r}"
+    )
+
+
+def _chemical_payload(segment: Any) -> dict[str, Any]:
+    type_name = getattr(getattr(segment, "type", None), "name", None)
+    if type_name not in {"SMILES", "CCD"}:
+        raise UnsupportedLegacyState(f"segment is not a supported chemical: {type_name!r}")
+    if not isinstance(getattr(segment, "sequence", None), str):
+        raise UnsupportedLegacyState(
+            "legacy chemical metadata must be an explicit SMILES/CCD string; "
+            f"got {type(getattr(segment, 'sequence', None)).__name__}"
+        )
+    if not segment.sequence:
+        raise UnsupportedLegacyState("legacy chemical value cannot be empty")
+    return {
+        "schema": "astrolabe.legacy.chemical/v1",
+        "kind": type_name.lower(),
+        "value": segment.sequence,
+        "is_fixed": bool(getattr(segment, "is_fixed", True)),
+        "initialized_from_random": bool(getattr(segment, "initialized_from_random", False)),
+    }
 
 
 def _decode_chemical(data: DataStore, graph: Blob) -> dict[str, Any]:

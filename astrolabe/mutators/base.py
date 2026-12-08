@@ -50,7 +50,7 @@ class Mutator:
 
     def finalize_pending_mutations(self) -> None:
         """Materialize queued segment mutations before candidate capture."""
-        from astrolabe.design.legacy import finalize_pending_mutations
+        from astrolabe.design.native_sequence import finalize_pending_mutations
 
         finalize_pending_mutations(resolve_runtime_context().design_state.segment_manager)
 

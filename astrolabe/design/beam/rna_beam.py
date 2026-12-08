@@ -23,8 +23,8 @@ import json
 import math
 from pathlib import Path
 
-from astrolabe.design.legacy import (
-    capture_legacy_candidate,
+from astrolabe.design.legacy import capture_legacy_candidate
+from astrolabe.design.native_sequence import (
     finalize_pending_mutations,
     native_sequence_key as _sequence_key,
     restore_native_sequence as _restore_sequence,

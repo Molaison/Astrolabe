@@ -8,9 +8,9 @@ import pytest
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, ProtomerTypes, Segment, SegmentManager
 from astrolabe.design.legacy import (
-    LegacyContext, UnsupportedLegacyState,
-    restore_native_sequence, translate_legacy_state,
+    LegacyContext, UnsupportedLegacyState, translate_legacy_state,
 )
+from astrolabe.design.native_sequence import restore_native_sequence
 from astrolabe.design.reference_codecs import resolve_legacy_index_map
 from astrolabe.design.native_mutation import NativeMutationOperation, UnsupportedNativeMutation
 from astrolabe.design.store import DataStore, JSONCodec, design_codec
