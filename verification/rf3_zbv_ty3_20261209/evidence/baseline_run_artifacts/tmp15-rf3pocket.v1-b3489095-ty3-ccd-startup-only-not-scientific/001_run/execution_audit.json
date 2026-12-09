@@ -1,0 +1,17 @@
+{
+  "assessment_coverage": "completed decision methods; exceptions may have partial effects",
+  "assessments": [],
+  "cache_reuses": [],
+  "identity_scope": "assessment and attempt IDs are local to this run",
+  "invocations": [],
+  "observation_errors": [],
+  "recovery": {
+    "exact_resume": false,
+    "purpose": "observational evidence only"
+  },
+  "run_id": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/baseline-cpu-repro/tmp15-rf3pocket.v1-b3489095-ty3-ccd-startup-only-not-scientific/001_run",
+  "sampling": "input seeds are observed, backend RNG/sample identity is not inferred",
+  "schema_version": 1,
+  "stage_entry_observations": [],
+  "terminal_status": "failed"
+}

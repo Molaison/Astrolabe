@@ -1,0 +1,113 @@
+/mnt/sfs/zengzhengpeng/.gh_envs/envs/gh/lib/python3.11/site-packages/torch/cuda/__init__.py:61: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.
+  import pynvml  # type: ignore[import]
+Starting Astrolabe design pipeline
+event=span_start span_id=f54472f95dde41818e58d5a4b378aa95 component=initializer alias=sequence_sampling stage=initialization step=0 status=start detail_level=summary detail=SequenceSamplingInitializer
+event=span_end span_id=f54472f95dde41818e58d5a4b378aa95 component=initializer alias=sequence_sampling stage=initialization step=0 status=success duration_ms=0.423 artifact=/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run/initialization.json result=sequence_sampling detail_level=summary detail=SequenceSamplingInitializer sequence_count=2
+ProDy is configured: verbosity='none'
+stage_enter stage=default evaluator=RF3 oligo=['AB'] mutators=['Pocket'] mutation_num=4
+Initializing evaluator RF3 (rf3)
+Evaluator RF3 (rf3) ready in 0.362s
+Performing initial evaluation
+event=span_start span_id=49b4c802508d4e4e8a9cb90ee8b48ca6 component=evaluator alias=RF3 stage=default step=0 status=start detail_level=summary detail=initial oligo=AB
+Environment variable CCD_MIRROR_PATH not set. Will not be able to use function requiring this variable. To set it you may:
+  (1) add the line 'export VAR_NAME=path/to/variable' to your .bashrc or .zshrc file
+  (2) set it in your current shell with 'export VAR_NAME=path/to/variable'
+  (3) write it to a .env file in the root of the atomworks.io repository
+Environment variable PDB_MIRROR_PATH not set. Will not be able to use function requiring this variable. To set it you may:
+  (1) add the line 'export VAR_NAME=path/to/variable' to your .bashrc or .zshrc file
+  (2) set it in your current shell with 'export VAR_NAME=path/to/variable'
+  (3) write it to a .env file in the root of the atomworks.io repository
+19:34:50 DEBUG transforms: Debug mode is on
+Seed set to 20274993
+19:34:55 INFO rf3.inference_engines.rf3: [rank: 0] Loading checkpoint from /mnt/sfs/zengzhengpeng/gitrepo/foundry/.foundry/checkpoints/rf3_foundry_01_24_latest_remapped.ckpt...
+19:35:31 WARNING atomworks.ml: Using element type for atom names of atomized tokens.
+Using bfloat16 Automatic Mixed Precision (AMP)
+You are using a CUDA device ('NVIDIA H800') that has Tensor Cores. To properly utilize them, you should set `torch.set_float32_matmul_precision('medium' | 'high')` which will trade-off precision for performance. For more details, read https://pytorch.org/docs/stable/generated/torch.set_float32_matmul_precision.html#torch.set_float32_matmul_precision
+19:35:46 WARNING atomworks.io: We can't fix formal charges without building from templates, as we need to know the true number of hydrogens bonded to a given atom, not the inferred number. This may lead to occasional inaccuracies after adding inter-residue bonds. To avoid this and fix formal charges, set `add_missing_atoms = True`.
+19:35:46 WARNING atomworks.io: Field charge not found in file, ignoring.
+19:35:48 WARNING atomworks.io.utils.ccd: Failed to compute leaving groups for `ZBV`: No atom information found for residue 'ZBV' in Biotite's CCD
+19:35:48 WARNING atomworks.io.utils.ccd: The following CCD codes were not found in Biotite's built-in CCD: {np.str_('ZBV')}
+19:35:52 INFO rf3.inference_engines.rf3: [rank: 0] Outputs will be written to /mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB.
+19:35:52 INFO rf3.inference_engines.rf3: [rank: 0] Found 1 structures to predict!
+19:35:52 INFO rf3.inference_engines.rf3: [rank: 0] Predicting structure 1/1: step_000_AB
+19:35:52 WARNING atomworks.ml: Cached data not found for ALA at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/A/ALA/ALA.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for ARG at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/A/ARG/ARG.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for ASP at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/A/ASP/ASP.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for CYS at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/C/CYS/CYS.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for GLN at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/G/GLN/GLN.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for GLU at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/G/GLU/GLU.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for GLY at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/G/GLY/GLY.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for ILE at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/I/ILE/ILE.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for LEU at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/L/LEU/LEU.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for LYS at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/L/LYS/LYS.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for MET at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/M/MET/MET.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for PHE at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/P/PHE/PHE.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for PRO at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/P/PRO/PRO.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for SER at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/S/SER/SER.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for THR at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/T/THR/THR.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for TRP at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/T/TRP/TRP.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for TYR at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/T/TYR/TYR.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for VAL at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/V/VAL/VAL.pt
+19:35:52 WARNING atomworks.ml: Cached data not found for ZBV at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/Z/ZBV/ZBV.pt
+19:36:10 INFO rf3.inference_engines.rf3: [rank: 0] Outputs for step_000_AB written to /mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB!
+event=core_evaluation component=evaluator alias=RF3 stage=default step=0 condition_receipts="[{\"state\": \"AB\", \"index\": 0, \"feature\": \"covalent_bond\", \"status\": \"projected\", \"detail\": null}]" dispatch_receipts=[] request_id=/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run::evaluation-000001 result_type=CoreEvaluation samples="[{\"state\": \"AB\", \"selected\": \"SampleKey(native_id='seed-20274993_sample-3', seed=20274993)\", \"native_keys\": [\"SampleKey(native_id='seed-20274993_sample-0', seed=20274993)\", \"SampleKey(native_id='seed-20274993_sample-1', seed=20274993)\", \"SampleKey(native_id='seed-20274993_sample-2', seed=20274993)\", \"SampleKey(native_id='seed-20274993_sample-3', seed=20274993)\", \"SampleKey(native_id='seed-20274993_sample-4', seed=20274993)\"]}]" score_type=Scores
+event=span_end span_id=49b4c802508d4e4e8a9cb90ee8b48ca6 component=evaluator alias=RF3 stage=default step=0 status=success duration_ms=132268.430 artifact=AB:/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/structures/evaluators/alias-RF3/step_000_AB_model.cif result=standard_scores detail_level=summary detail=initial artifact_count=1 iptm_mean=0.855 oligo=AB oligomer_count=1 oligomers=AB plddt_mean=0.792 ptm_mean=0.862
+event=span_start span_id=fa1a9f26282749758901e1c064c0bc3a component=loss_engine alias=LossEngine stage=default step=0 status=start detail_level=summary detail=compute_loss
+event=span_start span_id=ee02c13afa294dc4a949752a586cbcbc component=loss alias=comp stage=default step=0 status=start detail_level=summary detail=iptm oligo=AB
+event=span_end span_id=ee02c13afa294dc4a949752a586cbcbc component=loss alias=comp stage=default step=0 status=success duration_ms=0.534 result=per_oligomer detail_level=summary detail=iptm measurement_status=present oligo=AB result_count=1 result_mean=0.855
+event=span_end span_id=fa1a9f26282749758901e1c064c0bc3a component=loss_engine alias=LossEngine stage=default step=0 status=success duration_ms=429.290 result=aggregate detail_level=summary detail=compute_loss score_terms=8 weighted_score=0.855
+step_start step=1/2 stage=default
+event=span_start span_id=4aab23122a4b496699880bc0b3589afb component=mutator alias=Pocket stage=default step=1 status=start detail_level=summary detail=LigandMPNN
+event=span_end span_id=4aab23122a4b496699880bc0b3589afb component=mutator alias=Pocket stage=default step=1 status=success duration_ms=1481.394 result=changed detail_level=summary detail=LigandMPNN changed_positions=4 changed_protomers=1
+[LigandMPNN] A    Before(score↑):    KEEWLREYLERACKRDREFREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFVDFQSERAKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEILEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL
+[LigandMPNN] A    Mutate(ss):                          |                                                                                     |      |                                                                                      |                                       
+[LigandMPNN] A    After(entropy↓):   KEEWLREYLERACKRDREYREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFIDFQSERSKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEITEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL
+[LigandMPNN] changed_positions=4 changed_protomers=1 entropy_norm=N/A selection_score=N/A secondary_structure=N/A
+[LigandMPNN] sites A: A19:F->Y(score=0.788 entropy=1.133 ss=N/A), A105:V->I(score=0.809 entropy=0.922 ss=N/A), A112:A->S(score=0.816 entropy=1.043 ss=N/A), A199:L->T(score=0.791 entropy=0.748 ss=N/A)
+event=span_start span_id=e576bb8e1e7a41c599e968e054a27bd9 component=evaluator alias=RF3 stage=default step=1 status=start detail_level=summary detail=step oligo=AB
+19:36:13 WARNING atomworks.io.utils.ccd: The following CCD codes were not found in Biotite's built-in CCD: {np.str_('ZBV')}
+19:36:13 INFO rf3.inference_engines.rf3: [rank: 0] Outputs will be written to /mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB.
+19:36:13 INFO rf3.inference_engines.rf3: [rank: 0] Found 1 structures to predict!
+19:36:13 INFO rf3.inference_engines.rf3: [rank: 0] Predicting structure 1/1: step_001_AB
+19:36:13 WARNING atomworks.ml: Cached data not found for ALA at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/A/ALA/ALA.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for ARG at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/A/ARG/ARG.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for ASP at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/A/ASP/ASP.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for CYS at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/C/CYS/CYS.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for GLN at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/G/GLN/GLN.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for GLU at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/G/GLU/GLU.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for GLY at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/G/GLY/GLY.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for ILE at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/I/ILE/ILE.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for LEU at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/L/LEU/LEU.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for LYS at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/L/LYS/LYS.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for MET at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/M/MET/MET.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for PHE at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/P/PHE/PHE.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for PRO at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/P/PRO/PRO.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for SER at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/S/SER/SER.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for THR at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/T/THR/THR.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for TRP at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/T/TRP/TRP.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for TYR at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/T/TYR/TYR.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for VAL at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/V/VAL/VAL.pt
+19:36:13 WARNING atomworks.ml: Cached data not found for ZBV at /net/tukwila/lschaaf/datahub/MACE-OMOL-Jul2025/mace_embeddings/Z/ZBV/ZBV.pt
+19:36:24 INFO rf3.inference_engines.rf3: [rank: 0] Outputs for step_001_AB written to /mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB!
+event=core_evaluation component=evaluator alias=RF3 stage=default step=1 condition_receipts="[{\"state\": \"AB\", \"index\": 0, \"feature\": \"covalent_bond\", \"status\": \"projected\", \"detail\": null}]" dispatch_receipts=[] request_id=/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run::evaluation-000002 result_type=CoreEvaluation samples="[{\"state\": \"AB\", \"selected\": \"SampleKey(native_id='seed-20274993_sample-3', seed=20274993)\", \"native_keys\": [\"SampleKey(native_id='seed-20274993_sample-0', seed=20274993)\", \"SampleKey(native_id='seed-20274993_sample-1', seed=20274993)\", \"SampleKey(native_id='seed-20274993_sample-2', seed=20274993)\", \"SampleKey(native_id='seed-20274993_sample-3', seed=20274993)\", \"SampleKey(native_id='seed-20274993_sample-4', seed=20274993)\"]}]" score_type=Scores
+event=span_end span_id=e576bb8e1e7a41c599e968e054a27bd9 component=evaluator alias=RF3 stage=default step=1 status=success duration_ms=11981.236 artifact=AB:/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/structures/evaluators/alias-RF3/step_001_AB_model.cif result=standard_scores detail_level=summary detail=step artifact_count=1 iptm_mean=0.852 oligo=AB oligomer_count=1 oligomers=AB plddt_mean=0.794 ptm_mean=0.866
+event=span_start span_id=5b3086ea3dac4798888c1a6b739045b7 component=decision_maker alias=Decisions stage=default step=1 status=start detail_level=summary detail=make_mutation_decision force_accept=false
+event=span_start span_id=86e3945385e7471cae3b3971308f39c5 component=loss_engine alias=LossEngine stage=default step=1 status=start detail_level=summary detail=compute_loss
+event=span_start span_id=ae5d48b2866d4d03a161567798ec5c04 component=loss alias=comp stage=default step=1 status=start detail_level=summary detail=iptm oligo=AB
+event=span_end span_id=ae5d48b2866d4d03a161567798ec5c04 component=loss alias=comp stage=default step=1 status=success duration_ms=0.494 result=per_oligomer detail_level=summary detail=iptm measurement_status=present oligo=AB result_count=1 result_mean=0.852
+event=span_end span_id=86e3945385e7471cae3b3971308f39c5 component=loss_engine alias=LossEngine stage=default step=1 status=success duration_ms=327.326 result=aggregate detail_level=summary detail=compute_loss score_terms=8 weighted_score=0.852
+step=1 score previous=0.855 current=0.852 delta=-0.004
+component=ptm previous=0.862 current=0.866 delta=+0.004
+component=comp previous=0.855 current=0.852 delta=-0.004
+component=iptm previous=0.855 current=0.852 delta=-0.004
+component=plddt previous=0.792 current=0.794 delta=+0.002
+component=mutator_selector_Pocket_pA_selected_count previous=N/A current=55.000 delta=N/A
+component=mutator_selector_Pocket_selected_count previous=N/A current=55.000 delta=N/A
+component=mutator_selector_Pocket_pA_plddt_after_mean previous=N/A current=0.784 delta=N/A
+component=mutator_selector_Pocket_plddt_after_mean previous=N/A current=0.784 delta=N/A
+component=mutator_selector_Pocket_pA_plddt_before_mean previous=N/A current=0.781 delta=N/A
+component=mutator_selector_Pocket_plddt_before_mean previous=N/A current=0.781 delta=N/A
+step=1 decision=reject reason=worse previous=0.855 current=0.852
+event=span_end span_id=5b3086ea3dac4798888c1a6b739045b7 component=decision_maker alias=Decisions stage=default step=1 status=success duration_ms=489.164 result=reject detail_level=summary detail=make_mutation_decision accepted=false early_stop=false force_accept=false weighted_score=0.852
+step_end step=1 accepted=false early_stop=false stage=default
+Pipeline completed successfully

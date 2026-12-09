@@ -1,0 +1,163 @@
+{
+  "task_name": "TMP15-RF3Pocket.v1-b3489095-TY3-CCD-STARTUP-ONLY-NOT-SCIENTIFIC",
+  "out_dir": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/baseline-cpu-repro",
+  "repeats": 1,
+  "steps": 16,
+  "seed": 20274993,
+  "seqs": {
+    "A": "KEEWLREYLERACKRDREFREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFVDFQSERAKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEILEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL",
+    "B": "ZBV"
+  },
+  "types": {
+    "A": "protein",
+    "B": "c"
+  },
+  "homologies": {
+    "A": null
+  },
+  "nonstandard_residues": {
+    "aliases": {
+      "ZBV": {
+        "kind": "ligand",
+        "source": {
+          "format": "mmcif",
+          "value": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/inputs/ZBV.cif"
+        },
+        "ccd_id": "ZBV"
+      }
+    }
+  },
+  "covalent_bonds": [
+    {
+      "atom1": {
+        "chain_id": "A",
+        "resseq": 13,
+        "atom_name": "SG"
+      },
+      "atom2": {
+        "chain_id": "B",
+        "resseq": 1,
+        "atom_name": "CAB"
+      }
+    }
+  ],
+  "evaluator": {
+    "evaluator_terms": {
+      "RF3": {
+        "_type": "rf3"
+      }
+    },
+    "rf3": {
+      "repo_path": "/mnt/sfs/zengzhengpeng/gitrepo/foundry",
+      "python_bin": "/mnt/sfs/zengzhengpeng/gitrepo/foundry/.venv/bin/python",
+      "ckpt_path": "/mnt/sfs/zengzhengpeng/.foundry/checkpoints/rf3_foundry_01_24_latest_remapped.ckpt",
+      "recycles": 10,
+      "samples": 5,
+      "diffusion_steps": 50,
+      "template_selection": [],
+      "fixed_ligands": {
+        "B": {
+          "source": "override",
+          "ccd_id": "ZBV",
+          "path": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/inputs/ZBV_conformer.cif"
+        }
+      },
+      "sample_scoring": {
+        "reference_structure_path": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/inputs/no_opi_step80__12_Zaligned_40A_noH.pdb",
+        "sample_count": 5,
+        "atom_mappings": [
+          {
+            "O2D": "OU1",
+            "CGD": "CS1",
+            "O1D": "OU2",
+            "CBD": "CR1",
+            "CAD": "CP4",
+            "C3D": "CO3",
+            "C2D": "CP8",
+            "CMD": "CR3",
+            "C1D": "CP6",
+            "CHD": "CR2",
+            "C4C": "CS2",
+            "C3C": "CU4",
+            "CAC": "CP3",
+            "CBC": "CC2",
+            "C2C": "CP7",
+            "CMC": "CC3",
+            "C1C": "CP5",
+            "OC": "OC1",
+            "NC": "NU3",
+            "C4D": "CX2",
+            "ND": "NO1",
+            "CHA": "CN2",
+            "C1A": "CM2",
+            "C2A": "CM3",
+            "CAA": "CN1",
+            "CBA": "CX1",
+            "CGA": "CO2",
+            "O2A": "OS1",
+            "O1A": "OS2",
+            "C3A": "CL2",
+            "CMA": "CM1",
+            "C4A": "CK",
+            "NA": "NL1",
+            "CHB": "CI",
+            "C1B": "CT4",
+            "C2B": "CZ2",
+            "CMB": "CT3",
+            "C3B": "CE2",
+            "CAB": "CD",
+            "CBB": "CE1",
+            "C4B": "CZ1",
+            "OB": "OT1",
+            "NB": "NT2"
+          }
+        ],
+        "atom_plddt_scale": 1
+      }
+    }
+  },
+  "loss": {
+    "loss_terms": {
+      "comp": {
+        "_type": "iptm"
+      }
+    }
+  },
+  "stages": {
+    "default": {
+      "oligo": [
+        "AB"
+      ],
+      "evaluator": "RF3",
+      "mutators": [
+        "Pocket"
+      ],
+      "mutation_num": 4,
+      "weighted_score_expression": "comp",
+      "mutator_weights": [
+        1
+      ]
+    }
+  },
+  "mutator": {
+    "mutator_terms": {
+      "Pocket": {
+        "_type": "mpnn",
+        "position_selector": "hotspot('A_1:5;A_1:6;A_1:9;A_1:10;A_1:11;A_1:12;A_1:14;A_1:17;A_1:18;A_1:19;A_1:83;A_1:84;A_1:87;A_1:88;A_1:90;A_1:91;A_1:94;A_1:100;A_1:104;A_1:105;A_1:106;A_1:107;A_1:108;A_1:109;A_1:110;A_1:111;A_1:112;A_1:113;A_1:115;A_1:116;A_1:177;A_1:178;A_1:179;A_1:180;A_1:181;A_1:182;A_1:183;A_1:184;A_1:185;A_1:186;A_1:188;A_1:189;A_1:192;A_1:197;A_1:198;A_1:199;A_1:200;A_1:201;A_1:202;A_1:203;A_1:204;A_1:205;A_1:206;A_1:209;A_1:210')",
+        "fallback_to_all_mutable_if_selector_empty": false,
+        "map_sequence_positions_to_pdb_residues": true,
+        "checkpoint_ligand_mpnn": "/mnt/sfs/zengzhengpeng/.foundry/checkpoints/ligandmpnn_v_32_010_25.pt",
+        "temperature": 0.3,
+        "ligand_mpnn_use_atom_context": 1,
+        "ligand_mpnn_use_side_chain_context": 1,
+        "enforce_mutation_num": true,
+        "backend": "ligandmpnn"
+      }
+    }
+  },
+  "ananas_path": null,
+  "raw_model_results_dir": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/baseline-cpu-repro-raw",
+  "skip_complex_poses": true,
+  "enable_pyrosetta": false,
+  "use_metropolis_acceptance": false
+}

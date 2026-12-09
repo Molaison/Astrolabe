@@ -1,0 +1,201 @@
+weight_path:
+  ligandmpnn: ${oc.env:GH_WEIGHT_LIGANDMPNN,???}
+ananas_path: null
+rfd4:
+  cache_dir: ${oc.env:ASTROLABE_RFD4_CACHE,"~/.cache/astrolabe/rfd4"}
+evaluator:
+  rf3:
+    repo_path: /mnt/sfs/zengzhengpeng/gitrepo/foundry
+    ckpt_path: /mnt/sfs/zengzhengpeng/.foundry/checkpoints/rf3_foundry_01_24_latest_remapped.ckpt
+    python_bin: /mnt/sfs/zengzhengpeng/gitrepo/foundry/.venv/bin/python
+    template_selection: []
+    ground_truth_conformer_selection: null
+    fixed_ligands:
+      B:
+        source: override
+        ccd_id: ZBV
+        path: /mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/inputs/ZBV_conformer.cif
+    template_noise_scale: 1.0e-05
+    fallback_conformer_to_input_coords: true
+    early_stopping_plddt_threshold: null
+    compress_outputs: false
+    recycles: 10
+    samples: 5
+    diffusion_steps: 50
+  initialization:
+    workers: 1
+    seed: null
+  scheduling:
+    overlap_cpu_postprocess: false
+    cpu_postprocess_workers: 1
+  evaluator_terms:
+    RF3:
+      _type: rf3
+  enabled_aliases:
+  - RF3
+mutator:
+  LigandMPNN:
+    batch_size: 1
+    bias_AA: ${oc.select:aa_bias.bias_AA,""}
+    chains_to_design: null
+    checkpoint_global_label_membrane_mpnn: ${weight_path.ligandmpnn}/global_label_membrane_mpnn_v_48_020.pt
+    checkpoint_ligand_mpnn: ${weight_path.ligandmpnn}/ligandmpnn_v_32_020_25.pt
+    checkpoint_per_residue_label_membrane_mpnn: ${weight_path.ligandmpnn}/per_residue_label_membrane_mpnn_v_48_020.pt
+    checkpoint_protein_mpnn: ${weight_path.ligandmpnn}/proteinmpnn_v_48_020.pt
+    checkpoint_soluble_mpnn: ${weight_path.ligandmpnn}/solublempnn_v_48_020.pt
+    design_pattern: ''
+    design_pattern_range: ''
+    fasta_seq_separation: ':'
+    file_ending: ''
+    global_transmembrane_label: 0
+    homo_oligomer: 0
+    ligand_mpnn_cutoff_for_score: 8.0
+    ligand_mpnn_use_atom_context: 1
+    ligand_mpnn_use_side_chain_context: 1
+    model_type: ligand_mpnn
+    number_of_batches: 1
+    omit_AA: ${exclude_AA}
+    out_folder: null
+    parse_atoms_with_zero_occupancy: 1
+    save_stats: 0
+    seed: ${seed}
+    temperature: 0.3
+    entropy_cutoff: null
+    verbose: 0
+    zero_indexed: 0
+    fixed_residues: ''
+    fixed_residues_multi: ''
+    bias_mode: ${oc.select:aa_bias.mode,"additive"}
+    omit_AA_per_residue: ${oc.select:aa_bias.omit_AA_per_residue,""}
+    omit_AA_per_residue_multi: ${oc.select:aa_bias.omit_AA_per_residue_multi,""}
+    bias_AA_per_residue: ${oc.select:aa_bias.bias_AA_per_residue,""}
+    bias_AA_per_residue_multi: ${oc.select:aa_bias.bias_AA_per_residue_multi,""}
+    parse_these_chains_only: ''
+    pdb_path: null
+    pdb_path_multi: ''
+    redesigned_residues: ''
+    redesigned_residues_multi: ''
+    symmetry_residues: ''
+    symmetry_weights: ''
+    transmembrane_buried: ''
+    transmembrane_interface: ''
+  proposal_batch: null
+  selector_expression: null
+  stack_pre_update: false
+  stack_pre_update_max_entropy: null
+  mutator_terms:
+    Pocket:
+      _type: mpnn
+      position_selector: hotspot('A_1:5;A_1:6;A_1:9;A_1:10;A_1:11;A_1:12;A_1:14;A_1:17;A_1:18;A_1:19;A_1:83;A_1:84;A_1:87;A_1:88;A_1:90;A_1:91;A_1:94;A_1:100;A_1:104;A_1:105;A_1:106;A_1:107;A_1:108;A_1:109;A_1:110;A_1:111;A_1:112;A_1:113;A_1:115;A_1:116;A_1:177;A_1:178;A_1:179;A_1:180;A_1:181;A_1:182;A_1:183;A_1:184;A_1:185;A_1:186;A_1:188;A_1:189;A_1:192;A_1:197;A_1:198;A_1:199;A_1:200;A_1:201;A_1:202;A_1:203;A_1:204;A_1:205;A_1:206;A_1:209;A_1:210')
+      fallback_to_all_mutable_if_selector_empty: false
+      map_sequence_positions_to_pdb_residues: true
+      checkpoint_ligand_mpnn: /mnt/sfs/zengzhengpeng/.foundry/checkpoints/ligandmpnn_v_32_010_25.pt
+      temperature: 0.3
+      ligand_mpnn_use_atom_context: 1
+      ligand_mpnn_use_side_chain_context: 1
+      enforce_mutation_num: true
+      backend: ligandmpnn
+  enabled_aliases:
+  - Pocket
+  selectors:
+    Pocket: None
+predocker:
+  predocker_terms: {}
+  enabled_aliases: []
+initializer:
+  kind: sequence_sampling
+  sampling:
+    method: random
+task_name: tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific
+out_dir: /mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run
+root_prediction_receipt: null
+native_scores_capture: false
+homologies:
+  A: null
+ligand_resnames: {}
+dynamic_binding_site_enabled: false
+use_metropolis_acceptance: false
+rejection_penalty:
+  enabled: false
+  decay: null
+  window: null
+enable_pyrosetta: false
+allow_mmcif_pdb_fallback: false
+per_residue_scores:
+  enabled: false
+  terms: {}
+  mutator_score_terms: {}
+  allow_missing_mutator_score_terms: false
+debug: false
+profiling:
+  enabled: false
+  modules:
+  - '*'
+  sample_interval_s: 1.0
+  gpu: false
+  cprofile: false
+  max_events: 200000
+  output_dir: null
+logging:
+  console_level: INFO
+  info_file_level: INFO
+  debug_file_level: DEBUG
+  color:
+    console: auto
+    file: strip
+    dump: strip
+steps: 2
+repeats: 1
+seed: 20274993
+types:
+  A: protein
+  B: c
+exclude_AA:
+- C
+covalent_bonds:
+- atom1:
+    chain_id: A
+    resseq: 13
+    atom_name: SG
+  atom2:
+    chain_id: B
+    resseq: 1
+    atom_name: CAB
+aa_bias: null
+named_files: null
+structure_references: {}
+reference_selection: null
+raw_model_results_dir: /mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001
+loss:
+  loss_terms:
+    comp:
+      _type: iptm
+protein_beam:
+  workers: 3
+  in_flight: 3
+seqs:
+  A: KEEWLREYLERACKRDREFREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFVDFQSERAKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEILEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL
+  B: ZBV
+nonstandard_residues:
+  aliases:
+    ZBV:
+      kind: ligand
+      source:
+        format: mmcif
+        value: /mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/inputs/ZBV.cif
+      ccd_id: ZBV
+stages:
+  default:
+    oligo:
+    - AB
+    evaluator: RF3
+    mutators:
+    - Pocket
+    mutation_num: 4
+    weighted_score_expression: comp
+    mutator_weights:
+    - 1
+skip_complex_poses: true
+repeat_index: 0
+_raw_model_results_dir_auto_managed: false
+_raw_model_results_dir_marker: null

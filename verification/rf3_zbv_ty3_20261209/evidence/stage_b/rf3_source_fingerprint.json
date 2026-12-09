@@ -1,0 +1,8 @@
+{
+  "roots": [
+    "models/rf3/src",
+    "src/foundry"
+  ],
+  "file_count": 93,
+  "manifest_sha256": "0758723fb6d8e5a3402a2ca71f1ce0a99b52cc72d3d0838371e7cfdebd340eed"
+}

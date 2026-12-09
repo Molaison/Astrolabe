@@ -1,0 +1,364 @@
+{
+  "status": "FAIL",
+  "run_root": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328",
+  "checks": {
+    "evaluation_count": 2,
+    "total_samples": 10,
+    "samples_with_readable_cif_and_score": 10,
+    "samples_with_43_heavy_atoms": 10,
+    "samples_with_46_internal_bonds": 10,
+    "samples_with_unique_expected_covalent": 10,
+    "samples_in_distance_range": 3,
+    "distance_bounds_angstrom": [
+      1.5,
+      2.5
+    ],
+    "seed": 20274993,
+    "loss_objective": "iptm only",
+    "rf3_receipt_metrics": [
+      "iptm",
+      "overall_plddt",
+      "ptm"
+    ]
+  },
+  "evaluations": [
+    {
+      "step": "step_000_AB",
+      "evaluation_dir": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB",
+      "checks": {
+        "ranking_rows": 5,
+        "sample_indices": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "custom_ccd_heavy_atoms": 43,
+        "custom_ccd_internal_bonds": 46,
+        "request_bonds": [
+          [
+            "A/CYS/13/SG",
+            "B/ZBV/1/CAB"
+          ]
+        ]
+      },
+      "samples": [
+        {
+          "sample": 0,
+          "seed": 20274993,
+          "model": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-0/step_000_AB_seed-20274993_sample-0_model.cif",
+          "model_count": 1,
+          "zbv_heavy_atoms": 43,
+          "zbv_internal_bonds": 46,
+          "covalent_connections": [
+            [
+              "A",
+              "CYS",
+              "13",
+              "SG",
+              "B",
+              "ZBV",
+              "1",
+              "CAB"
+            ]
+          ],
+          "sg_cab_distance_angstrom": 1.403216501521092,
+          "distance_in_range": false,
+          "iptm": 0.8548445701599121,
+          "ptm": 0.8619507551193237,
+          "overall_plddt": 0.7871,
+          "summary_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-0/step_000_AB_seed-20274993_sample-0_summary_confidences.json",
+          "confidence_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-0/step_000_AB_seed-20274993_sample-0_confidences.json",
+          "internal_bond_graph_matches": true,
+          "unique_expected_covalent": true
+        },
+        {
+          "sample": 1,
+          "seed": 20274993,
+          "model": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-1/step_000_AB_seed-20274993_sample-1_model.cif",
+          "model_count": 1,
+          "zbv_heavy_atoms": 43,
+          "zbv_internal_bonds": 46,
+          "covalent_connections": [
+            [
+              "A",
+              "CYS",
+              "13",
+              "SG",
+              "B",
+              "ZBV",
+              "1",
+              "CAB"
+            ]
+          ],
+          "sg_cab_distance_angstrom": 4.256640449473054,
+          "distance_in_range": false,
+          "iptm": 0.8536081314086914,
+          "ptm": 0.8616854548454285,
+          "overall_plddt": 0.7871,
+          "summary_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-1/step_000_AB_seed-20274993_sample-1_summary_confidences.json",
+          "confidence_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-1/step_000_AB_seed-20274993_sample-1_confidences.json",
+          "internal_bond_graph_matches": true,
+          "unique_expected_covalent": true
+        },
+        {
+          "sample": 2,
+          "seed": 20274993,
+          "model": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-2/step_000_AB_seed-20274993_sample-2_model.cif",
+          "model_count": 1,
+          "zbv_heavy_atoms": 43,
+          "zbv_internal_bonds": 46,
+          "covalent_connections": [
+            [
+              "A",
+              "CYS",
+              "13",
+              "SG",
+              "B",
+              "ZBV",
+              "1",
+              "CAB"
+            ]
+          ],
+          "sg_cab_distance_angstrom": 1.2126081223140477,
+          "distance_in_range": false,
+          "iptm": 0.855048656463623,
+          "ptm": 0.8616294860839844,
+          "overall_plddt": 0.7871,
+          "summary_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-2/step_000_AB_seed-20274993_sample-2_summary_confidences.json",
+          "confidence_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-2/step_000_AB_seed-20274993_sample-2_confidences.json",
+          "internal_bond_graph_matches": true,
+          "unique_expected_covalent": true
+        },
+        {
+          "sample": 3,
+          "seed": 20274993,
+          "model": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-3/step_000_AB_seed-20274993_sample-3_model.cif",
+          "model_count": 1,
+          "zbv_heavy_atoms": 43,
+          "zbv_internal_bonds": 46,
+          "covalent_connections": [
+            [
+              "A",
+              "CYS",
+              "13",
+              "SG",
+              "B",
+              "ZBV",
+              "1",
+              "CAB"
+            ]
+          ],
+          "sg_cab_distance_angstrom": 1.258023247921739,
+          "distance_in_range": false,
+          "iptm": 0.8551058173179626,
+          "ptm": 0.8623735308647156,
+          "overall_plddt": 0.7871,
+          "summary_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-3/step_000_AB_seed-20274993_sample-3_summary_confidences.json",
+          "confidence_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-3/step_000_AB_seed-20274993_sample-3_confidences.json",
+          "internal_bond_graph_matches": true,
+          "unique_expected_covalent": true
+        },
+        {
+          "sample": 4,
+          "seed": 20274993,
+          "model": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-4/step_000_AB_seed-20274993_sample-4_model.cif",
+          "model_count": 1,
+          "zbv_heavy_atoms": 43,
+          "zbv_internal_bonds": 46,
+          "covalent_connections": [
+            [
+              "A",
+              "CYS",
+              "13",
+              "SG",
+              "B",
+              "ZBV",
+              "1",
+              "CAB"
+            ]
+          ],
+          "sg_cab_distance_angstrom": 1.157284444937928,
+          "distance_in_range": false,
+          "iptm": 0.8551886677742004,
+          "ptm": 0.8621821999549866,
+          "overall_plddt": 0.7871,
+          "summary_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-4/step_000_AB_seed-20274993_sample-4_summary_confidences.json",
+          "confidence_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/step_000_AB/step_000_AB/seed-20274993_sample-4/step_000_AB_seed-20274993_sample-4_confidences.json",
+          "internal_bond_graph_matches": true,
+          "unique_expected_covalent": true
+        }
+      ]
+    },
+    {
+      "step": "step_001_AB",
+      "evaluation_dir": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB",
+      "checks": {
+        "ranking_rows": 5,
+        "sample_indices": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "custom_ccd_heavy_atoms": 43,
+        "custom_ccd_internal_bonds": 46,
+        "request_bonds": [
+          [
+            "A/CYS/13/SG",
+            "B/ZBV/1/CAB"
+          ]
+        ]
+      },
+      "samples": [
+        {
+          "sample": 0,
+          "seed": 20274993,
+          "model": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-0/step_001_AB_seed-20274993_sample-0_model.cif",
+          "model_count": 1,
+          "zbv_heavy_atoms": 43,
+          "zbv_internal_bonds": 46,
+          "covalent_connections": [
+            [
+              "A",
+              "CYS",
+              "13",
+              "SG",
+              "B",
+              "ZBV",
+              "1",
+              "CAB"
+            ]
+          ],
+          "sg_cab_distance_angstrom": 1.8528914139636634,
+          "distance_in_range": true,
+          "iptm": 0.8509371876716614,
+          "ptm": 0.8664730787277222,
+          "overall_plddt": 0.7892,
+          "summary_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-0/step_001_AB_seed-20274993_sample-0_summary_confidences.json",
+          "confidence_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-0/step_001_AB_seed-20274993_sample-0_confidences.json",
+          "internal_bond_graph_matches": true,
+          "unique_expected_covalent": true
+        },
+        {
+          "sample": 1,
+          "seed": 20274993,
+          "model": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-1/step_001_AB_seed-20274993_sample-1_model.cif",
+          "model_count": 1,
+          "zbv_heavy_atoms": 43,
+          "zbv_internal_bonds": 46,
+          "covalent_connections": [
+            [
+              "A",
+              "CYS",
+              "13",
+              "SG",
+              "B",
+              "ZBV",
+              "1",
+              "CAB"
+            ]
+          ],
+          "sg_cab_distance_angstrom": 1.465961873636951,
+          "distance_in_range": false,
+          "iptm": 0.8510270118713379,
+          "ptm": 0.8665486574172974,
+          "overall_plddt": 0.7892,
+          "summary_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-1/step_001_AB_seed-20274993_sample-1_summary_confidences.json",
+          "confidence_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-1/step_001_AB_seed-20274993_sample-1_confidences.json",
+          "internal_bond_graph_matches": true,
+          "unique_expected_covalent": true
+        },
+        {
+          "sample": 2,
+          "seed": 20274993,
+          "model": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-2/step_001_AB_seed-20274993_sample-2_model.cif",
+          "model_count": 1,
+          "zbv_heavy_atoms": 43,
+          "zbv_internal_bonds": 46,
+          "covalent_connections": [
+            [
+              "A",
+              "CYS",
+              "13",
+              "SG",
+              "B",
+              "ZBV",
+              "1",
+              "CAB"
+            ]
+          ],
+          "sg_cab_distance_angstrom": 1.6370375171708818,
+          "distance_in_range": true,
+          "iptm": 0.8509526252746582,
+          "ptm": 0.866750180721283,
+          "overall_plddt": 0.7892,
+          "summary_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-2/step_001_AB_seed-20274993_sample-2_summary_confidences.json",
+          "confidence_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-2/step_001_AB_seed-20274993_sample-2_confidences.json",
+          "internal_bond_graph_matches": true,
+          "unique_expected_covalent": true
+        },
+        {
+          "sample": 3,
+          "seed": 20274993,
+          "model": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-3/step_001_AB_seed-20274993_sample-3_model.cif",
+          "model_count": 1,
+          "zbv_heavy_atoms": 43,
+          "zbv_internal_bonds": 46,
+          "covalent_connections": [
+            [
+              "A",
+              "CYS",
+              "13",
+              "SG",
+              "B",
+              "ZBV",
+              "1",
+              "CAB"
+            ]
+          ],
+          "sg_cab_distance_angstrom": 2.8421481792421237,
+          "distance_in_range": false,
+          "iptm": 0.8515198230743408,
+          "ptm": 0.8663440942764282,
+          "overall_plddt": 0.7892,
+          "summary_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-3/step_001_AB_seed-20274993_sample-3_summary_confidences.json",
+          "confidence_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-3/step_001_AB_seed-20274993_sample-3_confidences.json",
+          "internal_bond_graph_matches": true,
+          "unique_expected_covalent": true
+        },
+        {
+          "sample": 4,
+          "seed": 20274993,
+          "model": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-4/step_001_AB_seed-20274993_sample-4_model.cif",
+          "model_count": 1,
+          "zbv_heavy_atoms": 43,
+          "zbv_internal_bonds": 46,
+          "covalent_connections": [
+            [
+              "A",
+              "CYS",
+              "13",
+              "SG",
+              "B",
+              "ZBV",
+              "1",
+              "CAB"
+            ]
+          ],
+          "sg_cab_distance_angstrom": 1.9195050112642262,
+          "distance_in_range": true,
+          "iptm": 0.8508679866790771,
+          "ptm": 0.8665499091148376,
+          "overall_plddt": 0.7892,
+          "summary_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-4/step_001_AB_seed-20274993_sample-4_summary_confidences.json",
+          "confidence_receipt": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/step_001_AB/seed-20274993_sample-4/step_001_AB_seed-20274993_sample-4_confidences.json",
+          "internal_bond_graph_matches": true,
+          "unique_expected_covalent": true
+        }
+      ]
+    }
+  ]
+}

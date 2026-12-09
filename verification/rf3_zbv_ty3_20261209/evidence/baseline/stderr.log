@@ -1,0 +1,39 @@
+/mnt/sfs/zengzhengpeng/.gh_envs/envs/gh/lib/python3.11/site-packages/torch/cuda/__init__.py:61: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.
+  import pynvml  # type: ignore[import]
+Starting Astrolabe design pipeline
+event=span_start span_id=1db8e80d640e43f68267a54376aa59ae component=initializer alias=sequence_sampling stage=initialization step=0 status=start detail_level=summary detail=SequenceSamplingInitializer
+event=span_end span_id=1db8e80d640e43f68267a54376aa59ae component=initializer alias=sequence_sampling stage=initialization step=0 status=success duration_ms=0.484 artifact=/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/baseline-cpu-repro/tmp15-rf3pocket.v1-b3489095-ty3-ccd-startup-only-not-scientific/001_run/initialization.json result=sequence_sampling detail_level=summary detail=SequenceSamplingInitializer sequence_count=2
+ProDy is configured: verbosity='none'
+stage_enter stage=default evaluator=RF3 oligo=['AB'] mutators=['Pocket'] mutation_num=4
+Pipeline failed
+Traceback (most recent call last):
+  File "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/source/astrolabe/runtime/pipeline_driver.py", line 414, in _run_pipeline
+    _hook(
+  File "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/source/run.py", line 187, in _wrapped
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/source/astrolabe/runtime/pipeline_setup.py", line 654, in initialize_pipeline_components
+    return _hook(active_hooks, "load_pipeline_components", load_pipeline_components)(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/source/run.py", line 187, in _wrapped
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/source/astrolabe/runtime/pipeline_setup.py", line 563, in load_pipeline_components
+    result = _hook(
+             ^^^^^^
+  File "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/source/run.py", line 187, in _wrapped
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/source/astrolabe/runtime/pipeline_setup.py", line 625, in _load_pipeline_components
+    loss_computer, stage_manager = _hook(
+                                   ^^^^^^
+  File "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/source/run.py", line 187, in _wrapped
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/source/astrolabe/runtime/pipeline_setup.py", line 321, in _initialize_pipeline_math
+    _hook(
+  File "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/source/astrolabe/runtime/pipeline_init.py", line 81, in _validate_nonstandard_backend_compat
+    raise ValueError(
+ValueError: nonstandard_residues is not supported by these stage evaluators: RF3=rf3. Use AlphaFold3 for native input, or generated_structure for ligand-only coordinate replay.
+astrolabe: nonstandard_residues is not supported by these stage evaluators: RF3=rf3. Use AlphaFold3 for native input, or generated_structure for ligand-only coordinate replay.
+Check the supplied paths/configuration and the command's --help. Use astrolabe --debug <command> for a traceback.

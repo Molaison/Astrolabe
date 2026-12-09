@@ -1,0 +1,33 @@
+{
+  "protocol": "astrolabe.initialization.v1",
+  "kind": "sequence_sampling",
+  "candidate_id": "170c01d4b2ac40a5a6c11dd14e3d74d9:initial",
+  "run_id": "170c01d4b2ac40a5a6c11dd14e3d74d9",
+  "seed": 20274993,
+  "attempt": 0,
+  "candidate_count": 1,
+  "budget": {
+    "initial_candidate_limit": 1,
+    "mutable_site_count": 0,
+    "search_steps_charged": 0,
+    "search_mutations_charged": 0,
+    "native_sample_budget_source": "effective initializer/Mutator settings in config.yaml and component receipts"
+  },
+  "configuration": {
+    "kind": "sequence_sampling",
+    "sampling": {
+      "method": "random"
+    }
+  },
+  "input_sequences": {
+    "A": "KEEWLREYLERACKRDREFREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFVDFQSERAKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEILEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL",
+    "B": "ZBV"
+  },
+  "status": "completed",
+  "sequences": {
+    "A": "KEEWLREYLERACKRDREFREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFVDFQSERAKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEILEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL",
+    "B": "ZBV"
+  },
+  "structure_path": null,
+  "component_manifest": null
+}

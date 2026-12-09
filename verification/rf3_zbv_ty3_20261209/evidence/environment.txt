@@ -1,0 +1,61 @@
+hostname=pm-ad990001
+user=zengzhengpeng
+timestamp=2026-12-09T19:24:37+08:00
+kernel=Linux 5.15.0-94-generic x86_64 GNU/Linux
+source_commit=b34890956e5bb9731f93506f3d9fec74037efd52
+source_tree=/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/source
+cli_python=/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/project/closed-loop-t03/runtime-venv/bin/python
+cli_python_version=3.11.14
+startup_deps=/mnt/sfs/zengzhengpeng/scientific-tool-runtimes/uplift-astrolabe-20261120/startup-deps
+cli_deps=jsonschema,omegaconf,hydra,yaml,numpy,pandas,scipy OK
+rf3_python=/mnt/sfs/zengzhengpeng/gitrepo/foundry/.venv/bin/python
+rf3_python_version=3.12.13
+rf3_repo=/mnt/sfs/zengzhengpeng/gitrepo/foundry
+rf3_package_version=0.1.0
+rf3_package_init=regular file bytes=70 mtime=2025-12-04 23:31:56.000000000 +0800 path=/mnt/sfs/zengzhengpeng/gitrepo/foundry/models/rf3/src/rf3/__init__.py
+rf3_engine=regular file bytes=30488 mtime=2026-03-28 09:50:49.000000000 +0800 path=/mnt/sfs/zengzhengpeng/gitrepo/foundry/models/rf3/src/rf3/inference_engines/rf3.py
+rf3_checkpoint=/mnt/sfs/zengzhengpeng/.foundry/checkpoints/rf3_foundry_01_24_latest_remapped.ckpt
+rf3_checkpoint=regular file bytes=3038876446 mode=-rw-rw-r-- mtime=2025-12-26 15:11:22.000000000 +0800 path=/mnt/sfs/zengzhengpeng/.foundry/checkpoints/rf3_foundry_01_24_latest_remapped.ckpt
+rf3_checkpoint_readable=yes
+apptainer=/mnt/sfs/zengzhengpeng/.local/bin/apptainer
+apptainer version 1.4.5
+af3_sif=/mnt/sfs/zengzhengpeng/astrolabe_controlled_af3/runtime/GuidedHallucination_af3_licensed_a13_20260722.sif
+af3_sif=regular file bytes=6418354176 mode=-rwxr-xr-x mtime=2026-07-22 23:34:13.000000000 +0800 path=/mnt/sfs/zengzhengpeng/astrolabe_controlled_af3/runtime/GuidedHallucination_af3_licensed_a13_20260722.sif
+Description: GuidedHallucination + AlphaFold3 base (mount weights/tools at runtime)
+GH.BuildFeatures: ananas,pyrosetta,rosetta
+Name: GuidedHallucination
+maintainer: NVIDIA CORPORATION <cudatools@nvidia.com>
+org.label-schema.build-arch: amd64
+org.label-schema.build-date: Wednesday_22_July_2026_23:30:2_HKT
+org.label-schema.schema-version: 1.0
+org.label-schema.usage.apptainer.version: 1.5.2
+org.label-schema.usage.singularity.deffile.bootstrap: docker
+org.label-schema.usage.singularity.deffile.from: nvidia/cuda@sha256:6b3201183858bad08441837f5a5efc2c75290135cc25fcc87d9ff763190cfd09
+org.opencontainers.image.base.digest: sha256:6b3201183858bad08441837f5a5efc2c75290135cc25fcc87d9ff763190cfd09
+org.opencontainers.image.base.name: docker.io/nvidia/cuda@sha256:6b3201183858bad08441837f5a5efc2c75290135cc25fcc87d9ff763190cfd09
+org.opencontainers.image.ref.name: ubuntu
+org.opencontainers.image.version: 24.04
+
+== staged inputs ==
+regular file bytes=6192 mode=-rw-r----- path=/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/inputs/ZBV.cif
+regular file bytes=9502 mode=-rw-r----- path=/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/inputs/ZBV_conformer.cif
+regular file bytes=133589 mode=-rw-r----- path=/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/inputs/no_opi_step80__12_Zaligned_40A_noH.pdb
+
+== ZBV custom CCD ==
+_chem_comp.id                      ZBV
+atom_id=CAB comp_id=ZBV element=C
+conformer_atom_id=CAB comp_id=ZBV element=C
+
+== GPU inventory (read-only) ==
+0, NVIDIA H800, GPU-048933ba-5fa1-d9ae-b905-830a167ce7fa, 81559 MiB, 910 MiB, 80315 MiB, 0 %
+1, NVIDIA H800, GPU-034e792e-f9bc-2e50-ebe5-44e85d3e7aa1, 81559 MiB, 976 MiB, 80249 MiB, 0 %
+2, NVIDIA H800, GPU-c7d20d2e-8621-f86a-71fc-7173f7d6cf64, 81559 MiB, 4 MiB, 81221 MiB, 0 %
+3, NVIDIA H800, GPU-c04d6391-ea8e-ec9b-7936-2f6311c3d06c, 81559 MiB, 8 MiB, 81217 MiB, 0 %
+4, NVIDIA H800, GPU-81b0a2be-4952-251a-c0c1-07af8e8dc5d7, 81559 MiB, 4 MiB, 81221 MiB, 0 %
+5, NVIDIA H800, GPU-21ff54c5-f294-e6a1-d53a-4b34d67f7560, 81559 MiB, 4 MiB, 81221 MiB, 0 %
+6, NVIDIA H800, GPU-ec1f070f-439c-703b-4010-e45997197aa0, 81559 MiB, 4 MiB, 81221 MiB, 0 %
+7, NVIDIA H800, GPU-91d112c2-9b43-91a8-eb4a-1bab8bd5d8fe, 81559 MiB, 4 MiB, 81221 MiB, 0 %
+
+== GPU compute processes (read-only) ==
+GPU-048933ba-5fa1-d9ae-b905-830a167ce7fa, 1122442, python, 902 MiB
+GPU-034e792e-f9bc-2e50-ebe5-44e85d3e7aa1, 1579543, /mnt/sfs/zengzhengpeng/.local/share/rfd4-proteina-space/runtime/venv/bin/python, 966 MiB

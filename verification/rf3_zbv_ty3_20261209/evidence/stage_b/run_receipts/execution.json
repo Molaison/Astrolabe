@@ -1,0 +1,58 @@
+{
+  "runner": "astrolabe.design.coordinator",
+  "recovery": "process_lifetime",
+  "state": "completed",
+  "advances": 1,
+  "attempts": [
+    {
+      "component": "initial",
+      "boundary": "",
+      "status": "completed"
+    },
+    {
+      "component": "prediction",
+      "boundary": "native_prediction",
+      "status": "completed"
+    },
+    {
+      "component": "prepare",
+      "boundary": "",
+      "status": "completed"
+    },
+    {
+      "component": "prepare",
+      "boundary": "",
+      "status": "completed"
+    },
+    {
+      "component": "stage",
+      "boundary": "",
+      "status": "completed"
+    },
+    {
+      "component": "mutation",
+      "boundary": "native_proposal",
+      "status": "completed"
+    },
+    {
+      "component": "prediction",
+      "boundary": "native_prediction",
+      "status": "completed"
+    },
+    {
+      "component": "prepare",
+      "boundary": "",
+      "status": "completed"
+    },
+    {
+      "component": "decision",
+      "boundary": "",
+      "status": "completed"
+    },
+    {
+      "component": "stage",
+      "boundary": "",
+      "status": "completed"
+    }
+  ]
+}

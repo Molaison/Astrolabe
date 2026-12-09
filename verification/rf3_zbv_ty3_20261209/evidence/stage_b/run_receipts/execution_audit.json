@@ -1,0 +1,540 @@
+{
+  "assessment_coverage": "completed decision methods; exceptions may have partial effects",
+  "assessments": [
+    {
+      "accepted": true,
+      "accepted_revision": 0,
+      "assessment_id": 0,
+      "attempt_id": null,
+      "candidate_groups": [],
+      "complex_paths": {
+        "AB": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/structures/evaluators/alias-RF3/step_000_AB_model.cif"
+      },
+      "derived_structures": {},
+      "evaluation_records": [
+        {
+          "backend_alias": "RF3",
+          "committed_stage": "default",
+          "evaluator_alias": "RF3",
+          "execution_stage": "default",
+          "input": {
+            "chains": [
+              [
+                "A",
+                "ProteinChain",
+                "KEEWLREYLERACKRDREFREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFVDFQSERAKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEILEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL"
+              ],
+              [
+                "B",
+                "Ligand",
+                null
+              ]
+            ],
+            "oligomer": "AB",
+            "rng_seeds": [
+              20274993
+            ]
+          },
+          "invocation_id": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run::evaluation-000001",
+          "original_complex_path": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/structures/evaluators/alias-RF3/step_000_AB_model.cif",
+          "pae_publication": null,
+          "sample_identity": null,
+          "scalar_scores": [
+            [
+              "plddt",
+              0.792105330820638
+            ],
+            [
+              "ptm",
+              0.8623735308647156
+            ],
+            [
+              "iptm",
+              0.8551058173179626
+            ]
+          ],
+          "scoped_scalars": [],
+          "seed_semantics": "dispatched_input_rng_seeds",
+          "step": 0
+        }
+      ],
+      "kind": "initial",
+      "score_details": {
+        "AB": {
+          "chain_pair_pae": {
+            "nonfinite": "nan"
+          },
+          "chain_pair_pae_min": {
+            "nonfinite": "nan"
+          },
+          "chain_pair_pde": {
+            "nonfinite": "nan"
+          },
+          "chain_pair_pde_min": {
+            "nonfinite": "nan"
+          },
+          "chain_ptm": 0.74,
+          "comp": 0.8551058173179626,
+          "cross_pae": {
+            "nonfinite": "nan"
+          },
+          "cross_pae_min": {
+            "nonfinite": "nan"
+          },
+          "cross_pde": {
+            "nonfinite": "nan"
+          },
+          "cross_pde_min": {
+            "nonfinite": "nan"
+          },
+          "intra_pae": {
+            "nonfinite": "nan"
+          },
+          "intra_pae_min": {
+            "nonfinite": "nan"
+          },
+          "intra_pde": {
+            "nonfinite": "nan"
+          },
+          "intra_pde_min": {
+            "nonfinite": "nan"
+          },
+          "iptm": 0.8551058173179626,
+          "plddt": 0.792105330820638,
+          "ptm": 0.8623735308647156
+        },
+        "AB_length": 239,
+        "A_length": 238,
+        "B_length": 1,
+        "chain_pair_pae": {
+          "nonfinite": "nan"
+        },
+        "chain_pair_pae_min": {
+          "nonfinite": "nan"
+        },
+        "chain_pair_pde": {
+          "nonfinite": "nan"
+        },
+        "chain_pair_pde_min": {
+          "nonfinite": "nan"
+        },
+        "chain_ptm": 0.74,
+        "comp": 0.8551058173179626,
+        "cross_pae": {
+          "nonfinite": "nan"
+        },
+        "cross_pae_min": {
+          "nonfinite": "nan"
+        },
+        "cross_pde": {
+          "nonfinite": "nan"
+        },
+        "cross_pde_min": {
+          "nonfinite": "nan"
+        },
+        "intra_pae": {
+          "nonfinite": "nan"
+        },
+        "intra_pae_min": {
+          "nonfinite": "nan"
+        },
+        "intra_pde": {
+          "nonfinite": "nan"
+        },
+        "intra_pde_min": {
+          "nonfinite": "nan"
+        },
+        "iptm": 0.8551058173179626,
+        "iteration": 0,
+        "plddt": 0.792105330820638,
+        "prefix_steps": 1,
+        "ptm": 0.8623735308647156,
+        "step": 0
+      },
+      "sequences": {
+        "cB": "ZBV",
+        "pA": "KEEWLREYLERACKRDREFREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFVDFQSERAKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEILEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL"
+      },
+      "stage": "default",
+      "step": 0,
+      "weighted_score": 0.8551058173179626
+    },
+    {
+      "accepted": false,
+      "accepted_revision": 0,
+      "assessment_id": 1,
+      "attempt_id": 1,
+      "candidate_groups": [],
+      "complex_paths": {
+        "AB": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/structures/evaluators/alias-RF3/step_001_AB_model.cif"
+      },
+      "derived_structures": {},
+      "evaluation_records": [
+        {
+          "backend_alias": "RF3",
+          "committed_stage": "default",
+          "evaluator_alias": "RF3",
+          "execution_stage": "default",
+          "input": {
+            "chains": [
+              [
+                "A",
+                "ProteinChain",
+                "KEEWLREYLERACKRDREYREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFIDFQSERSKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEITEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL"
+              ],
+              [
+                "B",
+                "Ligand",
+                null
+              ]
+            ],
+            "oligomer": "AB",
+            "rng_seeds": [
+              20274993
+            ]
+          },
+          "invocation_id": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run::evaluation-000002",
+          "original_complex_path": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/structures/evaluators/alias-RF3/step_001_AB_model.cif",
+          "pae_publication": null,
+          "sample_identity": null,
+          "scalar_scores": [
+            [
+              "plddt",
+              0.7941754868449453
+            ],
+            [
+              "ptm",
+              0.8663440942764282
+            ],
+            [
+              "iptm",
+              0.8515198230743408
+            ]
+          ],
+          "scoped_scalars": [],
+          "seed_semantics": "dispatched_input_rng_seeds",
+          "step": 1
+        }
+      ],
+      "kind": "mutation",
+      "score_details": {
+        "AB": {
+          "chain_pair_pae": {
+            "nonfinite": "nan"
+          },
+          "chain_pair_pae_min": {
+            "nonfinite": "nan"
+          },
+          "chain_pair_pde": {
+            "nonfinite": "nan"
+          },
+          "chain_pair_pde_min": {
+            "nonfinite": "nan"
+          },
+          "chain_ptm": 0.74,
+          "comp": 0.8515198230743408,
+          "cross_pae": {
+            "nonfinite": "nan"
+          },
+          "cross_pae_min": {
+            "nonfinite": "nan"
+          },
+          "cross_pde": {
+            "nonfinite": "nan"
+          },
+          "cross_pde_min": {
+            "nonfinite": "nan"
+          },
+          "intra_pae": {
+            "nonfinite": "nan"
+          },
+          "intra_pae_min": {
+            "nonfinite": "nan"
+          },
+          "intra_pde": {
+            "nonfinite": "nan"
+          },
+          "intra_pde_min": {
+            "nonfinite": "nan"
+          },
+          "iptm": 0.8515198230743408,
+          "plddt": 0.7941754868449453,
+          "ptm": 0.8663440942764282
+        },
+        "AB_length": 239,
+        "A_length": 238,
+        "B_length": 1,
+        "acceptance_gate_passed": 1.0,
+        "chain_pair_pae": {
+          "nonfinite": "nan"
+        },
+        "chain_pair_pae_min": {
+          "nonfinite": "nan"
+        },
+        "chain_pair_pde": {
+          "nonfinite": "nan"
+        },
+        "chain_pair_pde_min": {
+          "nonfinite": "nan"
+        },
+        "chain_ptm": 0.74,
+        "comp": 0.8515198230743408,
+        "cross_pae": {
+          "nonfinite": "nan"
+        },
+        "cross_pae_min": {
+          "nonfinite": "nan"
+        },
+        "cross_pde": {
+          "nonfinite": "nan"
+        },
+        "cross_pde_min": {
+          "nonfinite": "nan"
+        },
+        "delta_chain_ptm": 0.0,
+        "delta_comp": -0.003585994243621826,
+        "delta_iptm": -0.003585994243621826,
+        "delta_plddt": 0.002070156024307268,
+        "delta_prefix_steps": 1.0,
+        "delta_ptm": 0.0039705634117126465,
+        "delta_weighted_score": -0.003585994243621826,
+        "intra_pae": {
+          "nonfinite": "nan"
+        },
+        "intra_pae_min": {
+          "nonfinite": "nan"
+        },
+        "intra_pde": {
+          "nonfinite": "nan"
+        },
+        "intra_pde_min": {
+          "nonfinite": "nan"
+        },
+        "iptm": 0.8515198230743408,
+        "iteration": 1,
+        "mutator_selector_Pocket_pA_plddt_after_mean": 0.7838835818771377,
+        "mutator_selector_Pocket_pA_plddt_before_mean": 0.7812774126435161,
+        "mutator_selector_Pocket_pA_plddt_delta": 0.002606169233621558,
+        "mutator_selector_Pocket_pA_selected_count": 55.0,
+        "mutator_selector_Pocket_plddt_after_mean": 0.7838835818771377,
+        "mutator_selector_Pocket_plddt_before_mean": 0.7812774126435161,
+        "mutator_selector_Pocket_plddt_delta": 0.002606169233621558,
+        "mutator_selector_Pocket_selected_count": 55.0,
+        "plddt": 0.7941754868449453,
+        "prefix_steps": 2,
+        "previous_chain_ptm": 0.74,
+        "previous_comp": 0.8551058173179626,
+        "previous_iptm": 0.8551058173179626,
+        "previous_plddt": 0.792105330820638,
+        "previous_prefix_steps": 1.0,
+        "previous_ptm": 0.8623735308647156,
+        "previous_weighted_score": 0.8551058173179626,
+        "ptm": 0.8663440942764282,
+        "stage_entry": 0.0,
+        "step": 1
+      },
+      "sequences": {
+        "cB": "ZBV",
+        "pA": "KEEWLREYLERACKRDREYREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFIDFQSERSKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEITEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL"
+      },
+      "stage": "default",
+      "step": 1,
+      "weighted_score": 0.8515198230743408
+    }
+  ],
+  "cache_reuses": [],
+  "identity_scope": "assessment and attempt IDs are local to this run",
+  "invocations": [
+    {
+      "backend_alias": "RF3",
+      "committed_stage": "default",
+      "error_type": null,
+      "execution_stage": "default",
+      "inputs": [
+        {
+          "chains": [
+            [
+              "A",
+              "ProteinChain",
+              "KEEWLREYLERACKRDREFREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFVDFQSERAKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEILEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL"
+            ],
+            [
+              "B",
+              "Ligand",
+              null
+            ]
+          ],
+          "oligomer": "AB",
+          "rng_seeds": [
+            20274993
+          ]
+        }
+      ],
+      "invocation_id": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run::evaluation-000001",
+      "observation_errors": [],
+      "proposal_input_identity": null,
+      "proposal_slot_id": null,
+      "records": [
+        {
+          "backend_alias": "RF3",
+          "committed_stage": "default",
+          "evaluator_alias": "RF3",
+          "execution_stage": "default",
+          "input": {
+            "chains": [
+              [
+                "A",
+                "ProteinChain",
+                "KEEWLREYLERACKRDREFREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFVDFQSERAKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEILEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL"
+              ],
+              [
+                "B",
+                "Ligand",
+                null
+              ]
+            ],
+            "oligomer": "AB",
+            "rng_seeds": [
+              20274993
+            ]
+          },
+          "invocation_id": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run::evaluation-000001",
+          "original_complex_path": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-kxgj2g50/structures/evaluators/alias-RF3/step_000_AB_model.cif",
+          "pae_publication": null,
+          "sample_identity": null,
+          "scalar_scores": [
+            [
+              "plddt",
+              0.792105330820638
+            ],
+            [
+              "ptm",
+              0.8623735308647156
+            ],
+            [
+              "iptm",
+              0.8551058173179626
+            ]
+          ],
+          "scoped_scalars": [],
+          "seed_semantics": "dispatched_input_rng_seeds",
+          "step": 0
+        }
+      ],
+      "speculative": false,
+      "status": "completed",
+      "step": 0
+    },
+    {
+      "backend_alias": "RF3",
+      "committed_stage": "default",
+      "error_type": null,
+      "execution_stage": "default",
+      "inputs": [
+        {
+          "chains": [
+            [
+              "A",
+              "ProteinChain",
+              "KEEWLREYLERACKRDREYREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFIDFQSERSKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEITEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL"
+            ],
+            [
+              "B",
+              "Ligand",
+              null
+            ]
+          ],
+          "oligomer": "AB",
+          "rng_seeds": [
+            20274993
+          ]
+        }
+      ],
+      "invocation_id": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run::evaluation-000002",
+      "observation_errors": [],
+      "proposal_input_identity": null,
+      "proposal_slot_id": null,
+      "records": [
+        {
+          "backend_alias": "RF3",
+          "committed_stage": "default",
+          "evaluator_alias": "RF3",
+          "execution_stage": "default",
+          "input": {
+            "chains": [
+              [
+                "A",
+                "ProteinChain",
+                "KEEWLREYLERACKRDREYREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFIDFQSERSKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEITEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL"
+              ],
+              [
+                "B",
+                "Ligand",
+                null
+              ]
+            ],
+            "oligomer": "AB",
+            "rng_seeds": [
+              20274993
+            ]
+          },
+          "invocation_id": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run::evaluation-000002",
+          "original_complex_path": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/structures/evaluators/alias-RF3/step_001_AB_model.cif",
+          "pae_publication": null,
+          "sample_identity": null,
+          "scalar_scores": [
+            [
+              "plddt",
+              0.7941754868449453
+            ],
+            [
+              "ptm",
+              0.8663440942764282
+            ],
+            [
+              "iptm",
+              0.8515198230743408
+            ]
+          ],
+          "scoped_scalars": [],
+          "seed_semantics": "dispatched_input_rng_seeds",
+          "step": 1
+        }
+      ],
+      "speculative": false,
+      "status": "completed",
+      "step": 1
+    }
+  ],
+  "observation_errors": [],
+  "recovery": {
+    "exact_resume": false,
+    "purpose": "observational evidence only"
+  },
+  "run_id": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run",
+  "sampling": "input seeds are observed, backend RNG/sample identity is not inferred",
+  "schema_version": 1,
+  "stage_entry_observations": [
+    {
+      "accepted_revision": 0,
+      "accepted_step": 0,
+      "committed_stage_after": "default",
+      "error_type": null,
+      "gate_active_after": false,
+      "source_stage": "default",
+      "step": 0,
+      "target_stage": null
+    },
+    {
+      "accepted_revision": 0,
+      "accepted_step": 0,
+      "committed_stage_after": "default",
+      "error_type": null,
+      "gate_active_after": false,
+      "source_stage": "default",
+      "step": 1,
+      "target_stage": null
+    }
+  ],
+  "terminal_status": "completed"
+}

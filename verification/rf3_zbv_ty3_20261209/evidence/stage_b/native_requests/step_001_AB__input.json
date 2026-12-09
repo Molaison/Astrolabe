@@ -1,0 +1,25 @@
+{
+  "name": "step_001_AB",
+  "components": [
+    {
+      "seq": "KEEWLREYLERACKRDREYREKFIKIFAIDSIILLIFTLFLLFLLLRDLPLETRLKLLALLLLIFLILDILIILGLKKTLEKLKKAVKEQQEELRAAKVLPQDFIDFQSERSKELFELYEKALKRLAYLYLIPVLTFVLIVLLGGYRALPLAVTVMLFLMGVAQFVKVLLLKELYEKDLEFAEEVIERYKKLGLPEEITEELEKRLKERKEEYKKLLKLLLLTGLLLLLLSLLLFLKL",
+      "chain_id": "A",
+      "chain_type": "polypeptide(L)"
+    },
+    {
+      "path": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/raw/repeat_001/evaluators/alias-RF3/rf3/core-jt3d9vn9/step_001_AB/custom_ligand.cif"
+    }
+  ],
+  "bonds": [
+    [
+      "A/CYS/13/SG",
+      "B/ZBV/1/CAB"
+    ]
+  ],
+  "template_selection": [
+    "B/ZBV/1/*"
+  ],
+  "ground_truth_conformer_selection": [
+    "B/ZBV/1/*"
+  ]
+}

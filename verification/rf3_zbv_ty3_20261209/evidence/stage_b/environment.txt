@@ -1,0 +1,10 @@
+source=/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/candidate-b60454c7/source
+source_commit=b60454c7ef0ff83605d08ff3c8daef04db5261a7
+gpu_index=2
+gpu_free_mib_at_start=81221
+gpu_used_mib_at_start=4
+2, NVIDIA H800, GPU-c7d20d2e-8621-f86a-71fc-7173f7d6cf64, 81559 MiB, 4 MiB, 81221 MiB
+config=/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/config/stage_b_b60454c7.json
+started_at=2026-12-09T19:33:28+08:00
+finished_at=2026-12-09T19:36:28+08:00
+2, NVIDIA H800, GPU-c7d20d2e-8621-f86a-71fc-7173f7d6cf64, 81559 MiB, 4 MiB, 81221 MiB

@@ -1,0 +1,66 @@
+{
+  "schema": "astrolabe.rf3-zbv-ty3-test/v1",
+  "status": "FAIL",
+  "scope": "TY3 CCD/RF3 startup and sample-delivery canary; not a scientific scoring comparison",
+  "baseline_commit": "b34890956e5bb9731f93506f3d9fec74037efd52",
+  "candidate_commit": "b60454c7ef0ff83605d08ff3c8daef04db5261a7",
+  "candidate_worktree": "/tmp/zpzeng/worktrees/astrolabe-zewu-ty3-candidate-b60454c7-20261209",
+  "test_worktree": "/tmp/zpzeng/worktrees/astrolabe-zewu-ty3-test-20261209",
+  "ty3": {
+    "host": "pm-ad990001",
+    "gpu_index": 2,
+    "gpu_name": "NVIDIA H800",
+    "gpu_uuid": "GPU-c7d20d2e-8621-f86a-71fc-7173f7d6cf64",
+    "gpu_memory_total_mib": 81559,
+    "gpu_free_mib_at_start": 81221,
+    "gpu_peak_used_mib": 6883,
+    "wall_seconds": 179,
+    "container": "/mnt/sfs/zengzhengpeng/astrolabe_controlled_af3/runtime/GuidedHallucination_af3_licensed_a13_20260722.sif",
+    "container_sha256": "242aae3bb97c5c7ea374dab5d7462e04863d9d48ba2ee00cc57e6c0a57a538e3",
+    "container_used_by_rf3_native_path": false
+  },
+  "rf3": {
+    "repo": "/mnt/sfs/zengzhengpeng/gitrepo/foundry",
+    "repo_git_head": null,
+    "package_version": "0.1.0",
+    "source_manifest_sha256": "0758723fb6d8e5a3402a2ca71f1ce0a99b52cc72d3d0838371e7cfdebd340eed",
+    "checkpoint": "/mnt/sfs/zengzhengpeng/.foundry/checkpoints/rf3_foundry_01_24_latest_remapped.ckpt",
+    "checkpoint_sha256": "364ef592fd8042a9cf4176d045015190f8322f961ccca38d891b20ca578d3bb0",
+    "recycles": 10,
+    "diffusion_steps": 50,
+    "samples_per_evaluation": 5,
+    "seed": 20274993
+  },
+  "run": {
+    "exit_code": 0,
+    "unknown_requests": 0,
+    "retried": false,
+    "remote_run_root": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328",
+    "evaluations": 2,
+    "samples": 10,
+    "weighted_iptm_by_evaluation": [0.8551058173179626, 0.8515198230743408]
+  },
+  "acceptance": {
+    "ccd_in_native_request": "PASS",
+    "zbv_heavy_atoms_per_sample": "10/10 have 43",
+    "zbv_internal_bonds_per_sample": "10/10 have 46",
+    "unique_sg_cab_covalent": "10/10",
+    "readable_cif_and_scores": "10/10",
+    "distance_in_range": "3/10",
+    "distance_bounds_angstrom": [1.5, 2.5],
+    "overall": "FAIL"
+  },
+  "scores": {
+    "loss_objective": "iptm",
+    "rf3_receipt_metrics": ["iptm", "ptm", "overall_plddt"],
+    "science_comparison": false
+  },
+  "evidence": {
+    "readme": "verification/rf3_zbv_ty3_20261209/README.md",
+    "validation": "verification/rf3_zbv_ty3_20261209/evidence/stage_b/validation.json",
+    "distances": "verification/rf3_zbv_ty3_20261209/evidence/stage_b/sg_cab_distances.csv",
+    "command": "verification/rf3_zbv_ty3_20261209/evidence/stage_b/command.txt",
+    "environment": "verification/rf3_zbv_ty3_20261209/evidence/stage_b/environment.txt",
+    "runtime_fingerprints": "verification/rf3_zbv_ty3_20261209/evidence/stage_b/runtime_fingerprints.txt"
+  }
+}

@@ -1,0 +1,7 @@
+candidate_commit=b60454c7ef0ff83605d08ff3c8daef04db5261a7
+rf3_repo=/mnt/sfs/zengzhengpeng/gitrepo/foundry
+rf3_repo_git_head=unavailable (not a git checkout)
+checkpoint=/mnt/sfs/zengzhengpeng/.foundry/checkpoints/rf3_foundry_01_24_latest_remapped.ckpt
+364ef592fd8042a9cf4176d045015190f8322f961ccca38d891b20ca578d3bb0  /mnt/sfs/zengzhengpeng/.foundry/checkpoints/rf3_foundry_01_24_latest_remapped.ckpt
+container=/mnt/sfs/zengzhengpeng/astrolabe_controlled_af3/runtime/GuidedHallucination_af3_licensed_a13_20260722.sif
+242aae3bb97c5c7ea374dab5d7462e04863d9d48ba2ee00cc57e6c0a57a538e3  /mnt/sfs/zengzhengpeng/astrolabe_controlled_af3/runtime/GuidedHallucination_af3_licensed_a13_20260722.sif

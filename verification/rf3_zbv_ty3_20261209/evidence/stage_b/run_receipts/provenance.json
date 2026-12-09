@@ -1,0 +1,145 @@
+{
+  "config": {
+    "algorithm": "sha256",
+    "path": "config.yaml",
+    "reason": null,
+    "resolved": {
+      "algorithm": "sha256",
+      "encoding": "canonical-json-v1",
+      "reason": "MissingMandatoryValue: Missing mandatory value: ligandmpnn\n    full_key: weight_path.ligandmpnn\n    object_type=dict",
+      "scope": "resolved persisted view at provenance collection; includes operational paths",
+      "sha256": null
+    },
+    "sha256": "75416fcd95eb6d1b0e14a3c4e814047d938cfc82d950db2029c0ee2e1fc0d480"
+  },
+  "dependencies": {
+    "biopython": "1.86",
+    "hydra-core": "1.3.2",
+    "numpy": "1.26.4",
+    "omegaconf": "2.3.0",
+    "scipy": "1.17.1",
+    "torch": "2.7.1"
+  },
+  "ended_at": "2026-12-09T11:36:25+00:00",
+  "error": null,
+  "git": {
+    "available": false,
+    "branch": null,
+    "commit": null,
+    "dirty": null,
+    "dirty_entries": null,
+    "dirty_scope": "tracked modifications; untracked files and submodule worktrees excluded",
+    "reason": "no .git in source root (installed or copied source tree)",
+    "root": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/candidate-b60454c7/source"
+  },
+  "hardware": {
+    "cpu_count": 192,
+    "device_visibility_env": {
+      "CUDA_VISIBLE_DEVICES": "2",
+      "HIP_VISIBLE_DEVICES": null,
+      "NVIDIA_VISIBLE_DEVICES": null
+    },
+    "machine": "x86_64",
+    "nvidia_smi": {
+      "available": true,
+      "command": "/usr/bin/nvidia-smi --query-gpu=index,name,driver_version,memory.total,compute_cap --format=csv,noheader",
+      "count": 8,
+      "gpus": [
+        {
+          "compute_capability": "9.0",
+          "driver_version": "550.163.01",
+          "index": "0",
+          "memory_total": "81559 MiB",
+          "name": "NVIDIA H800"
+        },
+        {
+          "compute_capability": "9.0",
+          "driver_version": "550.163.01",
+          "index": "1",
+          "memory_total": "81559 MiB",
+          "name": "NVIDIA H800"
+        },
+        {
+          "compute_capability": "9.0",
+          "driver_version": "550.163.01",
+          "index": "2",
+          "memory_total": "81559 MiB",
+          "name": "NVIDIA H800"
+        },
+        {
+          "compute_capability": "9.0",
+          "driver_version": "550.163.01",
+          "index": "3",
+          "memory_total": "81559 MiB",
+          "name": "NVIDIA H800"
+        },
+        {
+          "compute_capability": "9.0",
+          "driver_version": "550.163.01",
+          "index": "4",
+          "memory_total": "81559 MiB",
+          "name": "NVIDIA H800"
+        },
+        {
+          "compute_capability": "9.0",
+          "driver_version": "550.163.01",
+          "index": "5",
+          "memory_total": "81559 MiB",
+          "name": "NVIDIA H800"
+        },
+        {
+          "compute_capability": "9.0",
+          "driver_version": "550.163.01",
+          "index": "6",
+          "memory_total": "81559 MiB",
+          "name": "NVIDIA H800"
+        },
+        {
+          "compute_capability": "9.0",
+          "driver_version": "550.163.01",
+          "index": "7",
+          "memory_total": "81559 MiB",
+          "name": "NVIDIA H800"
+        }
+      ]
+    },
+    "platform": "Linux-5.15.0-94-generic-x86_64-with-glibc2.35"
+  },
+  "input_files": {
+    "homologies": {
+      "A": null
+    },
+    "named_files": null
+  },
+  "python": {
+    "executable": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/project/closed-loop-t03/runtime-venv/bin/python",
+    "implementation": "CPython",
+    "version": "3.11.14"
+  },
+  "run": {
+    "repeat_index": 0,
+    "repeats": 1,
+    "run_dir": "/mnt/sfs/zengzhengpeng/project_run_staging/biliverdin_20261119_ty3/astrolabe_zbv_ty3_preflight_20261209/runs/stage-b-gpu2-20261209T193328/output/tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific/001_run",
+    "seed": 20274993,
+    "task_name": "tmp15-rf3pocket.v1-b60454c7-ty3-ccd-rf3-sample-delivery-only-not-scientific"
+  },
+  "schema_version": 1,
+  "started_at": "2026-12-09T11:33:42+00:00",
+  "state": "completed",
+  "status_history": [
+    {
+      "at": "2026-12-09T11:33:42+00:00",
+      "state": "started"
+    },
+    {
+      "at": "2026-12-09T11:36:25+00:00",
+      "state": "completed"
+    }
+  ],
+  "terminal": true,
+  "updated_at": "2026-12-09T11:36:25+00:00",
+  "version": {
+    "astrolabe": "0.1.0",
+    "source": "package attribute"
+  }
+}
