@@ -129,8 +129,8 @@ def _install_fake_rna_components(
     import astrolabe.config.component_config as component_config
     import astrolabe.evaluators.utils as evaluator_utils
     import astrolabe.mutators.base as mutator_base
+    from astrolabe.runtime import pipeline_setup
     import astrolabe.utils.base as utils_base
-    import run as run_module
 
     def initialize(_args):
         return None
@@ -220,8 +220,8 @@ def _install_fake_rna_components(
         value = Evaluators({"AF3": Evaluator()})
         return value
 
-    monkeypatch.setattr(run_module, "initialize_global_config", initialize)
-    monkeypatch.setattr(run_module, "setup_protomers", setup)
+    monkeypatch.setattr(pipeline_setup, "initialize_global_config", initialize)
+    monkeypatch.setattr(pipeline_setup, "setup_protomers", setup)
     monkeypatch.setattr(component_config, "merge_component_config", merge)
     monkeypatch.setattr(evaluator_utils, "construct_evaluators", construct_evaluators)
     monkeypatch.setattr(mutator_base, "build_mutators", build_mutators)

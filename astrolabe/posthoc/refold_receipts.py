@@ -257,14 +257,14 @@ def numeric_source_record(
         for path in (root / "astrolabe").rglob("*.py")
         if path.is_file()
     )
-    run_module = (root / "run.py").resolve()
-    if not own_files or not run_module.is_file():
+    run_script = (root / "run.py").resolve()
+    if not own_files or not run_script.is_file():
         raise RefoldReceiptConflict(
             f"Own Python source closure is incomplete under {root}"
         )
     own_mapping = {
         path.relative_to(root).as_posix(): path
-        for path in (*own_files, run_module)
+        for path in (*own_files, run_script)
     }
     own_records = content_manifest(
         own_mapping,

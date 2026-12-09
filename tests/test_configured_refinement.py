@@ -308,21 +308,18 @@ class _Probe:
 
 
 def _install_probe(monkeypatch, probe: _Probe) -> None:
+    from astrolabe.runtime import pipeline_setup
+
     monkeypatch.setattr(
-        run,
+        pipeline_setup,
         "prepare_pipeline_state",
         probe.prepare,
     )
     monkeypatch.setattr(
-        run,
+        pipeline_setup,
         "load_pipeline_components",
         probe.load,
     )
-    def load_run_module():
-        probe.loader_calls += 1
-        return run
-
-    monkeypatch.setattr(app_module, "_load_run_module", load_run_module)
 
 
 def _events(path: Path) -> list[dict]:
@@ -618,7 +615,9 @@ def test_parent_receipt_pose_view_is_ready_before_mutation_without_rescoring(
     raw["search"]["max_evaluations"] = 3
     probe = _Probe(tmp_path / "raw" / "models")
     _install_probe(monkeypatch, probe)
-    ensure = run._ensure_evaluation_complex_poses
+    from astrolabe.runtime import pipeline_eval, pipeline_outputs
+
+    ensure = pipeline_eval._ensure_evaluation_complex_poses
     mutate = _FakeMutator.mutate
     compute_loss = _FakeLoss.compute_loss
     initialized = []
@@ -661,9 +660,9 @@ def test_parent_receipt_pose_view_is_ready_before_mutation_without_rescoring(
         loss_calls.append(scores)
         return compute_loss(self, scores, runtime_config)
 
-    monkeypatch.setattr(run, "_init_pyrosetta_runtime", init)
+    monkeypatch.setattr(pipeline_outputs, "init_pyrosetta_runtime", init)
     monkeypatch.setattr(run.ComplexPoses, "construct_complex_poses", construct)
-    monkeypatch.setattr(run, "_ensure_evaluation_complex_poses", ensure_parent)
+    monkeypatch.setattr(pipeline_eval, "_ensure_evaluation_complex_poses", ensure_parent)
     monkeypatch.setattr(_FakeMutator, "mutate", require_pose)
     monkeypatch.setattr(_FakeLoss, "compute_loss", counted_loss)
     summary = run_configured_refinement(

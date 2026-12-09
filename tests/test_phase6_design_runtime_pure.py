@@ -432,8 +432,8 @@ def test_trajectory_recovery_reads_scoped_components(monkeypatch, tmp_path):
 
 
 def test_hipae_initialize_protomers_returns_scoped_active_runtime_context(monkeypatch, tmp_path):
-    from astrolabe.cli import app as app_module
     from astrolabe.posthoc import hipae
+    from astrolabe.runtime import pipeline_setup
 
     scoped, ctx = _new_scoped_context(tmp_path)
 
@@ -451,11 +451,8 @@ def test_hipae_initialize_protomers_returns_scoped_active_runtime_context(monkey
     partner = _FakeProtomer("FGHI", False)
     scoped.get_owner("design_state").protomers = {"A": binder, "B": partner}
 
-    fake_run_module = SimpleNamespace(
-        initialize_global_config=lambda _cfg: None,
-        setup_protomers=lambda _cfg: None,
-    )
-    monkeypatch.setattr(app_module, "_load_run_module", lambda: fake_run_module)
+    monkeypatch.setattr(pipeline_setup, "initialize_global_config", lambda _cfg: None)
+    monkeypatch.setattr(pipeline_setup, "setup_protomers", lambda _cfg: None)
 
     row = {
         "binder": "A",

@@ -484,7 +484,7 @@ def _flow_fixture(
                 "state_conflict_diagnostics": None,
             },
             sample_protocol=sample_protocol,
-            run_module=run_module,
+            pipeline=run_module,
             mutation_context=mutation_context,
         )
         math = build_portable_native_math(math_context)

@@ -335,17 +335,17 @@ def test_search_execution_retention_config_validation_and_scientific_invariance(
 def test_required_pair_metrics_derivation(tmp_path):
     # Pure pLDDT needs zero residue-pair matrices.
     cfg_plddt = _base_config(tmp_path, weighted_score_expression="plddt")
-    assert _required_pair_metrics(run, cfg_plddt, None, None) == ()
+    assert _required_pair_metrics(cfg_plddt, None, None) == ()
 
     # PAE loss requires PAE + canonical residue-pair aliases.
     cfg_pae = _base_config(tmp_path, weighted_score_expression="plddt - pae")
-    pae_required = set(_required_pair_metrics(run, cfg_pae, None, None))
+    pae_required = set(_required_pair_metrics(cfg_pae, None, None))
     assert CONFIDENCE_ALIASES["pae"] <= pae_required
     assert not (CONFIDENCE_ALIASES["pde"] & pae_required)
 
     # PDE loss requires PDE aliases.
     cfg_pde = _base_config(tmp_path, weighted_score_expression="plddt - pde")
-    pde_required = set(_required_pair_metrics(run, cfg_pde, None, None))
+    pde_required = set(_required_pair_metrics(cfg_pde, None, None))
     assert CONFIDENCE_ALIASES["pde"] <= pde_required
 
     # HiPAE selector requires PAE aliases even if expression only uses plddt.
@@ -354,12 +354,12 @@ def test_required_pair_metrics_derivation(tmp_path):
         weighted_score_expression="plddt",
         selector_expression="hipae_interface(binder_chain='A', partner_chain='B')",
     )
-    hipae_required = set(_required_pair_metrics(run, cfg_hipae, None, None))
+    hipae_required = set(_required_pair_metrics(cfg_hipae, None, None))
     assert CONFIDENCE_ALIASES["pae"] <= hipae_required
 
     # Explicit sample_plan.retain_pde_matrix requires PDE aliases.
     sample_plan = type("Plan", (), {"retain_pde_matrix": True})()
-    plan_required = set(_required_pair_metrics(run, cfg_plddt, None, sample_plan))
+    plan_required = set(_required_pair_metrics(cfg_plddt, None, sample_plan))
     assert CONFIDENCE_ALIASES["pde"] <= plan_required
 
 

@@ -126,7 +126,7 @@ def _args(tmp_path: Path, *, recovery_resume: bool = False):
             },
             "pre_eval_hooks": {},
             "post_eval_hooks": {},
-            "initializer": {"mode": "random", "pssm": None},
+            "initializer": {"kind": "sequence_sampling", "sampling": {"method": "random"}},
             "evaluator": {
                 "enabled_aliases": ["fold"],
                 "evaluator_terms": {
@@ -143,6 +143,7 @@ def _args(tmp_path: Path, *, recovery_resume: bool = False):
                 },
                 "stack_pre_update": False,
                 "stack_pre_update_max_entropy": None,
+                "MCMC": {},
                 "mutator_terms": {
                     "mutate": {"_type": "MCMC"},
                 },
@@ -177,10 +178,13 @@ def _args(tmp_path: Path, *, recovery_resume: bool = False):
 
 
 def _initialize_legacy() -> None:
+    from astrolabe.config.structure_references import StructureReferences
+
     global_config.design_state.segments = {}
     global_config.design_state.protomers = {}
     global_config.design_state.mutable_protomers = {}
     global_config.initializer_state.named_files = {}
+    global_config.initializer_state.structure_references = StructureReferences({})
     manager = SegmentManager()
     global_config.design_state.segment_manager = manager
     protomer = Protomer("A", "AAAA", "p")
@@ -209,7 +213,7 @@ def _install_run_module(
         return mutator_loads
 
     monkeypatch.setitem(EvaluatorRegistry._registry, "portable_builder_evaluator", evaluator_factory)
-    MutatorRegistry.register("portable_builder_mutator", mutator_factory)
+    monkeypatch.setitem(MutatorRegistry._registry, "portable_builder_mutator", mutator_factory)
 
     def parse_arguments(
         cfg,
@@ -329,7 +333,7 @@ def _build(
         operation_hooks=operation_hooks,
         source_paths=source_paths,
         asset_paths=asset_paths,
-        run_module=run_module,
+        pipeline=run_module,
     )
     return recipe, loads
 
@@ -372,7 +376,7 @@ def test_selected_af3_without_runtime_fails_before_state_or_models(
         build_portable_native_recipe(
             cfg,
             math_factory=_math_factory,
-            run_module=run_module,
+            pipeline=run_module,
         )
     assert calls == [("parse_arguments", None, True)]
     assert initializer_calls == []
@@ -453,7 +457,7 @@ def test_resume_rejects_coarse_source_change_before_state_or_models(
             resume_cfg,
             math_factory=_math_factory,
             asset_paths={"weights": asset},
-            run_module=run_module,
+            pipeline=run_module,
         )
     assert calls == [("parse_arguments", root, False)]
     assert initializer_calls == []
@@ -559,7 +563,7 @@ def test_resume_rejects_same_path_selected_file_content_change(
             resume_cfg,
             math_factory=_math_factory,
             asset_paths={"weights": asset},
-            run_module=run_module,
+            pipeline=run_module,
         )
     assert calls == [
         ("parse_arguments", root, False),
@@ -641,7 +645,7 @@ def test_unbound_active_loss_executable_fails_before_state_or_models(
         build_portable_native_recipe(
             cfg,
             math_factory=_math_factory,
-            run_module=run_module,
+            pipeline=run_module,
         )
     assert calls == [("parse_arguments", None, True)]
     assert initializer_calls == []

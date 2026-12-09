@@ -1020,7 +1020,7 @@ def _contains_enabled_hook(value: Any) -> bool:
     return False
 
 
-def _validate_configured_losses(run_module: Any, cfg: Any):
+def _validate_configured_losses(cfg: Any):
     """Inspect registered loss functions without constructing a LossEngine."""
 
     try:
@@ -1032,11 +1032,14 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     from astrolabe.config.loss_config import (
         PAIR_PAE_LOSSES, SAMPLE_CONFIDENCE_LOSSES, loss_oligomers, resolve_confidence_selectors,
     )
+    from astrolabe.config.loss_metadata import PYROSETTA_LOSS_TYPES
     from astrolabe.losses.base import (
         extract_best_namespace_terms,
         extract_loss_terms,
         loss_registry,
     )
+    from astrolabe.runtime.pipeline_init import _selects_hipae
+    from astrolabe.runtime.pipeline_outputs import POST_EVAL_HOOK_LOSS_TYPES
     from astrolabe.runtime.runtime_usage import selected_explicit_losses
     from astrolabe.selectors.spec import SAMPLE
     from .configured_sample_confidence import (
@@ -1088,7 +1091,7 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
             evaluator_section, ("boltz",), evaluator_term, family="evaluator", resolve=False,
         )
     sample_metrics = configured_sample_metrics(evaluator_kind, options=sample_options)
-    if sample_metrics and run_module._selects_hipae(cfg):
+    if sample_metrics and _selects_hipae(cfg):
         sample_metrics = frozenset()
     retain_pde_matrix = search.get("retain_pde_matrix", False)
     if retain_pde_matrix and "pde" not in sample_metrics:
@@ -1209,10 +1212,10 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
                 ) from exc
             continue
         code = getattr(function, "__code__", None)
-        needs_pose = spec_name in run_module.PYROSETTA_LOSS_TYPES or (
+        needs_pose = spec_name in PYROSETTA_LOSS_TYPES or (
             code is not None and "_require_pyrosetta" in code.co_names
         )
-        if spec_name in run_module.POST_EVAL_HOOK_LOSS_TYPES or (needs_pose and not isolated):
+        if spec_name in POST_EVAL_HOOK_LOSS_TYPES or (needs_pose and not isolated):
             raise ValueError(
                 "configured refinement loss requires live complex poses or a "
                 f"post-eval hook ({name!r}); an exact pose codec is required"
@@ -1231,7 +1234,6 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
 
 
 def _required_pair_metrics(
-    run_module: Any,
     cfg: Any,
     frozen_plan: Any,
     sample_plan: Any,
@@ -1244,6 +1246,7 @@ def _required_pair_metrics(
         extract_loss_terms,
         loss_registry,
     )
+    from astrolabe.runtime.pipeline_init import _selects_hipae
     from astrolabe.runtime.runtime_usage import selected_explicit_losses
     from astrolabe.selectors.spec import SAMPLE
 
@@ -1297,7 +1300,7 @@ def _required_pair_metrics(
         if spec_name in CONTACT_PROBS_LOSSES or name == "contact_probs":
             required.add("contact_probs")
 
-    if run_module._selects_hipae(cfg):
+    if _selects_hipae(cfg):
         required.update(CONFIDENCE_ALIASES["pae"])
     if sample_plan is not None and getattr(sample_plan, "retain_pde_matrix", False):
         required.update(CONFIDENCE_ALIASES["pde"])
@@ -1344,8 +1347,9 @@ def _cleanup_ephemeral_native_scratch(layout: PersistenceLayout) -> None:
         pass
 
 
-def _validate_static_preflight(run_module: Any, args: Any):
+def _validate_static_preflight(args: Any):
     """Reject trajectory-only controls before constructing any model owner."""
+    from astrolabe.runtime.pipeline_init import _resolve_initializer_mode, _selects_hipae
 
     stages = _plain_mapping(getattr(args, "stages", None))
     active_stages = {
@@ -1365,7 +1369,7 @@ def _validate_static_preflight(run_module: Any, args: Any):
         term = _plain_mapping(terms.get(alias))
         if str(term.get("_type", "")).strip().lower() != "alphafold3":
             raise ValueError(f"search.prediction_artifact={_FROZEN_AF3} requires an AlphaFold3 evaluator")
-        if run_module._selects_hipae(args):
+        if _selects_hipae(args):
             raise ValueError(f"search.prediction_artifact={_FROZEN_AF3} cannot supply a live HiPAE matrix")
     search_execution = _plain_mapping(
         _plain_mapping(getattr(args, "search", None)).get("execution")
@@ -1447,7 +1451,7 @@ def _validate_static_preflight(run_module: Any, args: Any):
             "configured refinement uses BranchingPolicy selection, not "
             "Metropolis acceptance"
         )
-    initializer_mode = run_module._resolve_initializer_mode(args)
+    initializer_mode = _resolve_initializer_mode(args)
     if initializer_mode in _DURABLE_UNSAFE_INITIALIZERS:
         raise ValueError(
             "configured refinement cannot resume model-backed initialization "
@@ -1467,7 +1471,7 @@ def _validate_static_preflight(run_module: Any, args: Any):
         raise ValueError(
             "configured refinement cannot persist live per-residue pose scores"
         )
-    return _validate_configured_losses(run_module, args)
+    return _validate_configured_losses(args)
 
 
 def _generic_proposal_seed(run_seed: int, proposal_step: int) -> int:
@@ -2489,11 +2493,14 @@ def _run_configured_refinement_locked(
     complete candidate assignments, and evaluation artifact paths.
     """
 
-    from astrolabe.cli.app import _load_run_module
-    from astrolabe.cli.argparser import set_random_seeds
+    from astrolabe.cli.argparser import parse_arguments, set_random_seeds
     from astrolabe.core.runtime_context import reset_runtime_context, resolve_runtime_context
     from astrolabe.design.branching import BranchingPolicy
     from astrolabe.design.legacy import LegacyContext
+    from astrolabe.design.native_mutation import (
+        MutationStepRequest,
+        execute_mutation_continuation,
+    )
     from astrolabe.design.native_refinement import (
         DeferredEvaluator,
         NativeMeasurement,
@@ -2505,6 +2512,14 @@ def _run_configured_refinement_locked(
     )
     from astrolabe.design.runtime import ContractConflict, Runtime
     from astrolabe.design.store import DataStore
+    from astrolabe.runtime import (
+        pipeline_driver,
+        pipeline_eval,
+        pipeline_logging,
+        pipeline_outputs,
+        pipeline_setup,
+    )
+    from astrolabe.utils.base import construct_standard_input
 
     args = None
     runtime = None
@@ -2512,13 +2527,12 @@ def _run_configured_refinement_locked(
     succeeded = False
     completed_existing = False
     reset_runtime_context()
-    run_module = _load_run_module()
 
-    frozen_plan, sample_plan = _validate_static_preflight(run_module, run_cfg)
+    frozen_plan, sample_plan = _validate_static_preflight(run_cfg)
     retention_policy = resolve_retention_policy(search.retention, resume=search.resume)
     effective_retention = retention_policy.to_dict()["effective_retention"]
     required_pair_metrics = _required_pair_metrics(
-        run_module, run_cfg, frozen_plan, sample_plan,
+        run_cfg, frozen_plan, sample_plan,
     )
     try:
         existing_run_dir = (
@@ -2526,12 +2540,12 @@ def _run_configured_refinement_locked(
             if search.resume
             else None
         )
-        args = run_module.parse_arguments(
+        args = parse_arguments(
             run_cfg,
             existing_run_dir=existing_run_dir,
             persist_config=not search.resume,
         )
-        run_module.setup_logging(args.out_dir, getattr(args, "logging", None))
+        pipeline_logging.setup_logging(args.out_dir, getattr(args, "logging", None))
         LOGGER.info(
             "Configured refinement effective retention: %s",
             json.dumps(effective_retention, sort_keys=True),
@@ -2624,13 +2638,13 @@ def _run_configured_refinement_locked(
                     "Configured refinement scientific configuration changed on resume"
                 )
             runtime._restore_rng(prepared_checkpoint.rng_before)
-            prepared = run_module.prepare_pipeline_state(
+            prepared = pipeline_setup.prepare_pipeline_state(
                 args,
                 apply_initialization=False,
             )
         else:
             rng_before = runtime._capture_rng()
-            prepared = run_module.prepare_pipeline_state(args)
+            prepared = pipeline_setup.prepare_pipeline_state(args)
 
         context = LegacyContext()
         translation = context.capture_candidate(assemblies=assemblies, data=data)
@@ -2757,7 +2771,7 @@ def _run_configured_refinement_locked(
 
                 overrides["evaluator_factory"] = deferred_factory
             session = _PipelineSession(
-                *run_module.load_pipeline_components(args, prepared, **overrides)
+                *pipeline_setup.load_pipeline_components(args, prepared, **overrides)
             )
             loaded_mutators = tuple(
                 str(alias)
@@ -2821,8 +2835,8 @@ def _run_configured_refinement_locked(
             # skip_complex_poses suppresses eager score views, not the native
             # runtime required by a mutator's lazy pose-backed selector.
             if bool(getattr(args, "enable_pyrosetta", False)) and bool(getattr(args, "skip_complex_poses", False)):
-                run_module._init_pyrosetta_runtime(structure_files=scores.complex_paths)
-            run_module._ensure_evaluation_complex_poses(
+                pipeline_outputs.init_pyrosetta_runtime(structure_files=scores.complex_paths)
+            pipeline_eval._ensure_evaluation_complex_poses(
                 args, scores, session.loss_computer,
             )
             mutator_state_committed = False
@@ -2838,9 +2852,14 @@ def _run_configured_refinement_locked(
                     {variable.identity: variable.segment_name for variable in translation.variables},
                 )
                 if proposal_supplies is None:
-                    yield from run_module.execute_mutation_step_continuation(
-                        session.stage_manager.current_mutators, scores, runtime_config,
-                        int(step), cooperative=search.async_mutator,
+                    yield from execute_mutation_continuation(
+                        MutationStepRequest(
+                            session.stage_manager.current_mutators,
+                            scores,
+                            runtime_config,
+                            int(step),
+                            cooperative=search.async_mutator,
+                        )
                     )
                 else:
                     from astrolabe.config.mutator_config import ProposalBatchConfig
@@ -2977,14 +2996,14 @@ def _run_configured_refinement_locked(
             slot = evaluation_runtime.get("proposal_supply_slot")
             if proposal_router is not None and slot is not None:
                 supply = proposal_router.owner_for(slot["slot_id"])
-                work_items = run_module._build_evaluation_work_items(
+                work_items = pipeline_eval._build_evaluation_work_items(
                     args, evaluator.value, evaluation_runtime, int(step), list(assemblies),
                     session.loss_computer,
                 )
                 supply.bind_evaluator_input(
                     slot["slot_id"],
-                    input_identity=run_module._proposal_work_item_identity(work_items),
-                    input_identities=run_module._proposal_work_item_identities(work_items),
+                    input_identity=pipeline_logging._proposal_work_item_identity(work_items),
+                    input_identities=pipeline_logging._proposal_work_item_identities(work_items),
                     stage=session.stage_manager.current_stage,
                     evaluator=session.stage_manager.execution_setting.evaluator,
                     step=int(step),
@@ -2993,7 +3012,7 @@ def _run_configured_refinement_locked(
             with stage_span(
                 "controller", "step", step=int(step), alias="configured_refinement",
             ):
-                return run_module.perform_evaluation(
+                return pipeline_eval.perform_evaluation(
                     args,
                     evaluator.value,
                     evaluation_runtime,
@@ -3153,7 +3172,7 @@ def _run_configured_refinement_locked(
                     # Once control has admitted work, recovery owns its outcome.
                     if not search.resume or runtime.load("control/state", _CHECKPOINT) is None:
                         required, contacts, regions, mixed, summaries = frozen_plan
-                        inputs = run_module.construct_standard_input(list(assemblies), args.seed)
+                        inputs = construct_standard_input(list(assemblies), args.seed)
                         validate_frozen_af3_inputs(
                             inputs, required_queries=required, contact_plan=contacts,
                             region_plan=regions, mixed_plan=mixed, summary_plan=summaries,
@@ -3424,11 +3443,11 @@ def _run_configured_refinement_locked(
         flush_default_writer()
         succeeded = True
         if not completed_existing:
-            run_module._finish_run_provenance(args, "completed")
+            pipeline_driver._finish_run_provenance(args, "completed")
         return summary
     except BaseException as error:
         if not completed_existing:
-            run_module._finish_run_provenance(args, "failed", error=error)
+            pipeline_driver._finish_run_provenance(args, "failed", error=error)
         raise
     finally:
         try:
@@ -3437,10 +3456,10 @@ def _run_configured_refinement_locked(
                 proposal_router.invalidate("configured_search_ended")
         finally:
             try:
-                run_module._shutdown_pipeline_resources()
+                pipeline_setup._shutdown_pipeline_resources()
             finally:
                 try:
-                    run_module._cleanup_auto_managed_raw_dir(
+                    pipeline_logging._cleanup_auto_managed_raw_dir(
                         args=args,
                         succeeded=succeeded,
                         raw_retention=raw_retention,

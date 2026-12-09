@@ -139,7 +139,7 @@ class PortableNativeMathContext:
     runtime_context: Any
     root_runtime_config: Mapping[str, Any]
     sample_protocol: Key
-    run_module: Any
+    pipeline: Any
     mutation_context: MutationContextPolicy
 
 
@@ -1407,15 +1407,10 @@ def _validate_resume_root(root: Path) -> None:
         )
 
 
-def _initializer_mode(args: Any, run_module: Any) -> str:
-    resolver = getattr(run_module, "_resolve_initializer_mode", None)
-    if callable(resolver):
-        mode = resolver(args)
-    else:
-        initializer = getattr(args, "initializer", None)
-        mode = getattr(initializer, "kind", None)
-        if mode is None and isinstance(initializer, Mapping):
-            mode = initializer.get("kind")
+def _initializer_mode(args: Any, pipeline: Any = None) -> str:
+    from astrolabe.runtime.pipeline_init import _resolve_initializer_mode
+
+    mode = getattr(pipeline, "_resolve_initializer_mode", _resolve_initializer_mode)(args)
     if not isinstance(mode, str) or not mode:
         raise UnsupportedPortableNativeProfile(
             "portable native requires an explicit initializer.kind"
@@ -1472,7 +1467,7 @@ def _stage_selection(args: Any) -> tuple[str, tuple[str, ...], str, tuple[str, .
     return "default", mutators, evaluator, assemblies
 
 
-def _validate_loss_outputs(args: Any, run_module: Any) -> None:
+def _validate_loss_outputs(args: Any, pipeline: Any = None) -> None:
     try:
         import astrolabe.losses  # noqa: F401 - registers configured losses
         from astrolabe.losses.base import (
@@ -1503,9 +1498,11 @@ def _validate_loss_outputs(args: Any, run_module: Any) -> None:
     referenced.update(
         extract_best_namespace_terms(stage.get("prefix_early_stopping"))
     )
+    from astrolabe.config.loss_metadata import PYROSETTA_LOSS_TYPES
+    from astrolabe.runtime.pipeline_outputs import POST_EVAL_HOOK_LOSS_TYPES
     defined = selected_loss["loss_terms"]
-    pose_types = set(getattr(run_module, "PYROSETTA_LOSS_TYPES", ()) or ())
-    hook_types = set(getattr(run_module, "POST_EVAL_HOOK_LOSS_TYPES", ()) or ())
+    pose_types = set(getattr(pipeline, "PYROSETTA_LOSS_TYPES", PYROSETTA_LOSS_TYPES) or ())
+    hook_types = set(getattr(pipeline, "POST_EVAL_HOOK_LOSS_TYPES", POST_EVAL_HOOK_LOSS_TYPES) or ())
     for name in sorted(referenced | set(defined)):
         configured = _mapping(defined.get(name), name=f"loss.loss_terms.{name}")
         type_name = str(configured.get("_type", name) or name).strip()
@@ -1531,12 +1528,10 @@ def _validate_loss_outputs(args: Any, run_module: Any) -> None:
 
 def validate_portable_native_profile(
     args: Any,
-    run_module: Any | None = None,
+    pipeline: Any | None = None,
 ) -> None:
     """Reject unsupported science before model/component construction."""
 
-    if run_module is None:
-        run_module = importlib.import_module("run")
     _stage_selection(args)
 
     repeats = getattr(args, "repeats", 1)
@@ -1593,7 +1588,7 @@ def validate_portable_native_profile(
             "portable native rejects enabled post-evaluation hooks"
         )
 
-    mode = _initializer_mode(args, run_module)
+    mode = _initializer_mode(args, pipeline)
     if mode in _MODEL_INITIALIZERS:
         raise UnsupportedPortableNativeProfile(
             f"portable native has no durable paid-initializer receipt for mode={mode!r}"
@@ -1625,7 +1620,7 @@ def validate_portable_native_profile(
         raise UnsupportedPortableNativeProfile(
             "portable native cannot persist live per-residue Pose scores"
         )
-    _validate_loss_outputs(args, run_module)
+    _validate_loss_outputs(args, pipeline)
 
 
 def _python_tree_record(role: str, root: Path) -> ContentRecord:
@@ -1751,15 +1746,22 @@ def _selected_third_party_sources(args: Any) -> Mapping[str, Any]:
 
 
 def source_manifest(
-    run_module: Any,
+    pipeline: Any | None = None,
     extra_paths: Mapping[str, Any] | Sequence[Any] | None = None,
     *,
     args: Any | None = None,
 ) -> tuple[ContentRecord, ...]:
-    run_path = inspect.getsourcefile(run_module) or inspect.getfile(run_module)
-    if not run_path:
-        raise ValueError("run module source is unavailable")
-    run_path = Path(run_path).resolve()
+    from astrolabe import run_script_path
+
+    if pipeline is None:
+        raw_path: Any = run_script_path()
+    elif isinstance(pipeline, (str, os.PathLike)):
+        raw_path = pipeline
+    elif isinstance(pipeline, type(os)):
+        raw_path = inspect.getsourcefile(pipeline) or inspect.getfile(pipeline)
+    else:
+        raw_path = run_script_path()
+    run_path = Path(raw_path).resolve()
     selected = [
         _content_record("application/run", run_path),
         _python_tree_record(
@@ -2050,17 +2052,17 @@ def build_portable_native_recipe(
     asset_paths: Mapping[str, Any] | Sequence[Any] | None = None,
     source_paths: Mapping[str, Any] | Sequence[Any] | None = None,
     options_schemas: Mapping[str, Mapping[str, Any]] | None = None,
-    run_module: Any | None = None,
+    pipeline: Any | None = None,
 ) -> PortableNativeRecipe:
     """Prepare and cold-build a portable composition without model inference.
 
-    ``math_factory`` defaults to the adapter that delegates to the current
-    ``Decisions`` helpers in ``run.py``.  The builder intentionally has no
-    second/local Metropolis or gate implementation.
+    ``math_factory`` defaults to the adapter that delegates to the shared
+    ``Decisions`` owners.  The builder intentionally has no second/local
+    Metropolis or gate implementation.
     """
+    from astrolabe.cli.argparser import parse_arguments as _default_parse_arguments
+    from astrolabe.runtime import pipeline_setup as _pipeline_setup
 
-    if run_module is None:
-        run_module = importlib.import_module("run")
     if math_factory is None:
         from .portable_native_math import build_portable_native_math
 
@@ -2083,13 +2085,12 @@ def build_portable_native_recipe(
         existing_run_dir = None
         persist_config = True
 
-    args = run_module.parse_arguments(
-        cfg,
-        existing_run_dir=existing_run_dir,
-        persist_config=persist_config,
+    prepare_state_fn = getattr(pipeline, "prepare_pipeline_state", _pipeline_setup.prepare_pipeline_state)
+    args = getattr(pipeline, "parse_arguments", _default_parse_arguments)(
+        cfg, existing_run_dir=existing_run_dir, persist_config=persist_config,
     )
     _fill_inactive_runtime_defaults(args)
-    validate_portable_native_profile(args, run_module)
+    validate_portable_native_profile(args, pipeline)
     # Validate selected files before preparation so missing content fails
     # model-free instead of degrading supported fields to path-only identity.
     _supplemental_asset_paths(args, None)
@@ -2112,7 +2113,7 @@ def build_portable_native_recipe(
             scientific_config_payload(args),
         )
     )
-    sources = source_manifest(run_module, source_paths, args=args)
+    sources = source_manifest(pipeline, source_paths, args=args)
     source_identity = key_for(
         (
             "astrolabe.portable-native.source/v1",
@@ -2130,10 +2131,7 @@ def build_portable_native_recipe(
             raise ContractConflict(
                 "portable native selected source changed on resume"
             )
-        prepared = run_module.prepare_pipeline_state(
-            args,
-            apply_initialization=False,
-        )
+        prepared = prepare_state_fn(args, apply_initialization=False)
         baseline_translation = context.capture_candidate(
             assemblies=_stage_selection(args)[3],
             data=data,
@@ -2155,7 +2153,7 @@ def build_portable_native_recipe(
         )
     else:
         rng_before = _rng_snapshot()
-        prepared = run_module.prepare_pipeline_state(args)
+        prepared = prepare_state_fn(args)
         rng_after = _rng_snapshot()
         initializer_result = getattr(prepared, "initializer_result", None)
 
@@ -2202,7 +2200,7 @@ def build_portable_native_recipe(
             config_identity=config_identity,
             source_identity=source_identity,
             resource_manifest=resource_identity,
-            initializer_mode=_initializer_mode(args, run_module),
+            initializer_mode=_initializer_mode(args, pipeline),
             initial_candidate=translation.candidate,
             rng_before=rng_before_blob,
             rng_after=rng_after_blob,
@@ -2224,7 +2222,7 @@ def build_portable_native_recipe(
         _ensure_journal_exists(root)
         _write_prepared_manifest(root, receipt_blob)
 
-    prepare_pipeline_math = getattr(run_module, "prepare_pipeline_math", None)
+    prepare_pipeline_math = _pipeline_setup.prepare_pipeline_math if pipeline is None else getattr(pipeline, "prepare_pipeline_math", None)
     if not callable(prepare_pipeline_math):
         raise UnsupportedPortableNativeProfile(
             "portable native requires run.prepare_pipeline_math; model-loading "
@@ -2319,7 +2317,7 @@ def build_portable_native_recipe(
         for alias, hook in build_portable_native_operation_hooks(
             PortableNativeHookContext(
                 args=args,
-                run_module=run_module,
+                pipeline=pipeline,
                 loss_computer=loss_computer,
                 stage_manager=stage_manager,
                 evaluator_alias=evaluator_alias,
@@ -2446,7 +2444,7 @@ def build_portable_native_recipe(
         runtime_context=runtime_context,
         root_runtime_config=root_runtime_config,
         sample_protocol=sample_protocol,
-        run_module=run_module,
+        pipeline=pipeline,
         mutation_context=selected_mutator_hook.mutation_context,
     )
     before_math = _rng_snapshot()

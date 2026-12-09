@@ -98,7 +98,8 @@ class _Evaluator(Evaluator):
 
 
 def _install(monkeypatch, calls):
-    monkeypatch.setattr(app, "_load_run_module", lambda: run)
+    import astrolabe.mutators.base as mutator_base
+    from astrolabe.runtime import pipeline_init, pipeline_setup
 
     def factory(term_conf, *, alias, raw_model_results_dir, oligo_names, evaluator_conf):
         return _Evaluator(Path(raw_model_results_dir) / "fake", calls)
@@ -108,6 +109,9 @@ def _install(monkeypatch, calls):
     def forbidden(*args, **kwargs):
         raise AssertionError("worker must not construct mutators or replay initialization")
 
+    monkeypatch.setattr(mutator_base, "build_mutators", forbidden)
+    monkeypatch.setattr(pipeline_init, "apply_initializer", forbidden)
+    monkeypatch.setattr(pipeline_setup, "load_pipeline_components", forbidden)
     monkeypatch.setattr(run, "build_mutators", forbidden)
     monkeypatch.setattr(run, "apply_initializer", forbidden)
     monkeypatch.setattr(run, "load_pipeline_components", forbidden)
@@ -287,6 +291,11 @@ def test_split_roles_reuse_raw_without_score_model_or_prediction_replay(session,
     def forbidden(*_args, **_kwargs):
         raise AssertionError("Score must not construct or evaluate a model")
 
+    import astrolabe.evaluators.utils as evaluator_utils
+    from astrolabe.runtime import pipeline_eval
+
+    monkeypatch.setattr(evaluator_utils, "construct_evaluators", forbidden)
+    monkeypatch.setattr(pipeline_eval, "perform_evaluation", forbidden)
     monkeypatch.setattr(run, "construct_evaluators", forbidden)
     monkeypatch.setattr(run, "perform_evaluation", forbidden)
     scorer = _replace_worker(owner, args, "score")

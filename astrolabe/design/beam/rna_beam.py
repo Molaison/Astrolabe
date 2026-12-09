@@ -699,13 +699,12 @@ def _rna_resource_content(
 
 
 def _rna_source_content(selected_config):
-    from astrolabe.cli.app import _load_run_module
     from astrolabe.design.portable_native_builder import source_manifest
 
     root = Path(__file__).resolve().parents[2]
     design = root / "design"
     return source_manifest(
-        _load_run_module(),
+        None,
         {
             "source/extra/rna_beam": Path(__file__).resolve(),
             "source/extra/model_execution": root / "runtime" / "model_execution.py",
@@ -988,7 +987,6 @@ def _run_rna_scientific_composition(
 
     import numpy as np
     from omegaconf import OmegaConf, open_dict
-    from astrolabe.cli.app import _load_run_module
     from astrolabe.cli.argparser import set_random_seeds
     from astrolabe.core.runtime_context import reset_runtime_context, resolve_runtime_context
     from astrolabe.design.branching import BranchingPolicy
@@ -1003,13 +1001,12 @@ def _run_rna_scientific_composition(
     from astrolabe.design.store import DataStore, design_codec
     from astrolabe.evaluators.utils import construct_evaluators
     from astrolabe.mutators.base import build_mutators
+    from astrolabe.runtime import pipeline_setup
     from astrolabe.utils.base import construct_standard_input
     from astrolabe.design.beam.rna_prepared import (
         RNAPreparedCheckpoint, RNA_PREPARED_CODEC, RNA_PROVENANCE_CODEC,
         prepared_index, publish_rna_prepared, read_rna_prepared,
     )
-
-    run_module = _load_run_module()
 
     args = copy.deepcopy(cfg)
     initialization = "configured"
@@ -1127,12 +1124,12 @@ def _run_rna_scientific_composition(
         )
 
     reset_runtime_context()
-    run_module.initialize_global_config(args)
+    pipeline_setup.initialize_global_config(args)
     set_random_seeds(seed)
     rng_before = runtime._capture_rng()
     if prepared is not None:
         runtime._restore_rng(prepared.rng_before)
-    run_module.setup_protomers(args)
+    pipeline_setup.setup_protomers(args)
     runtime_ctx = resolve_runtime_context()
     design_state = runtime_ctx.design_state
     if bivalent:

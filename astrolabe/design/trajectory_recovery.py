@@ -85,10 +85,25 @@ def _batch_settings(mutator):
     return None if batch is None else ProposalBatchConfig.parse(batch)
 
 
-def open_trajectory(cfg, run_module):
+def _default_pipeline():
+    from types import SimpleNamespace
+    from astrolabe.cli.argparser import parse_arguments
+    from astrolabe.runtime import pipeline_eval, pipeline_setup
+
+    return SimpleNamespace(
+        parse_arguments=parse_arguments,
+        prepare_pipeline_state=pipeline_setup.prepare_pipeline_state,
+        load_pipeline_components=pipeline_setup.load_pipeline_components,
+        perform_evaluation=pipeline_eval.perform_evaluation,
+        _evaluate_trajectory_proposal=pipeline_eval._evaluate_trajectory_proposal,
+    )
+
+
+def open_trajectory(cfg, pipeline=None):
     from astrolabe.config.component_config import merge_component_config
     from astrolabe.config.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields
 
+    active_pipeline = _default_pipeline() if pipeline is None else pipeline
     mutator = cfg.mutator
     terms = {
         alias: merge_component_config(mutator, MUTATOR_DEFAULTS.get(mutator_implementation(term), ()),
@@ -102,11 +117,11 @@ def open_trajectory(cfg, run_module):
     existing_dir = Path(cfg.out_dir).expanduser().resolve() if recovery.resume else None
     if existing_dir is not None and not (existing_dir / JOURNAL_DIR / "journal.sqlite").is_file():
         raise ValueError("No ordinary trajectory journal in out_dir; legacy run receipts cannot authorize recovery")
-    args = run_module.parse_arguments(
+    args = active_pipeline.parse_arguments(
         cfg, existing_run_dir=existing_dir, persist_config=not recovery.resume,
         retain_default_raw=True,
     )
-    return args, DurableTrajectory(args, run_module, recovery)
+    return args, DurableTrajectory(args, active_pipeline, recovery)
 
 
 def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
@@ -291,7 +306,7 @@ def _native_evaluator_assets(args):
     return dependencies, tuple(weights), tuple(sources)
 
 
-def _scientific_contract(args, run_module):
+def _scientific_contract(args, pipeline=None):
     from astrolabe.config.component_config import merge_component_config
     from astrolabe.config.run_config_lifecycle import build_persisted_run_config
     from .portable_native_builder import content_manifest, source_manifest
@@ -334,7 +349,7 @@ def _scientific_contract(args, run_module):
     files.update(weight_paths)
     native_assets, native_weights, native_sources = _native_evaluator_assets(args)
     files.update(native_assets)
-    sources = (*source_manifest(run_module), *native_sources)
+    sources = (*source_manifest(pipeline), *native_sources)
     return key_for((
         "astrolabe.ordinary-trajectory/v1", config, order, sources,
         content_manifest(files, prefix="trajectory"), native_weights,
@@ -366,7 +381,7 @@ class DurableTrajectory:
 
     fail_fast = True
 
-    def __init__(self, args, run_module, recovery):
+    def __init__(self, args, pipeline, recovery):
         from .default_confidence import DEFAULT_CONFIDENCE_CODECS
         from .reference_codecs import LEGACY_REFERENCE_CODECS
         from .generated_structure import GENERATED_STRUCTURE_REFERENCE_CODECS
@@ -378,11 +393,11 @@ class DurableTrajectory:
         from .types import Blob
 
         self.args = args
-        self.run_module = run_module
+        self.pipeline = _default_pipeline() if pipeline is None else pipeline
         self.resuming = recovery.resume
         self.reevaluate_missing = recovery.reevaluate_missing
         self.root_dir = Path(args.out_dir).resolve() / JOURNAL_DIR
-        self.identity = _scientific_contract(args, run_module)
+        self.identity = _scientific_contract(args, self.pipeline)
         if recovery.resume and not (self.root_dir / "journal.sqlite").is_file():
             raise ValueError("No ordinary trajectory journal in out_dir; legacy run receipts cannot authorize recovery")
         if not recovery.resume and self.root_dir.exists():
@@ -433,11 +448,12 @@ class DurableTrajectory:
     def close(self):
         self.runtime.close()
 
-    def prepare_pipeline(self, run_module):
+    def prepare_pipeline(self, pipeline=None):
         """Restore the initial accepted input without replaying its initializer."""
         from .legacy import LegacyContext
         from .portable_native_builder import _INITIALIZER_RESULT_CODEC
 
+        active = self.pipeline if pipeline is None else pipeline
         self.data.register(_INITIALIZER_RESULT_CODEC)
         initial = self.runtime.load("trajectory/initial")
         if self.resuming and initial is None:
@@ -446,7 +462,7 @@ class DurableTrajectory:
                 "alone cannot authorize replay. Preserve this run and use a separate "
                 "out_dir with recovery.resume=false for a new attempt."
             )
-        prepared = run_module.prepare_pipeline_state(
+        prepared = active.prepare_pipeline_state(
             self.args, apply_initialization=initial is None,
         )
         context = LegacyContext()
@@ -466,7 +482,7 @@ class DurableTrajectory:
                 raise RecoveryDataUnavailable("initial trajectory result", error) from error
             resolve_runtime_context().initializer_state.result = result
             prepared = replace(prepared, initializer_result=result)
-        return run_module.load_pipeline_components(self.args, prepared)
+        return active.load_pipeline_components(self.args, prepared)
 
     def _invoke(self, request):
         if self._pending is None:
@@ -1078,7 +1094,7 @@ class DurableTrajectory:
         # raise, so its reference is always balanced by the ``finally`` release.
         self.scientific_context = NativeScientificContext(
             self.args, loss, stages, runtime_config,
-            self.run_module.perform_evaluation, self.run_module._evaluate_trajectory_proposal,
+            self.pipeline.perform_evaluation, self.pipeline._evaluate_trajectory_proposal,
             proposal_buffer=_capture_proposal_buffer(),
         )
         token = _ACTIVE.set(self)

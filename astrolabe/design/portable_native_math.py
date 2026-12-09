@@ -68,7 +68,7 @@ class PortableNativeHookContext:
     """Frozen inputs for the shared evaluator and mutator hook callbacks."""
 
     args: Any
-    run_module: Any
+    pipeline: Any
     loss_computer: Any
     stage_manager: Any
     evaluator_alias: str
@@ -77,8 +77,8 @@ class PortableNativeHookContext:
     source_identity: Key
 
     def __post_init__(self) -> None:
-        if not isinstance(self.run_module, ModuleType):
-            raise TypeError("run_module must be a module")
+        if self.pipeline is not None and not isinstance(self.pipeline, ModuleType):
+            raise TypeError("pipeline must be a module or None")
         for name in ("evaluator_alias", "mutator_alias"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
@@ -642,13 +642,14 @@ def build_portable_native_operation_hooks(
 
     if not isinstance(context, PortableNativeHookContext):
         raise TypeError("context must be PortableNativeHookContext")
-    run_module = context.run_module
-    finalize_evaluation = getattr(
-        run_module,
-        "_finalize_evaluation_result",
-        None,
-    )
-    execute_mutation = getattr(run_module, "execute_mutation_step", None)
+    pipeline = context.pipeline
+    if pipeline is None:
+        from astrolabe.design.native_mutation import MutationStepRequest, execute_mutation as _exec_mut
+        from astrolabe.runtime.pipeline_eval import _finalize_evaluation_result as finalize_evaluation
+        execute_mutation = lambda m, s, r, step: _exec_mut(MutationStepRequest(m, s, r, step, False)).rejection
+    else:
+        finalize_evaluation = getattr(pipeline, "_finalize_evaluation_result", None)
+        execute_mutation = getattr(pipeline, "execute_mutation_step", None)
     if not callable(finalize_evaluation) or not callable(execute_mutation):
         raise UnsupportedPortableNativeMath(
             "portable native default hooks require the shared run evaluation "
@@ -746,7 +747,7 @@ def build_portable_native_operation_hooks(
 def build_portable_native_math(
     context: Any,
     *,
-    run_module: Any | None = None,
+    pipeline: Any | None = None,
 ) -> PortableNativeMath:
     """Construct the shared root/step decision adapter from frozen context."""
 
@@ -754,26 +755,27 @@ def build_portable_native_math(
 
     if not isinstance(context, PortableNativeMathContext):
         raise TypeError("context must be PortableNativeMathContext")
-    if run_module is not None and run_module is not context.run_module:
+    if pipeline is not None and pipeline is not context.pipeline:
         raise ContractConflict(
-            "portable math run_module must be the same module object selected by "
-            "the recipe builder; importing a second run module is unsupported"
+            "portable math pipeline must be the same object selected by "
+            "the recipe builder; importing a second runner is unsupported"
         )
     policy = context.mutation_context
     if not isinstance(policy, MutationContextPolicy):
         raise UnsupportedPortableNativeMath(
             "portable native decisions require an explicit MutationContextPolicy"
         )
-    run_module = context.run_module if run_module is None else run_module
+    from astrolabe.runtime import pipeline_eval
     from .native_flow import (
         NativeScientificContext, NativeInitializationRequest, NativeStepRequest,
         initialize_optimization, decide_evaluated,
     )
+    active = pipeline_eval if (context.pipeline if pipeline is None else pipeline) is None else (context.pipeline if pipeline is None else pipeline)
 
     def scientific_context(runtime_config):
         return NativeScientificContext(
             context.args, context.loss_computer, context.stage_manager,
-            runtime_config, run_module.perform_evaluation, run_module._evaluate_trajectory_proposal,
+            runtime_config, active.perform_evaluation, active._evaluate_trajectory_proposal,
         )
 
     data = context.bindings.data

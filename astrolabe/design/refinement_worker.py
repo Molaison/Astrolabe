@@ -336,8 +336,14 @@ class _Worker:
                  retain_legacy_projection: bool = True, retain_pair_matrices: bool = True,
                  required_pair_metrics: tuple[str, ...] = ()):
         from omegaconf import OmegaConf, open_dict
-        from astrolabe.cli.app import _load_run_module
+        from astrolabe.cli.argparser import parse_arguments
         from astrolabe.core.runtime_context import reset_runtime_context, resolve_runtime_context
+        from astrolabe.evaluators import utils as evaluator_utils
+        from astrolabe.runtime import (
+            pipeline_init,
+            pipeline_outputs,
+            pipeline_setup,
+        )
 
         started = time.perf_counter()
         started_unix = time.time()
@@ -370,7 +376,6 @@ class _Worker:
         self.codecs = _worker_codecs()
         for codec in self.codecs.values():
             self.data.register(codec)
-        self.run = _load_run_module()
         reset_runtime_context()
         self.session_root = self.root / "workers" / str(self.pid)
         self.session_root.mkdir(parents=True, exist_ok=True)
@@ -382,7 +387,7 @@ class _Worker:
             _validate_configured_losses,
         )
 
-        self.frozen_plan, self.sample_plan = _validate_configured_losses(self.run, cfg)
+        self.frozen_plan, self.sample_plan = _validate_configured_losses(cfg)
         self.data.reuse_durable_closures = bool(
             OmegaConf.select(
                 cfg, "search.execution.reuse_durable_closures",
@@ -393,11 +398,11 @@ class _Worker:
             cfg.out_dir = self.session_root
             cfg.raw_model_results_dir = self.session_root / "raw_model_results"
         try:
-            self.args = self.run.parse_arguments(
+            self.args = parse_arguments(
                 cfg, existing_run_dir=self.session_root, persist_config=False
             )
             try:
-                prepared = self.run.prepare_pipeline_state(self.args, apply_initialization=False)
+                prepared = pipeline_setup.prepare_pipeline_state(self.args, apply_initialization=False)
             finally:
                 self.pipeline_owner = resolve_runtime_context().components.resource_owner
                 if self.pipeline_owner is not None:
@@ -406,7 +411,7 @@ class _Worker:
             # disabled. Deliberately bypass load_pipeline_components/initializer.
             if prepared.initializer_pending:
                 resolve_runtime_context().initializer_state.result = None
-            self.loss, self.stages = self.run._initialize_pipeline_math(self.args, prepared)
+            self.loss, self.stages = pipeline_setup._initialize_pipeline_math(self.args, prepared)
             if tuple(self.stages.current_oligo) != self.assemblies:
                 raise ContractConflict("worker assemblies differ from configured stage")
             if role != "score":
@@ -415,7 +420,7 @@ class _Worker:
                 aliases = evaluator_aliases(
                     self.stages.resolve_stage_evaluator(self.stages.execution_setting)
                 )
-                self.evaluators = self.run.construct_evaluators(
+                self.evaluators = evaluator_utils.construct_evaluators(
                     self.args.evaluator,
                     self.args.raw_model_results_dir,
                     self.stages.all_oligos,
@@ -424,15 +429,15 @@ class _Worker:
                 self.constructor_count += 1
                 resolve_runtime_context().components.evaluators = self.evaluators
                 self.evaluator = self.stages.current_evaluator
-            self.run._initialize_pipeline_inputs(
+            pipeline_setup._initialize_pipeline_inputs(
                 self.args, self.loss, self.stages, include_predockers=role != "score",
             )
             warmed_score_resources = []
-            if (role == "score" and self.run._evaluation_result_needs_complex_poses(
+            if (role == "score" and pipeline_outputs.evaluation_result_needs_complex_poses(
                     self.args, SimpleNamespace(complex_poses=None), self.loss,
                 )
-                    and not self.run._needs_molfile_to_params(self.args)):
-                self.run._init_pyrosetta_runtime()
+                    and not pipeline_init._needs_molfile_to_params(self.args)):
+                pipeline_outputs.init_pyrosetta_runtime()
                 # Rosetta's first XML filter construction lazily loads scoring
                 # resources even after init(). Warm only the configured factory;
                 # never apply a filter, retain a mutable filter, or score a pose.
@@ -698,9 +703,10 @@ class _Worker:
         with lease:
             with self.context.activate(candidate, translation=self.translation, data=self.data):
                 with self._output(root, task["seed"]):
+                    from astrolabe.runtime import pipeline_eval
                     restore_random_state(self.data.get(_blob(raw_receipt["prediction_after_rng"]), design_codec))
                     resolve_runtime_context().current_run_state.step = task["step"]
-                    self.run._ensure_evaluation_complex_poses(self.args, scores, self.loss)
+                    pipeline_eval._ensure_evaluation_complex_poses(self.args, scores, self.loss)
                     try:
                         measurement = measure_configured_scores(
                             self.loss, scores, runtime_config, self.assemblies, data=self.data,
@@ -799,10 +805,11 @@ class _Worker:
                         set_random_seeds(task["seed"])
                         resolve_runtime_context().current_run_state.step = task["step"]
                         evaluation_started = time.perf_counter()
+                        from astrolabe.runtime import pipeline_eval
                         skip_poses = self.args.skip_complex_poses
                         try:
                             self.args.skip_complex_poses = True
-                            scores = self.run.perform_evaluation(
+                            scores = pipeline_eval.perform_evaluation(
                                 self.args, self.evaluator,
                                 {"step": task["step"], "raw_model_results_dir": str(raw)},
                                 task["step"], list(self.assemblies), loss_computer=self.loss,

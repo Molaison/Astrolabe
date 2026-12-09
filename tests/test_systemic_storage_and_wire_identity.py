@@ -24,7 +24,6 @@ import time
 from omegaconf import OmegaConf
 import pytest
 
-import run
 from astrolabe.config.loss_metadata import (
     CONTACT_PROBS_LOSSES,
     PAE_MATRIX_LOSSES,
@@ -828,5 +827,5 @@ def test_single_source_pair_matrix_loss_metadata_covers_interchain_pae_block_min
             "search": {},
         }
     )
-    required = set(_required_pair_metrics(run, cfg, None, None))
+    required = set(_required_pair_metrics(cfg, None, None))
     assert "pae" in required

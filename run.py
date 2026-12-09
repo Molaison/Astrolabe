@@ -176,7 +176,7 @@ def _build_durable_recipe(cfg):
     return build_portable_native_recipe(
         cfg,
         math_factory=build_portable_native_math,
-        run_module=sys.modules[__name__],
+        pipeline=sys.modules[__name__],
     )
 
 

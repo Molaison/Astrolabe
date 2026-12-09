@@ -191,14 +191,13 @@ def _write_mpnn_pdb(prediction, chains, output):
 
 
 def _initialize_protomers(row, out, cfg, *, runtime_context=None):
-    from astrolabe.cli.app import _load_run_module
     from astrolabe.core.runtime_context import (
         bind_runtime_context,
         resolve_runtime_context,
     )
+    from astrolabe.runtime import pipeline_setup
     from omegaconf import open_dict
 
-    run_module = _load_run_module()
     ctx = resolve_runtime_context(runtime_context)
     with open_dict(cfg):
         cfg.out_dir = str(out)
@@ -208,8 +207,8 @@ def _initialize_protomers(row, out, cfg, *, runtime_context=None):
         cfg.types = {c["id"]: "protein" for c in row["chains"]}
         cfg.homologies = {}
     with bind_runtime_context(ctx):
-        run_module.initialize_global_config(cfg)
-        run_module.setup_protomers(cfg)
+        pipeline_setup.initialize_global_config(cfg)
+        pipeline_setup.setup_protomers(cfg)
         proto = ctx.design_state.protomers[row["binder"]]
         proto.add_locked_positions(set(range(proto.length)) - set(row["mutable_positions"]))
         if set(np.flatnonzero(proto.mutable_mask)) != set(row["mutable_positions"]):
