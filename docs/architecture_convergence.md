@@ -5437,3 +5437,81 @@ model, or a new prefetch performance comparison.
 | G5 | PASS | Lost local handles reconciled before rerun; no production attempt or unknown model request resubmitted. |
 | G6 | PASS | Exact summaries, inputs, environments, evidence paths and unverified boundaries recorded here and linked from context. |
 | A1, A3, A4, B2, B4, C1-C5, D2-D7, E1-E9, F2 | N/A | No production input/proposal/backend/cache/resource/CLI/schema/install/scientific change, performance claim, or branch creation/integration/retirement. |
+
+## 2026-12-09 Six-Way Adversarial Audit (`f4266c20..63771bfa` + `a8697cde`) and Systemic Unification Plan
+
+A 6-way concurrent read-only adversarial audit (`agentrouter-retry/gpt-6.2-sol`, `xhigh`) inspected the 61 refactoring commits `f4266c20..63771bfa` plus interaction with external `HEAD` commit `a8697cde`. Rather than applying point patches, every confirmed issue is grouped into one of **7 systemic root-cause classes**, with a repo-wide sweep for sibling sites exhibiting the same defect pattern.
+
+### Recorded Findings Ledger
+
+#### A. Refactoring Range (`f4266c20..63771bfa`) — P1 (9 confirmed)
+
+| ID | Class | Location (`63771bfa` / `HEAD`) | Defect Summary |
+|---|---|---|---|
+| AUD-P1-1 | Class 1 (Wire Identity) | `astrolabe/design/types.py:1286-1297`, `astrolabe/design/native_refinement.py:878-886`, `astrolabe/design/beam/rna_prepared.py:31-51,121-128`, `astrolabe/design/beam/rna_beam.py:53` (repo-wide sweep) | Moving persisted dataclasses across modules changed `cls.__module__`-derived wire tags and protocol IDs, breaking cold-read of `f4266c20` RNA checkpoints (`RNAPreparedCheckpoint`, `_RNAPreparedCheckpoint`) and historical isolated refinement receipts (`DurableProposalRequest`, `DurablePredictionRequest`, `RawPredictionReceipt`, `ScoreReceipt`, `DurableMeasurementRequest`, `BufferedTerminal`, `TerminalBuffer`). |
+| AUD-P1-2 | Class 3 (Matrix Retention) | `astrolabe/design/configured_refinement.py:44-62,1305`, `astrolabe/design/native_scores.py:863`, `astrolabe/config/loss_metadata.py` | Hardcoded `_PAE_MATRIX_LOSSES` omitted `interchain_pae_block_min`, stripping the PAE matrix before scoring in `normal`/`resume` mode. |
+| AUD-P1-3 | Class 3 (Compaction Closure) | `astrolabe/design/runtime.py:303-308,718`, `astrolabe/design/native_refinement.py:1155-1166` | Default `normal` compaction pruned `models/initialize` `ModelReady` and attempt `CallKey`, causing `RecoveryDataUnavailable` on `search.resume=true` and `Runtime.inspect_attempts()`. |
+| AUD-P1-4 | Class 2 (Atomic Publish) | `astrolabe/design/native_scores.py:951-975`, `astrolabe/design/native_refinement.py:2848-2855`, `astrolabe/design/refinement_worker.py:754-761`, `astrolabe/design/configured_frozen_af3.py:469-475` | Shared-directory `O_EXCL` create-then-write races allow a concurrent worker to read a 0-byte/partial CIF and fail with `FileExistsError` -> `OutcomeUnknown`. |
+| AUD-P1-5 | Class 4 (Pipeline Driver) | `astrolabe/runtime/pipeline_driver.py:257-278,344-347`, `astrolabe/design/trajectory_recovery.py:337,385`, `astrolabe/design/portable_native_builder.py:1759` | Direct `pipeline_driver` invocation without `runner` passes a `SimpleNamespace` into `source_manifest()`, raising `TypeError` in `inspect.getsourcefile()`. |
+| AUD-P1-6 | Class 6 (Source Manifests) | `astrolabe/design/beam/protein_beam_contract.py:40-53`, `astrolabe/experimental/candidate_batch_runner.py:309` (repo-wide sweep) | Contract source lists kept `run.py` while omitting migrated runtime modules (`pipeline_setup.py`, `pipeline_outputs.py`, etc.), leaving `config_hash` blind to changes in moved implementations. |
+| AUD-P1-7 | Class 4 (RuntimeContext) | `astrolabe/losses/base.py:1138-1142,1274-1275`, `astrolabe/core/protomer_config_parser.py:974-980` | `LossEngine` built cache keys (`mutated_sequence`) under the caller's context while executing Loss callbacks under `self.runtime_context`, contaminating score cache across runs. |
+| AUD-P1-8 | Class 4 (RuntimeContext) | `astrolabe/core/runtime_context.py:138-151`, `astrolabe/posthoc/refold.py:845-869,2265-2277,2472-2477` (plus all 8 `reset_runtime_context()` sites) | `reset_runtime_context()` returned an active outer scoped context instead of isolating, causing nested `run_refold` slots to overwrite the caller's live `RuntimeState`. |
+| AUD-P1-9 | Class 4 (RuntimeContext) | `astrolabe/structure_processors/base.py:89-118,158-166,209-215,308-311`, `astrolabe/structure_processors/haddock3.py:544-567` | Nested predockers looked up instances from context B without capturing/binding B on execution, writing HADDOCK3 dynamic binding sites into outer context A. |
+
+#### B. Refactoring Range (`f4266c20..63771bfa`) — P2 (31 confirmed) & Nit (1)
+
+- **Class 4 (`RuntimeContext` & `pipeline_*` boundaries — 12 P2)**:
+  - `AUD-P2-1` `astrolabe/selectors/hole.py:129-139,353-358,464-468`, `astrolabe/structure_processors/hole_scan.py:125-133` (step from explicit context, paths/resources from caller context).
+  - `AUD-P2-2` `astrolabe/runtime/pipeline_init.py:169-175,792-825,852-859,896-900`, `astrolabe/initializers/structure.py:412-424` (`build_initializer`/`apply_initializer` drop explicit `runtime_context` between segment planning and structure initializer construction).
+  - `AUD-P2-3` `astrolabe/mutators/wrappers/ligandmpnn_utils.py:30-36,82-89,911-919` (local parse reads process-global `custom_ccd` instead of active scoped context).
+  - `AUD-P2-4` `astrolabe/mutators/wrappers/proton_pottsmpnn_runner.py:48-61,211-223,411` (registers runner into process-global `resource_owner` instead of `resolve_runtime_context().components.resource_owner`).
+  - `AUD-P2-5` `astrolabe/structure_processors/peptide_docker.py:198-216,382-386` (reads protomer from B but resolves segment aliases/lengths from caller context).
+  - `AUD-P2-6` `astrolabe/structure_processors/autodock.py:2246-2255,2292-2304` (receipt calls `_current_step()` without `self._runtime_context`).
+  - `AUD-P2-7` `astrolabe/design/legacy.py:585-590,669,811-825` (`LegacyContext` writes candidate to bound store A while `refresh_protomers()` refreshes outer store B).
+  - `AUD-P2-8` `astrolabe/runtime/pipeline_setup.py:216-220,236-245,542-549` (non-global explicit `RuntimeState` succeeds in `prepare_pipeline_state()` then fails `begin_initialization()`).
+  - `AUD-P2-9` `astrolabe/runtime/pipeline_driver.py:570-571,613-632` (multi-repeat inside `use_runtime_context(ctx)` reuses same `run_id`/`candidate_id`).
+  - `AUD-P2-10` `astrolabe/runtime/pipeline_driver.py:110-123` vs `astrolabe/runtime/pipeline_eval.py:70-92` (split hook `ContextVar`s prevent driver hooks from reaching evaluation).
+  - `AUD-P2-11` `astrolabe/runtime/pipeline_driver.py:135-143` (`_finish_run_provenance(..., runtime_context=B)` reads journal from outer context A).
+  - `AUD-P2-12` `astrolabe/runtime/pipeline_outputs.py:75-87,235-243` (`ensure_evaluation_complex_poses(..., runtime_context=B)` runs `setup_extra_residues()` and Pose loading outside B).
+  - `AUD-P2-13` `run.py:161-163`, `astrolabe/runtime/pipeline_outputs.py:228-243` (`run._evaluation_result_needs_complex_poses` monkeypatch compatibility lost).
+- **Class 5 (Process-group ownership & cleanup diagnostics — 2 P2)**:
+  - `AUD-P2-14` `astrolabe/runtime/process_lifetime.py:73-94` (`terminate_process_tree` skips live descendants after leader exit and calls `killpg(proc.pid)` when `start_new_session=False`).
+  - `AUD-P2-15` `astrolabe/runtime/doctor.py:179-186,645-658` (`finally` cleanup wait timeout masks original RAPiDock probe error).
+- **Class 3 (Compaction retention & commit ordering — 2 P2)**:
+  - `AUD-P2-16` `astrolabe/design/configured_refinement.py:3393-3413`, `astrolabe/design/refinement_worker.py:508-538` (default `normal` compaction prunes `raw_scores` blob referenced by delivered root Raw JSON receipt).
+  - `AUD-P2-17` `astrolabe/design/runtime.py:315-323`, `astrolabe/design/checkpoint_blobs.py:221-223` (`prune()` commits `data.sqlite` deletion before `journal.sqlite` commits checkpoint deletion).
+- **Class 6 (MPNN / Loss / CLI / Validation / Examples / Verification hygiene — 8 P2 + 1 Nit)**:
+  - `AUD-P2-18` `astrolabe/mutators/ligandmpnn.py:64,94-101`, `astrolabe/mutators/base.py:388-398` (internal `grouped` parameter exposed as public option accepted but ignored by `multistate: far_apart`).
+  - `AUD-P2-19` `astrolabe/losses/__init__.py:12-27`, `astrolabe/losses/{channel_hole,structure,interaction}.py` (eager top-level `Bio.PDB` imports across all 3 loss modules can block unrelated `LossRegistry` imports).
+  - `AUD-P2-20` `scripts/validation/posthoc_continuation.py:174-176,365-366,460-461` (rejects legacy frozen `-m astrolabe.cli` layout and checks after baseline launch).
+  - `AUD-P2-21` `scripts/validation/posthoc_{gpu_acceptance,parallel_daemon,parallel_final}.py` (hardcoded `-m astrolabe.cli.main` fails when `--repo-root` targets pre-Wave-10 layout).
+  - `AUD-P2-22` `astrolabe/cli/__main__.py` missing (breaks `python -m astrolabe.cli` documented at `docs/architecture_convergence.md:1554`).
+  - `AUD-P2-23` `examples/02_composable_sequence_search.py:15-23` (imports removed `Domain`/`Occurrence`/`Polymer` and `astrolabe.design.sampling`).
+  - `AUD-P2-24` `verification/evaluator_unification/audit15-physical-axes/read_native_raw.py:19` (imports removed `astrolabe.design.native_refinement_runtime`).
+  - `AUD-P2-25` All 6 `verification/**/*.py` scripts + `docs/development/08_evaluator_score_execution.md:178` still referencing removed `StandardScores` (`preparation-replay.py`, `replay_close.py`, `hole-loss-replay.py`, `penalty_replay.py`, `replay.py`, `predocker_intake.py`).
+  - `AUD-NIT-1` `astrolabe/mutators/far_apart_tied_multitarget_ligandmpnn.py` removed (no repo callers; YAML functionality intact in MPNN family).
+- **Class 7 (Ratchet AST enforcement, CI coverage, and test assertion strength — 6 P2)**:
+  - `AUD-P2-26` `astrolabe/config/task_startup.py:423-425` (concatenates `.framework/journal.sqlite` and `.framework/assets.json` outside `PersistenceLayout`).
+  - `AUD-P2-27` `scripts/validation/architecture_ratchet.py:85-106,154-165,191-214` (string pre-filter and regex blind spots for `Scores (`, import aliases, and Python 3.9 `SyntaxError` skip).
+  - `AUD-P2-28` `scripts/validation/release_cpu.py`, `.github/workflows/release-cpu.yml` (missing ratchet execution and new storage/retention/history CPU suites).
+  - `AUD-P2-29` `tests/test_refinement_worker.py:196,204-236` (missing SQL `rowcount == 1` check and conflated digest vs missing-RNG failure).
+  - `AUD-P2-30` `tests/test_phase6c2_pipeline_init.py:70-71,235,250` (stub ignores locked `mutable_mask`, asserting `XXXXX`/`WWWWW` instead of `CXXXC`/`CWWWC`).
+  - `AUD-P2-31` `tests/test_phase6c3_pipeline_eval.py:504-598` (stub ignores `sequence_overrides`, never verifying lookahead `GGGG` consumption).
+
+#### C. External `HEAD` Commit (`a8697cde`) — Separate Attribution (2 P1 + 2 P2)
+
+- `EXT-P1-1` (Class 3) `astrolabe/design/store.py:949-954,1296-1325`: `resolve()` on `.framework/data` before mixed-layout and symlink guards allows compaction to `unlink()` objects inside a symlinked shared directory.
+- `EXT-P1-2` (Class 7) `astrolabe/runtime/model_execution.py:2182-2205,2299-2301`: resident registry + multi-worker (`ASTROLABE_RESIDENT_MODEL_MULTI_ENDPOINT=1`) silently bypasses registry and spawns private owners instead of failing closed.
+- `EXT-P2-1` (Class 7) `astrolabe/design/native_flow.py:207-227`, `astrolabe/runtime/pipeline_driver.py:366-398`: `ASTROLABE_PROPOSAL_BUFFER_SIZE` recognized in `native_flow` without a production wiring owner (silently falls through).
+- `EXT-P2-2` (Class 7) `astrolabe/evaluators/async_io.py:376-389,539-569`: cancelled queued archive writes are excluded from the `flush()`/`close()` error barrier.
+
+### Seven Systemic Unification Tracks
+
+1. **Class 1 (Durable Wire Identity)**: Centralize historical wire tags and decode aliases in `astrolabe/design/types.py` + `DataclassCodec`, cover every moved/merged persisted dataclass (`native_refinement_runtime`, `rna_prepared`, `rna_beam`), use `serialized_type_tag` in default codec IDs, and enforce baseline wire-tag parity by test.
+2. **Class 2 (Atomic Exclusive File Publish)**: Introduce one canonical atomic no-overwrite byte publisher (sibling temp file + atomic no-overwrite link/publish + post-publish conflict verification) and migrate all shared/content-addressed `O_EXCL` writers.
+3. **Class 3 (Storage Compaction, Retention Closure, Symlink Safety & Single-Source Matrix Retention)**: Commit journal pruning before blob pruning; define one compaction retention root set covering `ModelReady`, queryable `CallKey`s, and published root Raw receipts; preserve symlink non-dereference in `store.py`; unify `PAE_MATRIX_LOSSES`/`PDE_MATRIX_LOSSES`/`CONTACT_PROBS_LOSSES` in `astrolabe/config/loss_metadata.py` verified against all registered Losses.
+4. **Class 4 (Unified `RuntimeContext` Isolation & Scoped Execution)**: Add `isolated_runtime_context()` and re-entrant `bind_runtime_context()` in `astrolabe/core/runtime_context.py`; unify `pipeline_*` hooks into one shared `ContextVar`; enforce resolve-once + bind-at-entry across `LossEngine`, `StructureProcessor`/HADDOCK3/Vina/RAPiDock/HOLE, `pipeline_{setup,init,eval,outputs,driver}`, `LegacyContext`, `run_refold`/all `reset_runtime_context()` callers, `ligandmpnn_utils`, and `proton_pottsmpnn_runner`; separate runner module identity from callable hooks in `pipeline_driver`.
+5. **Class 5 (Process-Group Ownership & Cleanup Diagnostics)**: Track explicit owned PGID in `process_lifetime.py` (`ManagedProcess`/explicit `pgid`), handle leader-exited live groups without signaling inherited parent PGIDs, and attach cleanup diagnostics without masking primary errors in `doctor.py` and sibling cleanup sites.
+6. **Class 6 (Contract, Lazy-Plugin & Path Hygiene)**: Complete `source_manifest`/`scientific_contract` file sets across `protein_beam_contract.py` and `candidate_batch_runner.py`; strip internal parameters from public mutator config validation; make `Bio.PDB` lazy across `losses/{channel_hole,structure,interaction}.py`; add `astrolabe/cli/__main__.py`; add one shared repo-root-aware CLI resolver for `scripts/validation/posthoc_*.py`; migrate all remaining `examples/`, `verification/`, and doc references off retired symbols.
+7. **Class 7 (Ratchet AST Enforcement, CI Coverage, Test Integrity & `a8697cde` Fail-Closed Guards)**: Upgrade `architecture_ratchet.py` to alias-aware AST checks and migrate `task_startup.py` to `PersistenceLayout`; wire ratchet and storage/retention CPU tests into `release_cpu.py`/CI; strengthen the 3 weak test suites; fix fail-closed/barrier violations in `model_execution.py`, `native_flow.py`, and `async_io.py`.
+
