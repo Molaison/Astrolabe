@@ -5530,4 +5530,10 @@ Integrated verification on clean detached `HEAD` (`8e5ba306`) inside Apptainer S
 - Full `python scripts/validation/release_cpu.py -q --tb=short`: ratchet PASS, `497 passed, 5 skipped, 2 subtests passed`, with 3 pre-existing failures from `a8697cde` in `tests/test_remaining_state_protocols.py` (`esmfold2`/`opendde` missing `_pool_lock` and `rf3` shutdown exception wrapping; outside this audit scope and untouched).
 - Untested boundaries: No GPU inference, SLURM cluster execution, or end-to-end GPU posthoc refold run was performed (CPU/contract/SIF runtime verification only).
 
+### Follow-Up Landing (`ac9d25f0..a0c5ea6c`): M09 Pooled Wrapper Unification & Phase 6C-5
+
+- `ac9d25f0` (**Systemic M09 Pooled Shutdown Contract**): Swept all evaluator and initializer wrappers and unified M09 cleanup fencing and single-fault exception identity across all four persistent pooled runners (`ESMFold2Runner`, `OpenDDERunner`, `RF3RunnerService`, `Mol1Runner`) without weakening `tests/test_remaining_state_protocols.py`; added 20 parametrized regression tests in `tests/test_wrapper_m09_shutdown_contract.py` (`30 passed` with `test_remaining_state_protocols.py`, `57 passed` in `test_wave2b_evaluators_b.py`, full `release_cpu.py` exit `0` with `500 passed, 5 skipped`).
+- `a0c5ea6c` (**Phase 6C-5 Reverse `run.py` Import Removal**): Rebased `b8eee7af` cleanly onto `8cf8d1b5`, preserving all `a8697cde` and Track A–D fixes while removing all 9 non-CLI reverse imports of `run.py` (`run_module_reverse_importers: 10 -> 1`, sole remaining: `astrolabe/cli/app.py`; `151 passed, 0 failed` across 11 targeted SIF suites).
+
+
 
