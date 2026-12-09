@@ -227,7 +227,28 @@ def _direction_domain(entry, fold, labels, atom_labels):
     return references, units, columns, cutoff
 
 
-def _freeze_direction(entry, fold, sample):
+def _legacy_token_direction(values, reference_labels, scored):
+    """Reproduce the frozen GPCR ipsae(pae_level=native_token) direction."""
+    from astrolabe.losses.confidence import _calc_d0_array, _ptm_func
+
+    if not reference_labels:
+        return ProteinDirection(None, None, None, None, None, _NO_FRAME), None
+    if any(len(columns) != 1 for _, columns in scored):
+        raise ValueError("Legacy native-token ipSAE requires one unmerged token per scored unit")
+    # cutoff is applied by the caller using strict <, in both directions.
+    eligible = np.isfinite(values)
+    counts = np.count_nonzero(eligible, axis=1)
+    scales = _calc_d0_array(counts)
+    scores = np.where(eligible, _ptm_func(values, scales[:, None]), 0.0)
+    means = scores.sum(axis=1) / np.maximum(counts, 1)
+    best = int(np.argmax(means))
+    protein_count = sum(bool(protein and eligible[best, columns[0]]) for protein, columns in scored)
+    count = int(counts[best])
+    ipae = float(values[best, eligible[best]].mean()) if count else None
+    return ProteinDirection(reference_labels[best], float(means[best]), ipae, count, float(scales[best])), protein_count
+
+
+def _freeze_direction(entry, fold, sample, *, legacy_native=False):
     metrics = {metric.name: metric for metric in sample.metrics}
     pae, atoms = metrics.get("full_pae"), metrics.get("atom_plddt")
     values = np.asarray(pae.values) if pae is not None else None
@@ -235,6 +256,8 @@ def _freeze_direction(entry, fold, sample):
     if values.dtype.kind not in "iuf":
         raise ValueError("Mixed IPSAE2 requires numeric native PAE")
     references, units, columns, cutoff = _direction_domain(entry, fold, labels, atom_labels)
+    if legacy_native:
+        cutoff = entry.cutoff
     mask = metrics.get("reference_frame_mask")
     frames = None if mask is None else np.asarray(mask.values)
     if mask is None or mask.unit != "boolean" or mask.axes != (pae.axes[0],) or frames.dtype != np.bool_:
@@ -246,7 +269,13 @@ def _freeze_direction(entry, fold, sample):
         valid = tuple(labels[index] for index in rows)
         local_columns = {index: offset for offset, index in enumerate(columns)}
         scored = tuple((kind == "prot", [local_columns[index] for index in indices]) for kind, indices in units)
-        direction, protein_count = mixed_direction(values[np.ix_(rows, columns)], valid, scored, cutoff)
+        block = values[np.ix_(rows, columns)]
+        if legacy_native:
+            if not np.isfinite(block).all() or np.any(block < 0):
+                raise ValueError("Legacy native-token ipSAE requires finite nonnegative PAE")
+            direction, protein_count = _legacy_token_direction(np.where(block < cutoff, block, np.inf), valid, scored)
+        else:
+            direction, protein_count = mixed_direction(block, valid, scored, cutoff)
     return MixedDirectionRow(entry.state, entry.name, sample.key, valid, len(columns), len(units),
                              cutoff, protein_count, direction)
 
@@ -263,7 +292,7 @@ def freeze_mixed_ipsae2(reference, plan, folds, core):
     return FrozenMixedIPSAE2(reference, _METHOD, key_for((_METHOD, plan)), plan, tuple(rows))
 
 
-def _valid_result(row, allowed, protein_units):
+def _valid_result(row, allowed, protein_units, *, legacy_native=False):
     result, frames, protein_count = row.result, row.reference_frames, row.eligible_protein_units
     if type(result) is not ProteinDirection or (frames is not None and type(frames) is not tuple):
         return False
@@ -271,12 +300,19 @@ def _valid_result(row, allowed, protein_units):
         return (result.frame is result.score is result.ipae is result.count is result.d0 is protein_count is None
                 and result.missing_reason == (_NO_MASK if frames is None else _NO_FRAME))
     frame_set = set(frames)
+    if type(result.count) is not int or type(protein_count) is not int:
+        return False
+    if legacy_native:
+        from astrolabe.losses.confidence import _calc_d0_array
+
+        scale = float(_calc_d0_array([result.count])[0])
+    else:
+        scale = mixed_d0(protein_count)
     if (frames != tuple(label for label in allowed if label in frame_set) or result.frame not in frame_set
-            or result.missing_reason is not None or type(result.count) is not int
-            or type(protein_count) is not int or not 0 <= protein_count <= min(protein_units, result.count)
+            or result.missing_reason is not None or not 0 <= protein_count <= min(protein_units, result.count)
             or not 0 <= result.count - protein_count <= row.scored_units - protein_units
             or not (type(result.score) is float and isfinite(result.score) and 0 <= result.score <= 1)
-            or result.d0 != mixed_d0(protein_count)
+            or result.d0 != scale
             or (row.cutoff is None and result.count != row.scored_units)):
         return False
     if result.count == 0:
@@ -302,7 +338,7 @@ def validate_mixed_ipsae2(frozen, reference, base, folds):
         _validate_direction_row(row, entry, sample, folds[entry.state])
 
 
-def _validate_direction_row(row, entry, sample, fold):
+def _validate_direction_row(row, entry, sample, fold, *, legacy_native=False):
     if (type(row) is not MixedDirectionRow
             or (row.state, row.name, row.sample) != (entry.state, entry.name, sample.key)):
         raise ValueError(f"{entry.state}/{entry.name} {sample.key}: invalid frozen mixed IPSAE2 row address")
@@ -310,8 +346,10 @@ def _validate_direction_row(row, entry, sample, fold):
     atom_domain = sample.domains.get("atom_plddt")
     labels, atoms = _sample_axes(pae, atom_domain, None if pae is None else pae.shape)
     refs, units, columns, cutoff = _direction_domain(entry, fold, labels, atoms)
+    if legacy_native:
+        cutoff = entry.cutoff
     if (atom_domain.shape != (len(atoms),)
             or (row.scored_tokens, row.scored_units, row.cutoff) != (len(columns), len(units), cutoff)
             or not _valid_result(row, tuple(labels[index] for index in refs),
-                                 sum(kind == "prot" for kind, _ in units))):
+                                 sum(kind == "prot" for kind, _ in units), legacy_native=legacy_native)):
         raise ValueError(f"{row.state}/{row.name} {row.sample}: invalid frozen mixed IPSAE2 direction proof")

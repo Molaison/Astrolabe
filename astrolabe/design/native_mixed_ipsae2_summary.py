@@ -1,7 +1,10 @@
 """Named mixed AF3 IPSAE2 summaries backed by two frozen native directions."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from math import isfinite
+
+import numpy as np
 
 from astrolabe.evaluators.contract import CoordinateLabel, SampleKey
 from astrolabe.losses.ipsae2 import ProteinDirection
@@ -16,6 +19,9 @@ from .types import Blob, Key, key_for
 
 
 SUMMARY_IPSAE2_LOSS = "frozen_af3_mixed_ipsae2_summary"
+LEGACY_NATIVE_MIN = "legacy_native_token_ipsae_min"
+LEGACY_CONTACT_MIN = "legacy_ligand_contact_ipae_min"
+_LEGACY_QUANTITIES = frozenset({LEGACY_NATIVE_MIN, LEGACY_CONTACT_MIN})
 _METHOD = "ipsae2-0.1.13-named-molecular-summaries"
 _TYPE_ORDER = ("prot", "nuc", "lig", "ion")
 _FORWARD, _REVERSE = "left_to_right", "right_to_left"
@@ -44,6 +50,7 @@ class MixedSummaryRow:
     canonical_direction: str | None  # None means IPSAE uses the maximum.
     left_to_right: MixedDirectionRow
     right_to_left: MixedDirectionRow
+    legacy_contact_ipae_min: float | None = field(default=None, metadata={"omit_none": True})
 
 
 @dataclass(frozen=True)
@@ -87,10 +94,10 @@ def normalize_mixed_summary_plan(entries, states):
         if type(entry) is not MixedSummaryQuery:
             raise ValueError("Frozen mixed IPSAE2 summary requires a named pair")
         address = (entry.state, entry.name)
-        if (entry.quantity not in ("ipsae", "ipsae_min", "ipae")
+        if (entry.quantity not in {"ipsae", "ipsae_min", "ipae", *_LEGACY_QUANTITIES}
                 or (entry.quantity == "ipae" and entry.direction not in (_FORWARD, _REVERSE))
                 or (entry.quantity != "ipae" and entry.direction is not None)):
-            raise ValueError(f"{address!r}: summary requires ipsae or ipsae_min without direction, "
+            raise ValueError(f"{address!r}: summary requires an ipSAE quantity without direction, "
                              "or ipae with an explicit direction")
         for side in (entry.left, entry.right):
             if (type(side) is not NamedMolecularSide or not isinstance(side.name, str) or not side.name.strip()
@@ -111,6 +118,12 @@ def normalize_mixed_summary_plan(entries, states):
 
 def _canonical_direction(entry, fold):
     left, right = _molecular_pair(entry.left.members, entry.right.members, fold)
+    if entry.quantity in _LEGACY_QUANTITIES:
+        if (entry.left.group or entry.right.group
+                or any(side.members[0].start is not None for side in (entry.left, entry.right))
+                or {next(iter(left.values()))[0], next(iter(right.values()))[0]} != {"prot", "lig"}):
+            raise ValueError("Legacy native-token ipSAE accepts one whole protein and one whole CCD ligand")
+        return None
     if entry.left.group or entry.right.group:
         return None
     # A non-group side is a single whole chain or a complete interval on one chain.
@@ -119,6 +132,41 @@ def _canonical_direction(entry, fold):
     if left_type == right_type:
         return None
     return _FORWARD if _TYPE_ORDER.index(left_type) < _TYPE_ORDER.index(right_type) else _REVERSE
+
+
+def _legacy_ligand_contact_ipae_min(entry, fold, sample):
+    """Return mean min(A→B, B→A), over receptor heavy-atom contacts."""
+    from scipy.spatial.distance import cdist
+
+    from astrolabe.core.folding_input import ProteinChain
+    from astrolabe.core.ligand_pocket import _atoms
+    from astrolabe.selectors.structure import read_model
+
+    if sample.structure is None:
+        return None
+    chain_types = {chain.id: type(chain) for chain in fold.chains}
+    a, b = entry.left.members[0].chain, entry.right.members[0].chain
+    if chain_types[a] is not ProteinChain:
+        a, b = b, a
+    coordinates = _atoms(read_model(sample.structure), a, b)
+    n = coordinates.protein_count
+    distances = cdist(coordinates.xyz[:n], coordinates.xyz[n:])
+    contacts = {coordinates.labels[i][1] for i in np.flatnonzero(distances.min(axis=1) <= 5.0)}
+    if not contacts:
+        return None
+    pae = next(metric for metric in sample.metrics if metric.name == "full_pae")
+    labels = pae.axes[0].labels
+    lookup = {label.residue_index: i for i, label in enumerate(labels) if label.chain_id == a}
+    ligand = [i for i, label in enumerate(labels) if label.chain_id == b]
+    if not ligand or not contacts <= lookup.keys():
+        raise ValueError("Missing native PAE axis for ligand-contact residue")
+    receptor = [lookup[position] for position in sorted(contacts)]
+    values = np.asarray(pae.values, dtype=float)
+    ab = values[np.ix_(receptor, ligand)].mean(axis=1)
+    ba = values[np.ix_(ligand, receptor)].mean(axis=0)
+    if not (np.isfinite(ab).all() and np.isfinite(ba).all()):
+        raise ValueError("Nonfinite PAE for the contacted ligand and receptor residues")
+    return float(np.minimum(ab, ba).mean())
 
 
 def validate_mixed_summary_folds(plan, folds):
@@ -135,11 +183,14 @@ def freeze_mixed_summary(reference, plan, folds, core):
     for entry in plan:
         fold = folds[entry.state]
         canonical = _canonical_direction(entry, fold)
+        legacy = entry.quantity in _LEGACY_QUANTITIES
         forward, reverse = (_direction_request(entry, direction) for direction in (_FORWARD, _REVERSE))
         for sample in predictions[entry.state]:
             try:
-                rows.append(MixedSummaryRow(canonical, _freeze_direction(forward, fold, sample),
-                                            _freeze_direction(reverse, fold, sample)))
+                contact = (_legacy_ligand_contact_ipae_min(entry, fold, sample)
+                           if entry.quantity == LEGACY_CONTACT_MIN else None)
+                rows.append(MixedSummaryRow(canonical, _freeze_direction(forward, fold, sample, legacy_native=legacy),
+                                            _freeze_direction(reverse, fold, sample, legacy_native=legacy), contact))
             except ValueError as error:
                 raise ValueError(f"{entry.state}/{entry.name} {sample.key}: {error}") from error
     return FrozenMixedSummary(reference, _METHOD, key_for((_METHOD, plan)), plan, tuple(rows))
@@ -158,8 +209,13 @@ def validate_mixed_summary(frozen, reference, base, folds):
         fold = folds[entry.state]
         if type(row) is not MixedSummaryRow or row.canonical_direction != _canonical_direction(entry, fold):
             raise ValueError(f"{entry.state}/{entry.name} {sample.key}: invalid mixed IPSAE2 summary rule")
-        _validate_direction_row(row.left_to_right, _direction_request(entry, _FORWARD), sample, fold)
-        _validate_direction_row(row.right_to_left, _direction_request(entry, _REVERSE), sample, fold)
+        legacy = entry.quantity in _LEGACY_QUANTITIES
+        contact = row.legacy_contact_ipae_min
+        if contact is not None and (entry.quantity != LEGACY_CONTACT_MIN
+                                    or type(contact) is not float or not isfinite(contact) or contact < 0):
+            raise ValueError(f"{entry.state}/{entry.name} {sample.key}: invalid legacy contact PAE")
+        _validate_direction_row(row.left_to_right, _direction_request(entry, _FORWARD), sample, fold, legacy_native=legacy)
+        _validate_direction_row(row.right_to_left, _direction_request(entry, _REVERSE), sample, fold, legacy_native=legacy)
 
 
 def summary_source(entry, row):
@@ -167,7 +223,7 @@ def summary_source(entry, row):
     if entry.quantity == "ipae":
         return entry.direction
     forward, reverse = row.left_to_right.result.score, row.right_to_left.result.score
-    if entry.quantity == "ipsae_min":
+    if entry.quantity in {"ipsae_min", LEGACY_NATIVE_MIN}:
         if forward is None or reverse is None:
             return None
         return _FORWARD if forward <= reverse else _REVERSE

@@ -207,7 +207,7 @@ def frozen_af3_mixed_ipsae2(eval_result, quantity, left, right, direction, cutof
 
 
 def covered_mixed_summary(summary, entry):
-    from astrolabe.design.native_mixed_ipsae2_summary import summary_source
+    from astrolabe.design.native_mixed_ipsae2_summary import LEGACY_CONTACT_MIN, summary_source
 
     if summary is None or entry not in summary.plan:
         raise ValueError(f"{entry.state}/{entry.name}: frozen AF3 Raw does not cover this mixed IPSAE2 summary")
@@ -215,6 +215,11 @@ def covered_mixed_summary(summary, entry):
     for row in summary.rows:
         address = row.left_to_right
         if (address.state, address.name) != (entry.state, entry.name):
+            continue
+        if entry.quantity == LEGACY_CONTACT_MIN:
+            if row.legacy_contact_ipae_min is None:
+                raise ValueError(f"{entry.state}/{entry.name} {address.sample}: no ligand heavy-atom contact within 5 Å")
+            values.append(row.legacy_contact_ipae_min)
             continue
         source = summary_source(entry, row)
         if source is None:
