@@ -63,6 +63,44 @@ seqs:
 仍然遵守固定序列、释放位点与完整结构缓存约束。
 若要按接口选择位置，可设置现有 `position_selector` 表达式。
 
+### 固定骨架反向折叠
+
+在有已接受复合物的 case 上叠加 [tmp15 游离 BLA 示例](../examples/01_rfd4_inverse_folding.overlay.yaml)。
+示例只选择 mutator 和预算，不替换 case 的母本、配体或评价器。只检查配置、不推理：
+
+```bash
+./scripts/astrolabe run --standalone /path/to/case.yaml \
+  --overlay "$PWD/examples/01_rfd4_inverse_folding.overlay.yaml" --dry-run
+```
+
+- `generation.mode: inverse_folding` 选择 Proteina 原生 `generation=inverse_folding`；
+  必须解析为 `inverse_folding=true`、`inverse_folding_method=resampled_forward_marginal`。
+  三个 partial 时间/轨迹参数、旧 `feedback.fixed_plan_path` 和变长重构均不接受。
+  省略模式仍为 partial；inpaint 不启用反向折叠。
+- `sequence_release: {A: [5, 6, ...]}` 是**物理 binder 链、从 1 开始的残基序号**，
+  不是作者编号，也不是必须发生的替换。每次只从该列表与当前可变、未锁定、被 selector
+  选中位点的交集中按 stage 预算取样。tmp15 示例允许既有 55 位，预算 55；不要求 55 个序列差异。
+- 每条蛋白链的 N、Cα、C、O 都作为固定坐标条件；只在实际释放的位点去掉序列条件，
+  不固定其侧链。非共价靶配体保持 CCD 身份、重原子化学和坐标。不能表达的终端 OXT、
+  蛋白–配体共价键、不相容的配体立体化学声明不会退化成游离配体或 partial 运行。
+- worker 对原始输入坐标系逐原子比较。任一固定原子位移超过 **0.001 Å**
+  （三位小数 CIF 的写出精度容差）即拒绝，不能靠整链叠合或平均 RMSD 通过。
+  固定序列改变、链/残基映射不符也拒绝；不把源坐标粘回生成结果。
+- prepared request 冻结输入字节、模式、实际序列释放掩码、固定残基、seed 和后端指纹。
+  后端清单保留模型资产、实际 Hydra 参数、源到原生原子的映射及坐标验收值。
+  普通 trajectory journal 重放发布的 CIF 和清单，不从序列重抽；这不等于恢复中断的扩散轨迹。
+
+**CPU 行为 canary：** 配置上文的 `ASTROLABE_RFD4_PYTHON`、`ASTROLABE_RFD4_SOURCE`、
+`ASTROLABE_RFD4_MODEL`，再设置 `ASTROLABE_RFD4_CANARY_INPUT` 指向原 tmp15 游离 BLA
+的 `tmp15-bla-start.cif`。主解释器使用 Astrolabe 环境；原生 worker 使用独立 Proteina 环境。
+
+```bash
+CUDA_VISIBLE_DEVICES='' python scripts/validation/01_rfd4_inverse_folding_cpu.py
+```
+
+canary 读实际模型指纹，但不加载权重。只用一个已知合法的位点 5 替换构造受控输出；
+它检查配置、掩码、原生参数、输出拒绝、缓存和磁盘 journal 冷重放，不评估模型设计质量。
+
 ### 可选：直接评价生成坐标，不做预测或 repack/minimize
 
 在共同的方法 overlay 中显式选择 evaluator，并提供 step0 原生生成复合物：

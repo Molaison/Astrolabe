@@ -830,7 +830,10 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             if not (allow_unresolved and '${' in str(generation)):
                 from astrolabe.mutators.rfd4_backend import validate_generation
                 try:
-                    validate_generation(generation)
+                    from astrolabe.mutators.rfd4_types import sequence_release_sites
+                    mode = validate_generation(generation)["mode"]
+                    sequence_release_sites(mode, cfg.get("sequence_release"), cfg.get("binder_chains", ()),
+                                           cfg.get("feedback"))
                 except (TypeError, ValueError) as error:
                     fail('generation', str(error))
         elif normalized_kind in {'mcmc', 'pore_blocker_mcmc'}:

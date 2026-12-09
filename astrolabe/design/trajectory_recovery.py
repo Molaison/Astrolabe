@@ -717,7 +717,6 @@ class DurableTrajectory(NativeDecisionBindings):
         result = read_numeric_tree(self.data, record["result"])
         generated = record.get("generated", {})
         if generated:
-            from astrolabe.mutators.rfd4 import _request_from_record
             from astrolabe.mutators.rfd4_types import GeneratedStructure
 
             (attempt, (index, _, _)), = generated.items()
@@ -725,8 +724,8 @@ class DurableTrajectory(NativeDecisionBindings):
             source = str(scores.complex_paths[native.assembly])
             if Path(source).read_bytes() != bytes.fromhex(prepared["input_hex"]):
                 raise ContractConflict("RFD4 prepared source differs from its accepted coordinates")
-            request = _request_from_record(prepared["request"], source)
             directory = Path(index).parent
+            request = mutator.restore_prepared_request(prepared, source, manifest_path=directory / "rfd4.backend.json")
             result["output"] = (request, GeneratedStructure(
                 str(directory / "rfd4.generated.cif"), str(directory / "rfd4.annotated.cif"),
                 str(directory / "rfd4.backend.json"), native.sequences, native.request_digest,
@@ -736,11 +735,11 @@ class DurableTrajectory(NativeDecisionBindings):
         return OrdinaryProposalComputation(**result)
 
     def _publish_ordinary_generation(self, mutator, prepared, output, attempt):
-        from astrolabe.mutators.rfd4 import _request_from_record
         from .generated_structure import publish_generated_structure
 
         request, generated = output
-        if request != _request_from_record(prepared["request"], request.structure_path):
+        if request != mutator.restore_prepared_request(prepared, request.structure_path,
+                                                       manifest_path=generated.manifest_path):
             raise ContractConflict("RFD4 result belongs to a different prepared request")
         result, staged = mutator._decode_generated(request, generated)
         runtime_context = resolve_runtime_context()

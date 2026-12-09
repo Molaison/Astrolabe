@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import json
 import math
@@ -19,7 +19,7 @@ from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import MutatorCapabilities, PROTEIN_ONLY
 from astrolabe.mutators.rfd4_types import (
     AtomRef, ChainSpec, ConditionPlan, GenerationRequest, GenerationResult,
-    HBondCondition, ResidueRef,
+    HBondCondition, ResidueRef, sequence_release_sites,
 )
 from astrolabe.mutators.utils import prepare_exclude_sites
 from astrolabe.evaluators.per_residue_scores import combine_per_proto_mutator_scores
@@ -130,8 +130,16 @@ def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = (), *,
     return sequences
 
 
-def _request_from_record(record: dict, structure_path: str) -> GenerationRequest:
+def _request_from_record(record: dict, structure_path: str, *, expected_mode=None) -> GenerationRequest:
+    # Old records had no mode: recover partial/inpaint only from their backend.
+    mode = record.get("mode", expected_mode or "partial")
+    if ((expected_mode is not None and mode != expected_mode)
+            or (mode == "inverse_folding" and "mode" not in record)):
+        raise ValueError("RFD4 prepared generation mode differs from backend")
+
     plan = record["plan"]
+    if mode == "inverse_folding" and set(plan) - ConditionPlan.__dataclass_fields__.keys():
+        raise ValueError("Unsupported conditions in inverse_folding request")
     return GenerationRequest(
         structure_path=structure_path, assembly=record["assembly"],
         chains=tuple(ChainSpec(**chain) for chain in record["chains"]),
@@ -143,7 +151,9 @@ def _request_from_record(record: dict, structure_path: str) -> GenerationRequest
             excluded_amino_acids=tuple(plan["excluded_amino_acids"]),
             feedback_json=plan["feedback_json"],
             reconstruction=plan.get("reconstruction"),
-        ), seed=record["seed"],
+            sequence_release=(tuple(ResidueRef(**site) for site in plan["sequence_release"])
+                              if plan.get("sequence_release") is not None else None),
+        ), seed=record["seed"], mode=mode,
     )
 
 
@@ -155,8 +165,8 @@ class RFD4Mutator(Mutator):
     def __init__(self, *, assembly, binder_chains, target_chains, python_bin,
                  source_dir, model_dir, cache_dir, generation=None,
                  max_fixed_atom_rmsd=0.5, request_timeout=1800, feedback=None,
-                 position_selector=None, mutation_weight=1.0, seed=0):
-        from astrolabe.mutators.rfd4_backend import RFD4Backend
+                 position_selector=None, mutation_weight=1.0, seed=0, sequence_release=None):
+        from astrolabe.mutators.rfd4_backend import RFD4Backend, validate_generation
         if not isinstance(assembly, str) or not assembly:
             raise ValueError("RFD4 assembly must be explicit")
         self.assembly = assembly
@@ -192,6 +202,10 @@ class RFD4Mutator(Mutator):
         if not math.isfinite(self.mutation_weight) or self.mutation_weight < 0:
             raise ValueError("RFD4 mutation_weight must be finite and nonnegative")
         self.seed = int(seed)
+        self.mode = validate_generation(generation)["mode"]
+        self.sequence_release = sequence_release_sites(
+            self.mode, sequence_release, self.binder_chains, self.feedback,
+        )
         self.backend = RFD4Backend(
             python_bin=python_bin, source_dir=source_dir, model_dir=model_dir,
             cache_dir=cache_dir, generation=generation,
@@ -331,6 +345,12 @@ class RFD4Mutator(Mutator):
                          if selected[chain.protomer].mutable_mask[position]
                          and position not in excluded.get(chain.protomer, ())
                          and position not in (protected_positions or {}).get(chain.protomer, ()))
+        if self.sequence_release is not None:
+            binder_sites = {ResidueRef(c.chain, i) for c in chains if c.chain in self.binder_chains
+                            for i in range(1, c.residue_count + 1)}
+            if not self.sequence_release <= binder_sites:
+                raise ValueError("sequence_release exceeds physical binder length")
+            eligible = tuple(site for site in eligible if site in self.sequence_release)
         if reconstruction is None:
             budget = self.n_mutations() if allocation is None else allocation
         else:
@@ -440,7 +460,10 @@ class RFD4Mutator(Mutator):
             return None
         if len(set(plan.released)) != len(plan.released) or len(plan.released) > budget or not set(plan.released) <= set(eligible):
             raise ValueError("RFD4 condition plan exceeds the eligible mutation budget")
-        return GenerationRequest(path, self.assembly, chains, plan, seed)
+        if self.mode == "inverse_folding":
+            fixed = tuple(ResidueRef(c.chain, i) for c in chains for i in range(1, c.residue_count + 1))
+            plan = replace(plan, sequence_release=plan.released, released=(), fixed_coordinates=fixed)
+        return GenerationRequest(path, self.assembly, chains, plan, seed, self.mode)
 
     def _observe_hbond_attempt(self, request, generated):
         """Carry measured failed-goal evidence, not rejected coordinates, forward."""
@@ -506,6 +529,8 @@ class RFD4Mutator(Mutator):
                 if self.feedback.get("fixed_plan_path") else None,
                 "backend": {key: str(getattr(self.backend, key, None)) for key in
                             ("python_bin", "source_dir", "model_dir", "max_fixed_atom_rmsd")},
+                **({"sequence_release": [asdict(r) for r in sorted(self.sequence_release)]}
+                   if self.backend.generation.get("mode") == "inverse_folding" else {}),
                 "weight": self.mutation_weight, "seed": self.seed,
                 "generation": self.backend.generation}
 
@@ -583,6 +608,21 @@ class RFD4Mutator(Mutator):
         generation = self.generate_prepared(prepared)
         return self.apply_prepared_generation(generation, resolve_runtime_context().design_state.segment_manager)
 
+    def restore_prepared_request(self, prepared, path, *, manifest_path=None):
+        request = _request_from_record(prepared["request"], path, expected_mode=self.mode)
+        if self.sequence_release is not None and not set(request.plan.mutable_sites) <= self.sequence_release:
+            raise ValueError("Prepared sequence_release exceeds configured allowlist")
+        if request.mode == "inverse_folding" and manifest_path is not None:
+            manifest = json.loads(Path(manifest_path).read_bytes())
+            record = manifest["request"]
+            source_digest = hashlib.sha256(bytes.fromhex(prepared["input_hex"])).hexdigest()
+            if (any(record[k] != v for k, v in prepared["request"].items())
+                    or record["source_sha256"] != source_digest
+                    or record["model_assets"] != prepared["backend"]["model"]
+                    or manifest["fingerprint"] != prepared["backend"]):
+                raise ValueError("RFD4 publication does not belong to the frozen inverse_folding request")
+        return request
+
     def generate_prepared(self, prepared):
         if prepared["request"] is None:
             return None
@@ -592,7 +632,7 @@ class RFD4Mutator(Mutator):
         with tempfile.TemporaryDirectory(prefix="astrolabe-rfd4-input-") as directory:
             path = Path(directory) / ("accepted" + suffix)
             path.write_bytes(bytes.fromhex(prepared["input_hex"]))
-            request = _request_from_record(prepared["request"], str(path))
+            request = self.restore_prepared_request(prepared, str(path))
             active_protomers = resolve_runtime_context().design_state.protomers
             for chain in request.chains:
                 if active_protomers[chain.protomer].sequence != chain.sequence:
@@ -658,7 +698,7 @@ class RFD4Mutator(Mutator):
                 raise ValueError("Generated motif lineage differs from requested protection")
             return GenerationResult(request.assembly, request.chains, generated), staged
         staged = {}
-        released = set(request.plan.released)
+        released = set(request.plan.mutable_sites)
         for chain in request.chains:
             sequence = generated_sequences[chain.chain]
             if chain.kind == "ligand":

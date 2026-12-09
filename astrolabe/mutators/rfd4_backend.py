@@ -72,20 +72,18 @@ def validate_generation(generation=None):
     if unknown:
         raise ValueError(f"Unknown RFD4 generation settings: {sorted(unknown)}")
     mode = supplied.pop("mode", "partial")
-    if mode not in ("partial", "inpaint"):
-        raise ValueError("generation mode must be partial or inpaint")
-    if mode == "inpaint" and {"partial_t_backbone", "partial_t_latent",
+    if mode not in ("partial", "inpaint", "inverse_folding"):
+        raise ValueError("generation mode must be partial, inpaint or inverse_folding")
+    if mode != "partial" and {"partial_t_backbone", "partial_t_latent",
                               "partial_trajectory_fraction_steps"} & supplied.keys():
-        raise ValueError("inpaint mode does not accept partial diffusion settings")
+        raise ValueError(f"{mode} mode does not accept partial diffusion settings")
     values = {"nsteps": 60, "recycle_strategy": "medium/front_loaded",
               "precision": "bf16-mixed", **supplied}
     fraction = "partial_trajectory_fraction_steps" in supplied
     if fraction and {"partial_t_backbone", "partial_t_latent"} & supplied.keys():
         raise ValueError("Trajectory fraction and modality start times are mutually exclusive")
-    if mode == "inpaint":
-        # Missing partial args become None in the worker's native full-noise config.
-        values["mode"] = mode
-    elif not fraction:
+    values["mode"] = mode
+    if mode == "partial" and not fraction:
         values.setdefault("partial_t_backbone", 0.8)
         values.setdefault("partial_t_latent", 0.8)
     if type(values["nsteps"]) is not int or values["nsteps"] < 1:
@@ -112,6 +110,22 @@ def validate_generation(generation=None):
         if key.endswith("fraction_steps") and round(value * values["nsteps"]) < 1:
             raise ValueError("Trajectory fraction must select at least one native interval")
     return values
+
+
+def _check_inverse_run(record, identity, native_run):
+    if record["mode"] != "inverse_folding":
+        return
+    config = native_run.get("effective_config", {})
+    args = config.get("generation", {}).get("args", {})
+    if (record.get("model_assets") != identity["model"]
+            or native_run.get("mode") != record["mode"]
+            or config.get("seed") != record["seed"]
+            or config.get("hf_ckpt_path") != identity["model_dir"]
+            or args.get("inverse_folding") is not True
+            or args.get("inverse_folding_method") != "resampled_forward_marginal"
+            or args.get("couple_partial_t") or any(args.get(k) is not None for k in (
+                "partial_t_backbone", "partial_t_latent", "partial_trajectory_fraction_steps"))):
+        raise ValueError("RFD4 inverse_folding native run does not match its request and model assets")
 
 
 class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
@@ -236,6 +250,8 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
     def _request(self, request):
         if type(request.seed) is not int or not 0 <= request.seed < 2**32:
             raise ValueError("RFD4 seed must be an integer in [0, 2**32)")
+        if request.mode != self.generation["mode"]:
+            raise ValueError("RFD4 request mode disagrees with backend generation.mode")
         chains = request.chains
         if not chains or len({c.chain for c in chains}) != len(chains):
             raise ValueError("Physical chains must be nonempty and unique")
@@ -293,10 +309,11 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
             raise ValueError("Released residues cannot have all-heavy fixed coordinates")
         if len(released) != len(request.plan.released) or len(fixed) != len(request.plan.fixed_coordinates):
             raise ValueError("Duplicate residue references in condition plan")
+        mutable = {(r.chain, r.position) for r in request.plan.mutable_sites}
         stable = fixed | {(chain, 1) for chain in ligand_chains}
         for hbond in request.plan.hbonds:
             site = (hbond.atom.chain, hbond.atom.position)
-            if type(hbond.atom.position) is not int or site not in stable or site in released or hbond.role not in {"DONOR", "ACCEPTOR", "BOTH"}:
+            if type(hbond.atom.position) is not int or site not in stable or site in mutable or hbond.role not in {"DONOR", "ACCEPTOR", "BOTH"}:
                 raise ValueError("C_HB requires a stable atom with fixed identity and coordinates and its own role")
         if set(request.plan.excluded_amino_acids) - _AA or len(set(request.plan.excluded_amino_acids)) == 20:
             raise ValueError("Invalid forbidden canonical amino acids")
@@ -304,7 +321,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
             tied = [c for c in chains if c.protomer == chain.protomer]
             if len(tied) > 1 and any((c.kind, c.sequence) != (chain.kind, chain.sequence) for c in tied):
                 raise ValueError("Copies of one protomer disagree in kind or sequence/CCD")
-            if len(tied) > 1 and any(c == chain.chain for c, _ in released):
+            if len(tied) > 1 and any(c == chain.chain for c, _ in mutable):
                 raise ValueError("Tied mutable physical copies are not supported natively")
         feedback = json.loads(request.plan.feedback_json)
         _json(feedback)
@@ -325,6 +342,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                     or manifest["fingerprint"] != identity
                     or manifest["structure_status"] != "generated_unrefolded"):
                 raise ValueError("Cache scientific identity mismatch")
+            _check_inverse_run(record, identity, manifest["native_run"])
             expected = {record["source_file"], "request.json", "annotated_input.cif", "generated.cif"}
             if set(manifest["checksums"]) != expected:
                 raise ValueError("Incomplete cache artifact inventory")
@@ -350,6 +368,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         record, source = self._request(request)
         with self._mutex:
             identity = self.fingerprint()
+            record["model_assets"] = identity["model"]
             digest = hashlib.sha256(_json({"request": record, "fingerprint": identity})).hexdigest()
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             root = self.cache_dir / digest
@@ -375,6 +394,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                     self._client_identity = identity_digest
                     register_model_owner(self)
                 result = self._client.request({"root": str(staging), "request": record})
+                _check_inverse_run(record, identity, result.get("provenance", {}))
                 generated = Path(result["structure_path"])
                 if not generated.is_relative_to(staging) or not generated.is_file():
                     raise RuntimeError("Native output is outside its private request directory")
@@ -424,7 +444,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                 receipt = proposal_daemon_receipt(self._client)
             return generated, {
                 **receipt, "backend": "rfd4", "seed": request.seed,
-                "generation_digest": generated.request_digest,
+                "mode": request.mode, "generation_digest": generated.request_digest,
                 "cache_hit": generated.cache_hit,
             }
 

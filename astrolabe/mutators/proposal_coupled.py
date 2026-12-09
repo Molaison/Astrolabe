@@ -186,7 +186,7 @@ def _rfd4_proposal(request):
             segment_sequences=sequences, structures={assembly: preview}, generated={assembly: result},
             budget_kind="bounded_reconstruction" if reconstruction else "point_sites",
         ))
-        receipts.append({**receipt, "released_count": len(native.plan.released)})
+        receipts.append({**receipt, "released_count": len(native.plan.mutable_sites)})
         if trial:
             mutator._observe_hbond_attempt(native, generated)
     return AliasProposal(mutator.alias, request.budget, requests=tuple(receipts), atomic_samples=tuple(samples))

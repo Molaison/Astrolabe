@@ -23,8 +23,12 @@ _SIDECHAINS = dict(zip(_AA3, (
 def _compose(settings, *, inputs="<ANNOTATED_INPUT>", out_dir="<REQUEST_OUTPUT>", seed=0):
     from hydra import compose, initialize_config_dir
     from omegaconf import OmegaConf, open_dict
+    generation = settings["generation"]
+    overrides = [f"recycle_strategy={generation['recycle_strategy']}"]
+    if generation.get("mode") == "inverse_folding":
+        overrides.append("generation=inverse_folding")
     with initialize_config_dir(version_base="1.3", config_dir=str(Path(settings["source_dir"]) / "configs")):
-        cfg = compose(config_name="inference", overrides=[f"recycle_strategy={settings['generation']['recycle_strategy']}"])
+        cfg = compose(config_name="inference", overrides=overrides)
     with open_dict(cfg):
         for key, value in {
             "inputs": inputs, "out_dir": out_dir, "seed": seed,
@@ -43,6 +47,11 @@ def _compose(settings, *, inputs="<ANNOTATED_INPUT>", out_dir="<REQUEST_OUTPUT>"
             cfg.generation.args[key] = settings["generation"].get(key)
         cfg.generation.args.couple_partial_t = False
     OmegaConf.resolve(cfg)
+    args = cfg.generation.args
+    inverse = generation.get("mode") == "inverse_folding"
+    if (bool(args.get("inverse_folding")) != inverse
+            or (inverse and args.get("inverse_folding_method") != "resampled_forward_marginal")):
+        raise ValueError("Resolved Proteina config does not implement the requested generation mode")
     bands = cfg.generation.n_recycle_schedule
     if bands is not None and sum(int(b[0]) for b in bands) != cfg.generation.args.nsteps:
         raise ValueError("Native recycle schedule does not cover the requested nsteps")
@@ -73,7 +82,33 @@ def environment_identity(settings):
             "effective_config": OmegaConf.to_container(_compose(settings), resolve=True)}
 
 
-def _raw_structure(path, *, ligand_codes=()):
+def _check_declared_stereo(block, ligand_codes):
+    """The native writer references CCD stereo by component ID. Reject overrides
+    it cannot serialize rather than accepting a different ligand on readback.
+    """
+    from atomworks.io.utils.ccd import _get_ccd_block
+    for category, keys in (("chem_comp_atom", ("atom_id",)),
+                           ("chem_comp_bond", ("atom_id_1", "atom_id_2"))):
+        authored = block.get(category)
+        if authored is None or "pdbx_stereo_config" not in authored:
+            continue
+        for code in ligand_codes:
+            def rows(table):
+                columns = [table[k].as_array(str) for k in ("comp_id", *keys, "pdbx_stereo_config")]
+                for component, *atoms, stereo in zip(*columns, strict=True):
+                    if component == code and stereo not in {"", ".", "?"}:
+                        yield tuple(sorted(atoms)), stereo
+            declared = list(rows(authored))
+            if declared:
+                ccd = _get_ccd_block(code)
+                if ccd is None or category not in ccd:
+                    raise ValueError(f"Cannot verify {code} CCD stereochemistry")
+                reference = dict(rows(ccd[category]))
+                if any(reference.get(atoms) != stereo for atoms, stereo in declared):
+                    raise ValueError(f"Unsupported {code} CCD stereochemistry override")
+
+
+def _raw_structure(path, *, ligand_codes=(), inverse=False):
     import numpy as np
     from biotite.structure.io import pdb, pdbx
     from atomworks.io.utils.atom_array_plus import as_atom_array_plus
@@ -85,6 +120,12 @@ def _raw_structure(path, *, ligand_codes=()):
         arr = file.get_structure(model=1, altloc="all", extra_fields=["charge", "b_factor", "occupancy"], include_bonds=True)
     else:
         file = pdbx.CIFFile.read(path)
+        if inverse:
+            _check_declared_stereo(file.block, ligand_codes)
+            links = file.block.get("struct_conn")
+            if links is not None and any(str(v).lower().startswith(("covale", "disulf", "modres"))
+                                         for v in links["conn_type_id"].as_array(str)):
+                raise ValueError("inverse_folding does not support declared covalent topology")
         if pdbx.get_model_count(file) != 1:
             raise ValueError("Exactly one structural model is required")
         fields = [name for name in ("auth_asym_id", "label_asym_id", "auth_seq_id", "label_seq_id",
@@ -231,7 +272,8 @@ def _normalize(root, request):
     specs = {chain["chain"]: chain for chain in request["chains"]}
     ligand_codes = {chain["sequence"] for chain in request["chains"]
                     if chain.get("kind", "protein") == "ligand"}
-    arr = _raw_structure(Path(root) / request["source_file"], ligand_codes=ligand_codes)
+    arr = _raw_structure(Path(root) / request["source_file"], ligand_codes=ligand_codes,
+                         inverse=request.get("mode") == "inverse_folding")
     original_author_chain = arr.chain_id.copy()
     if "label_asym_id" in arr.get_annotation_categories():
         arr.set_annotation("chain_id", arr.label_asym_id.copy())
@@ -306,6 +348,8 @@ def _normalize(root, request):
     arr.set_annotation("transformation_id", np.full(len(arr), "1", dtype=str))
     omitted = {(entry["chain"], entry["position"], atom["name"])
                for entry in mapping for atom in entry["atoms"] if not atom["native_present"]}
+    if omitted and request.get("mode") == "inverse_folding":
+        raise ValueError("inverse_folding cannot preserve projected terminal OXT coordinates")
     for condition in request["plan"]["hbonds"]:
         atom = condition["atom"]
         if (atom["chain"], atom["position"], atom["atom"]) in omitted:
@@ -340,6 +384,32 @@ def _projection(mapping, native_atom_count):
             "native_input_atom_count": native_atom_count, "omitted_atoms": omitted}
 
 
+def _masks(arr, request):
+    """Atom masks in normalized coordinates; do not fix released side chains."""
+    import numpy as np
+    plan = request["plan"]
+    inverse = request.get("mode") == "inverse_folding"
+    sequence_sites = plan["sequence_release"] if inverse else plan["released"]
+    released = {(x["chain"], x["position"]) for x in sequence_sites}
+    fixed = {(x["chain"], x["position"]) for x in plan["fixed_coordinates"]}
+    ligands = {(chain["chain"], 1) for chain in request["chains"]
+               if chain.get("kind", "protein") == "ligand"}
+    sites = list(zip(map(str, arr.physical_chain), map(int, arr.res_id)))
+    if released & ligands:
+        raise ValueError("Ligand residues must never be released")
+    if inverse:
+        if plan["released"] or not released or fixed != set(sites) or not released <= fixed:
+            raise ValueError("Invalid inverse_folding coordinate or sequence mask")
+    elif plan.get("sequence_release") is not None:
+        raise ValueError("Independent sequence_release requires inverse_folding")
+    release_mask = np.array([site in released for site in sites])
+    ligand_mask = np.array([site in ligands for site in sites])
+    fixed_mask = np.array([site in fixed for site in sites]) & ~np.isin(arr.element, ["H", "D"])
+    if inverse:
+        fixed_mask &= np.isin(arr.atom_name, ["N", "CA", "C", "O"])
+    return sites, release_mask, fixed_mask | ligand_mask
+
+
 def _condition(arr, request):
     import numpy as np
     from atomworks.ml.conditions import C_SEQ, C_CRD, C_IDX, CONDITIONS
@@ -348,17 +418,7 @@ def _condition(arr, request):
         for name in (condition.full_name, *condition.aliases):
             if name in arr.get_annotation_categories():
                 arr.del_annotation(name)
-    released = {(x["chain"], x["position"]) for x in request["plan"]["released"]}
-    fixed = {(x["chain"], x["position"]) for x in request["plan"]["fixed_coordinates"]}
-    ligands = {(chain["chain"], 1) for chain in request["chains"]
-               if chain.get("kind", "protein") == "ligand"}
-    if released & ligands:
-        raise ValueError("Ligand residues must never be released")
-    fixed |= ligands
-    sites = list(zip(map(str, arr.physical_chain), map(int, arr.res_id)))
-    release_mask = np.array([site in released for site in sites])
-    fixed_mask = np.array([site in fixed for site in sites]) & ~np.isin(arr.element, ["H", "D"])
-    fixed_mask |= np.array([site in ligands for site in sites])
+    sites, release_mask, fixed_mask = _masks(arr, request)
     C_SEQ.set_annotation_from_ground_truth(arr, ~release_mask)
     C_CRD.set_annotation_from_ground_truth(arr, fixed_mask)
     C_IDX.set_annotation(arr, np.ones(len(arr), dtype=bool))
@@ -456,7 +516,13 @@ def validate(payload):
     _check_annotations(_condition(arr, request), _annotated(root / "annotated_input.cif"))
     ligand_codes = {chain["sequence"] for chain in request["chains"]
                     if chain.get("kind", "protein") == "ligand"}
-    output = _raw_structure(root / "generated.cif", ligand_codes=ligand_codes)
+    inverse = request.get("mode") == "inverse_folding"
+    output = _raw_structure(root / "generated.cif", ligand_codes=ligand_codes, inverse=inverse)
+    if (inverse and "auth_atom_id" in output.get_annotation_categories()
+            and not np.array_equal(output.auth_atom_id, output.label_atom_id)):
+        raise ValueError("Native output author/label atom mapping disagrees")
+    if inverse and not np.array_equal(output.chain_id, output.label_asym_id):
+        raise ValueError("Native output author/label chain mapping disagrees")
     by_native = {entry["native_chain"]: entry["chain"] for entry in mapping}
     if set(map(str, output.chain_id)) != set(by_native):
         raise ValueError("Native output changed physical chain inventory")
@@ -473,6 +539,9 @@ def validate(payload):
         native_counts[native] += 1
         chain, ordinal = by_native[native], native_counts[native]
         ligand = specs[chain].get("kind", "protein") == "ligand"
+        if inverse and (int(output.res_id[start]) != ordinal or str(output.ins_code[start]).strip()
+                        or (not ligand and not np.all(output.label_seq_id[start:stop] == str(ordinal)))):
+            raise ValueError(f"Native output changed residue mapping: {native}/{ordinal}")
         if ligand and _ligand_chemistry(output[start:stop]) != source_ligands[chain]:
             raise ValueError(f"Native output changed ligand heavy atoms, elements, charges or bond topology: {chain}")
         sequences[chain].append(str(output.res_name[start]) if ligand else _AA1[str(output.res_name[start])])
@@ -481,10 +550,8 @@ def validate(payload):
                                "output_insertion_code": str(output.ins_code[start])})
         for index in range(start, stop):
             atoms[(chain, ordinal, str(output.atom_name[index]))] = index
-    released = {(x["chain"], x["position"]) for x in request["plan"]["released"]}
-    fixed = {(x["chain"], x["position"]) for x in request["plan"]["fixed_coordinates"]}
-    fixed |= {(chain["chain"], 1) for chain in request["chains"]
-              if chain.get("kind", "protein") == "ligand"}
+    sites, release_mask, fixed_mask = _masks(arr, request)
+    released = set(site for site, release in zip(sites, release_mask) if release)
     excluded = set(request["plan"]["excluded_amino_acids"])
     for chain in request["chains"]:
         actual = "".join(sequences[chain["chain"]])
@@ -500,18 +567,33 @@ def validate(payload):
             if (chain["chain"], ordinal) in released and new in excluded:
                 raise ValueError(f"Native output violated a sequence exclusion: {chain['chain']}/{ordinal}")
     source_coords, generated_coords = [], []
-    for index in range(len(arr)):
-        site = (str(arr.physical_chain[index]), int(arr.res_id[index]))
-        if site in fixed and arr.element[index] not in {"H", "D"}:
-            key = (*site, str(arr.atom_name[index]))
-            if key not in atoms:
-                raise ValueError(f"Fixed heavy atom missing from output: {key}")
-            source_coords.append(arr.coord[index])
-            generated_coords.append(output.coord[atoms[key]])
+    if inverse:
+        source_ligand_atoms = {(*site, str(name)) for site, name in zip(sites, arr.atom_name)
+                               if site[0] in source_ligands}
+        if source_ligand_atoms != {key for key in atoms if key[0] in source_ligands}:
+            raise ValueError("inverse_folding changed the fixed ligand atom inventory")
+    for index in np.flatnonzero(fixed_mask):
+        if not inverse and arr.element[index] in {"H", "D"}:
+            continue
+        key = (*sites[index], str(arr.atom_name[index]))
+        if key not in atoms:
+            raise ValueError(f"Fixed atom missing from output: {key}")
+        source_coords.append(arr.coord[index])
+        generated_coords.append(output.coord[atoms[key]])
     rmsd = unaligned = None
     rotation = translation = None
+    inverse_evidence = {}
     if source_coords:
         first, second = np.asarray(source_coords, dtype=np.float64), np.asarray(generated_coords, dtype=np.float64)
+        if inverse:
+            # No alignment or averaging. Allow only the precision of the
+            # native three-decimal CIF writer (Angstrom, per atom).
+            displacement = np.linalg.norm(second - first, axis=1)
+            maximum = float(displacement.max())
+            if maximum > 0.001:
+                raise ValueError(f"inverse_folding moved a fixed atom by {maximum:.6g} A in the source frame")
+            inverse_evidence = {"fixed_atom_max_displacement_angstrom": maximum,
+                                "fixed_atom_displacement_limit_angstrom": 0.001}
         unaligned = float(np.sqrt(np.mean(np.sum((first - second) ** 2, axis=1))))
         x, y = first - first.mean(0), second - second.mean(0)
         u, _, vt = np.linalg.svd(y.T @ x)
@@ -523,16 +605,19 @@ def validate(payload):
         rotation, translation = transform.tolist(), shift.tolist()
         if not np.isfinite(rmsd) or rmsd > payload["max_fixed_atom_rmsd"]:
             raise ValueError(f"Native-representable fixed heavy atom RMSD {rmsd:.6g} A exceeds engineering gate {payload['max_fixed_atom_rmsd']} A")
-    return {"sequences": [[c["chain"], "".join(sequences[c["chain"]])] for c in request["chains"]],
+    return {**inverse_evidence, "mode": request.get("mode", "partial"),
+            "sequences": [[c["chain"], "".join(sequences[c["chain"]])] for c in request["chains"]],
             "mapping": mapping, "output_mapping": output_mapping,
             "projection": _projection(mapping, len(arr)),
             "input_atom_count": len(arr), "generated_atom_count": len(output),
-            "fixed_atom_rmsd_scope": "native_representable_fixed_heavy_atoms_excluding_projected_OXT",
+            "fixed_atom_rmsd_scope": ("source_frame_protein_N_CA_C_O_and_ligand_atoms" if inverse else
+                                      "native_representable_fixed_heavy_atoms_excluding_projected_OXT"),
             "fixed_heavy_atom_count": len(source_coords), "fixed_atom_rmsd_angstrom": rmsd,
             "fixed_atom_unaligned_rmsd_angstrom": unaligned,
             "fixed_atom_alignment": {"rotation": rotation, "translation": translation},
             "max_fixed_atom_rmsd_angstrom": payload["max_fixed_atom_rmsd"],
-            "fixed_atom_gate": "engineering_tolerance_not_biologically_validated",
+            "fixed_atom_gate": ("per_atom_source_frame_CIF_precision" if inverse else
+                                "engineering_tolerance_not_biologically_validated"),
             "structure_status": "generated_unrefolded"}
 
 
@@ -564,6 +649,9 @@ def _load(settings):
     model = Proteina.from_pretrained(settings["model_dir"], local_files_only=True)
 
     def infer(payload):
+        mode = settings["generation"].get("mode", "partial")
+        if payload["request"].get("mode", "partial") != mode:
+            raise ValueError("RFD4 resident generation mode differs from request")
         root = Path(payload["root"])
         # A unique parent also isolates native results_<run>_<job>.csv skip checks.
         run_root = root / "native"
@@ -576,7 +664,7 @@ def _load(settings):
         outputs = sorted((run_root / "outputs/inference_samples").rglob("*_generated.cif"))
         if len(outputs) != 1:
             raise RuntimeError(f"Native RFD4 must emit exactly one full generated CIF, got {len(outputs)}")
-        return {"structure_path": str(outputs[0]), "provenance": {"effective_config": resolved,
+        return {"structure_path": str(outputs[0]), "provenance": {"mode": mode, "effective_config": resolved,
                 "loader": "Proteina.from_pretrained(local_files_only=True)",
                 "generation": "run_generation(cfg, model=resident)", "uplift": False,
                 "structure_status": "generated_unrefolded"}}

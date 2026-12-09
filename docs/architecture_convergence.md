@@ -100,6 +100,30 @@ Unchanged scheduling, cache speed, GPU inference, model numerics and scientific
 search outcomes: N/A to this CPU-only change; none measured. Original scoring
 chain: BLOCKED outside the CCD scope. No merge or deployment.
 
+## 2026-12-09 · RFD4 fixed-backbone inverse folding (CPU acceptance)
+
+Baseline `b34890956e5b`, branch `zewu/rfd4-inverse-folding-20261209`. Reused the
+existing mutator, startup schema, native request, resident loader and trajectory journal.
+The [overlay](../examples/01_rfd4_inverse_folding.overlay.yaml) contains the sequence
+allowlist; neither the worker nor the planner contains a tmp15-specific site.
+[Behavior and commands](rfd4_codesign.md#固定骨架反向折叠).
+
+On f102: Astrolabe host `/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python` (3.11);
+native `/xcfhome/yhliu/002_software/001_conda/envs/rfd4-proteina/bin/python` (3.12),
+source `/xcfhome/yhliu/002_software/123_RFD4_Proteina` at `ed63183a7f27`,
+local model snapshot `a06e2509c7033b010fc43614e9fd840303588502` (fingerprinted,
+not loaded). Accepted input: `config/rfd4-partial/tmp15-bla-start.cif` in the
+`004_optimize_tmregion_and_pocket` project. The 55 one-based A-chain ordinals
+match both the historical `tmp15-a-bla.yaml` pocket selector and the complement
+of the 183 `sequence_locked` sites in `bla-conditions.json`. Seed 17.
+
+| Gates | Status and evidence |
+|---|---|
+| A3, A4, B1–B4, C6, D2, D6, D7 | PASS (CPU). `CUDA_VISIBLE_DEVICES='' python scripts/validation/01_rfd4_inverse_folding_cpu.py` composed the example, prepared the real input and round-tripped AtomWorks conditions. 238 Cα fixed (also N/C/O), 183 protected, 55 sequence-release, 43 fixed ligand atoms; one legal fixture substitution was applied. Mask/mode conflicts, covalency, backbone or ligand displacement, altered CCD stereo, wrong chain and protected substitution rejected. Legacy partial parameters and full-noise inpaint remained distinct. |
+| C1, C7 | PASS at the loader/request and disk-replay boundaries. Installed `rfd4-generate --cfg job generation=inverse_folding` returned true / resampled_forward_marginal, no partial times. The CPU canary substituted weight loading and numerical sampling, used Proteina's actual CIF writer, checked the backend cache hit, closed/reopened the ordinary trajectory journal and recovered the proposal with a producer that would fail if called again. Not a GPU daemon or whole-trajectory interruption test. |
+| D1, F1, F3–F5, G1, G3, G6 | PASS. Public `./scripts/astrolabe run --standalone "$TMPDIR/case.yaml" --overlay "$PWD/examples/01_rfd4_inverse_folding.overlay.yaml" --dry-run` resolved the inverse preset and exact mask. An initial standalone preset tripped the retired evaluator marker; the delivered overlay owns no evaluator. `python3 scripts/validation/architecture_ratchet.py` passed without raising ceilings. Scratch transcripts: `/tmp/zpzeng/rfd4-if-cpu.fFIKuDAm/{overlay-dry-run,writer-canary,final-ratchet}.log`. |
+| E5, F6, G4 | PASS for scope: no GPU/Slurm dispatch. Numerical sampling, GPU admission/performance and whether an actual model output passes the strict source-frame displacement limit remain **unverified**. The fixture is not a design or evidence of fitness. |
+
 ## 2026-12-06 · Native protein installation on Huahui
 
 **Status: native installation and strict doctor passed; the original GPU

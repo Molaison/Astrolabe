@@ -1,0 +1,20 @@
+# Overlay for an existing tmp15–free BLA case with an accepted AB complex.
+# The case owns sequences, input coordinates, evaluator and score; do not
+# overlay a partial diffusion schedule, a fixed condition plan or covalency.
+mutator:
+  enabled_aliases: [rfd4]
+  stack_pre_update: false
+  state_conflict_diagnostics: {enabled: false}
+  mutator_terms:
+    rfd4:
+      _type: rfd4
+      assembly: AB
+      binder_chains: [A]
+      target_chains: [B]
+      generation: {mode: inverse_folding}
+      sequence_release:
+        A: [5, 6, 9, 10, 11, 12, 14, 17, 18, 19, 83, 84, 87, 88, 90, 91, 94, 100, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 115, 116, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 188, 189, 192, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 209, 210]
+stages:
+  default:
+    mutators: [rfd4]
+    mutation_num: 55
