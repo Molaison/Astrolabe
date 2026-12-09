@@ -29,7 +29,7 @@ def config(**updates):
 
 
 def test_python_api_fails_before_runner_import(monkeypatch):
-    from astrolabe import app
+    from astrolabe.cli import app
     monkeypatch.setattr(app, "_load_run_module",
                         lambda: pytest.fail("runner imported before validation"))
     with pytest.raises(StartupValidationError, match="steps"):

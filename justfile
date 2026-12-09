@@ -1,6 +1,6 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
-astrolabe_python := env_var_or_default("ASTROLABE_PY", `python3 -c "from pathlib import Path; from astrolabe.dev_wrapper import resolve_default_astrolabe_python; print(resolve_default_astrolabe_python(Path.cwd()) or 'python3')"`)
+astrolabe_python := env_var_or_default("ASTROLABE_PY", `python3 -c "from pathlib import Path; from astrolabe.cli.dev_wrapper import resolve_default_astrolabe_python; print(resolve_default_astrolabe_python(Path.cwd()) or 'python3')"`)
 mamba_exe := env_var_or_default("MAMBA_EXE", "~/.gh_envs/.bin/micromamba")
 
 # Post-hoc score collection + structure filtering

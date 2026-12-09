@@ -15,7 +15,7 @@ from omegaconf import OmegaConf
 import pytest
 
 import run
-from astrolabe import app as app_module
+from astrolabe.cli import app as app_module
 from astrolabe.core import global_config
 from astrolabe.design.configured_refinement import (
     _required_pair_metrics,

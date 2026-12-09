@@ -128,7 +128,7 @@ def test_public_source_export_has_no_history_and_records_gitlinks(tmp_path: Path
     index = subprocess.check_output(["git", "ls-files", "--stage"], cwd=destination, text=True)
     for pin in pins:
         assert f"160000 {pin['commit']} 0\t{pin['path']}" in index
-    assert "\tastrolabe/app.py" in index
+    assert "\tastrolabe/cli/app.py" in index
     assert not subprocess.check_output(["git", "remote"], cwd=destination, text=True).strip()
     assert subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=destination, capture_output=True).returncode != 0
     subprocess.run(["git", "submodule", "status"], cwd=destination, check=True, capture_output=True)
@@ -136,7 +136,7 @@ def test_public_source_export_has_no_history_and_records_gitlinks(tmp_path: Path
     spec = importlib.util.spec_from_file_location("archive_builder", destination / "scripts/containers/apptainer_build.py")
     builder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder)
-    assert Path("astrolabe/app.py") in builder._tracked_build_context_files(destination)
+    assert Path("astrolabe/cli/app.py") in builder._tracked_build_context_files(destination)
 
 
 

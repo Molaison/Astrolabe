@@ -231,7 +231,7 @@ def run_gpu_repeats(cfg, repeats: tuple[RepeatRun, ...], selectors: tuple[str, .
 
 def _worker_main() -> None:
     from hydra.core.utils import setup_globals
-    from astrolabe.cli import _run_from_config
+    from astrolabe.cli.main import _run_from_config
 
     payload = yaml.safe_load(sys.stdin)
     setup_globals()

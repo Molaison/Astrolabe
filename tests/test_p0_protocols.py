@@ -226,7 +226,7 @@ def test_pipeline_cleanup_failure_retains_raw_and_original_science_error(
     tmp_path, monkeypatch, science_failed,
 ):
     from types import SimpleNamespace
-    from astrolabe.app import _load_run_module
+    from astrolabe.cli.app import _load_run_module
     from astrolabe.core import global_config
 
     run = _load_run_module()

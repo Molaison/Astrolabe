@@ -92,7 +92,7 @@ def _write_standalone(cfg: Any, path: Path) -> None:
 def _compose_archived_config(out_dir: Path) -> Any:
     from omegaconf import open_dict
 
-    from astrolabe.cli import _compose_hydra_config
+    from astrolabe.cli.main import _compose_hydra_config
 
     cfg = _compose_hydra_config(
         config_dir=REPO_ROOT / "config",
@@ -339,8 +339,7 @@ _astrolabe_pre_model_guard()
     env.pop("CUDA_VISIBLE_DEVICES", None)
     command = [
         sys.executable,
-        "-m",
-        "astrolabe.cli",
+        "-m", "astrolabe.cli.main",
         "run",
         "--standalone",
         str(config_path),
@@ -366,7 +365,7 @@ _astrolabe_pre_model_guard()
     result = {
         "schema": "astrolabe.rna-archived-acceptance.public-preflight/v1",
         "status": "PASS",
-        "frontdoor": "astrolabe.cli run",
+        "frontdoor": "astrolabe.cli.main run",
         "config": str(config_path),
         "config_sha256": _sha256(config_path),
         "profile": profile,
@@ -872,8 +871,7 @@ def _run_child(
     env = _install_instrumentation(arm_root, crash=crash)
     command = [
         sys.executable,
-        "-m",
-        "astrolabe.cli",
+        "-m", "astrolabe.cli.main",
         "run",
         "--standalone",
         str(config_path),

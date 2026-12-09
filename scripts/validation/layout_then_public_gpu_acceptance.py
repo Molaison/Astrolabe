@@ -80,8 +80,7 @@ def _public_command(
 ) -> list[str]:
     command = [
         sys.executable,
-        "-m",
-        "astrolabe.cli",
+        "-m", "astrolabe.cli.main",
         "refine",
         "interface",
         "--input",

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from astrolabe import cli
+from astrolabe.cli import main as cli
 
 
 @pytest.mark.parametrize("arguments, message", [

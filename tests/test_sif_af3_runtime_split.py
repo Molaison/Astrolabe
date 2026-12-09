@@ -206,7 +206,7 @@ def test_engine_explicit_path_path_lookup_and_missing_error(tmp_path, monkeypatc
 
 
 def test_smoke_verifies_new_run_from_real_directory_allocator(tmp_path, monkeypatch):
-    from astrolabe.argparser import create_run_directory
+    from astrolabe.cli.argparser import create_run_directory
     module = load_script("split_sif_af3_output", "scripts/validation/sif_af3_smoketest.py")
     image = tmp_path / "image.sif"
     image.touch()

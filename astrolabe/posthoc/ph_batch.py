@@ -169,7 +169,7 @@ def _load(path, *, allow_unconfigured=False):
 
 
 def batch_runtime_requirements(config_path, *, dry_run=False):
-    from astrolabe.cli_command_definitions import CommandRequirements
+    from astrolabe.cli.cli_command_definitions import CommandRequirements
 
     config = _load(Path(config_path), allow_unconfigured=not dry_run)
     if dry_run:

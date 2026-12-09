@@ -191,7 +191,7 @@ def _write_mpnn_pdb(prediction, chains, output):
 
 
 def _initialize_protomers(row, out, cfg):
-    from astrolabe.app import _load_run_module
+    from astrolabe.cli.app import _load_run_module
     from astrolabe.core.runtime_context import reset_runtime_context, resolve_runtime_context
     from omegaconf import open_dict
 
@@ -235,7 +235,7 @@ def _proposal_model_type(sampling):
 def proposal_runtime_requirements(args):
     from omegaconf import OmegaConf
     from omegaconf.errors import OmegaConfBaseException
-    from astrolabe.cli_command_definitions import CommandRequirements
+    from astrolabe.cli.cli_command_definitions import CommandRequirements
     from astrolabe.config.configuration import load_composed_config
 
     cfg = load_composed_config(args.config_yaml)
@@ -336,7 +336,7 @@ def _selection_scores(prediction, row, oligo, *, round_number, arm, parent_task)
 def propose(args):
     import torch
 
-    from astrolabe.argparser import set_random_seeds
+    from astrolabe.cli.argparser import set_random_seeds
     from astrolabe.config.configuration import load_composed_config
     from astrolabe.evaluators.scores import (
         OverallScores,

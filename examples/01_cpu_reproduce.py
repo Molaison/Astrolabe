@@ -67,7 +67,7 @@ provenance = {
 (run_dir / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
 
 # %% Exercise the canonical CLI against these computed results.
-cli = [sys.executable, "-m", "astrolabe.cli"]
+cli = [sys.executable, "-m", "astrolabe.cli.main"]
 subprocess.run([*cli, "posthoc", "collect", "--out-root", str(out / "raw"),
                 "--db", str(out / "scores.sqlite"), "--export-csv", str(out / "scores.csv"),
                 "--binder-chain", "A", "--target-chain", "B", "--workers", "1"], check=True)

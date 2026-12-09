@@ -50,7 +50,7 @@ def _all_parsers(parser):
 
 
 def test_mount_path_options_match_public_parser():
-    from astrolabe import cli, cli_path_options
+    from astrolabe.cli import cli_path_options, main as cli
 
     parsers = list(_all_parsers(cli._build_parser()))
     declared = (
@@ -78,7 +78,7 @@ def test_compose_uses_catalog_choices_and_saves_selected_type(
     from prompt_toolkit.completion import CompleteEvent
     from prompt_toolkit.document import Document
 
-    from astrolabe import cli
+    from astrolabe.cli import main as cli
     from astrolabe.evaluators import backend_catalog
     from astrolabe.config.mutator_config import DISABLED_MUTATOR_TYPES
 
@@ -129,7 +129,7 @@ def test_compose_uses_catalog_choices_and_saves_selected_type(
 def test_wizard_execute_previews_run_with_filled_value(tmp_path, monkeypatch, capsys):
     from omegaconf import OmegaConf
 
-    from astrolabe import cli
+    from astrolabe.cli import main as cli
 
     standalone = tmp_path / "case.yaml"
     original = (

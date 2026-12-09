@@ -7,7 +7,7 @@ using configured structure predictors, sequence mutators and stage objectives.
 
 if __name__ == "__main__":
     import hydra
-    from astrolabe.cli import _run_from_config
+    from astrolabe.cli.main import _run_from_config
 
     @hydra.main(version_base=None)
     def _compatibility_main(cfg):
@@ -26,7 +26,7 @@ import sys
 import hydra
 
 # Local imports
-from astrolabe.argparser import parse_arguments
+from astrolabe.cli.argparser import parse_arguments
 from astrolabe.config.loss_metadata import PYROSETTA_LOSS_TYPES
 from astrolabe.config.configuration import (
     dispatch_selected_search,

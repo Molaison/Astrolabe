@@ -233,8 +233,7 @@ def _command(
 ) -> list[str]:
     command = [
         sys.executable,
-        "-m",
-        "astrolabe.cli",
+        "-m", "astrolabe.cli.main",
         "experimental",
         "candidate-batch",
         "--config-yaml",

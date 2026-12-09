@@ -37,7 +37,7 @@ def _run_repo_python(snippet: str) -> subprocess.CompletedProcess[str]:
 def test_completion_value_resolution_for_out_root_has_no_torch_warning() -> None:
     proc = _run_repo_python(
         """
-from astrolabe.shell_completion import complete_words
+from astrolabe.cli.shell_completion import complete_words
 items = complete_words(['posthoc', 'collect', '--out-root', ''], cword=3, cwd=Path.cwd())
 print(json.dumps({
     'count': len(items),

@@ -18,15 +18,15 @@ from omegaconf.errors import OmegaConfBaseException
 from hydra.errors import HydraException, MissingConfigException
 from yaml import YAMLError
 
-from astrolabe import cli_command_definitions as cli_defs
-from astrolabe import cli_path_options as path_options
+from astrolabe.cli import cli_command_definitions as cli_defs
+from astrolabe.cli import cli_path_options as path_options
 from astrolabe.config import design_preset_builder
 from astrolabe.runtime import runtime_requirements
-from astrolabe.cli_interactive import _compose_validate_basic, _sanitize_name
-from astrolabe.dev_wrapper import default_local_env_path_for_config_dir
+from astrolabe.cli.cli_interactive import _compose_validate_basic, _sanitize_name
+from astrolabe.cli.dev_wrapper import default_local_env_path_for_config_dir
 from astrolabe.runtime.doctor import _cmd_doctor
 from astrolabe.config.evaluator_startup import EvaluatorInitializationError
-# Keep the original helper imports available to callers of astrolabe.cli.
+# Keep the original helper imports available to callers of astrolabe.cli.main.
 from astrolabe.config.hydra_compose import (
     _apply_override_config_file,
     _compose_hydra_config,
@@ -109,7 +109,7 @@ def _run_from_config(cfg: Any, *, autoselect_gpu: bool, planned_repeats=None, gp
             _preinitialize_cuda_driver(argparse.Namespace(_cuda_preinitialize=True, dry_run=False))
 
             # Import late so `astrolabe env doctor` doesn't drag heavy deps.
-            from astrolabe.app import run_from_cfg
+            from astrolabe.cli.app import run_from_cfg
 
             if planned_repeats is None:
                 run_from_cfg(cfg)
@@ -438,7 +438,7 @@ def _add_ph_binder_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _cmd_completion_bash(_ns: argparse.Namespace) -> int:
-    from astrolabe.shell_completion import render_bash_completion
+    from astrolabe.cli.shell_completion import render_bash_completion
 
     print(render_bash_completion(init=bool(getattr(_ns, "init", False))), end="")
     return 0
@@ -463,14 +463,14 @@ def _cmd_profile_compare(ns: argparse.Namespace) -> int:
 
 
 def _cmd_completion_zsh(_ns: argparse.Namespace) -> int:
-    from astrolabe.shell_completion import render_zsh_completion
+    from astrolabe.cli.shell_completion import render_zsh_completion
 
     print(render_zsh_completion(init=bool(getattr(_ns, "init", False))), end="")
     return 0
 
 
 def _cmd_completion_complete(ns: argparse.Namespace) -> int:
-    from astrolabe.shell_completion import (
+    from astrolabe.cli.shell_completion import (
         complete_words,
         render_items_for_shell,
         shell_words_from_remainder,
@@ -3303,7 +3303,7 @@ def _cmd_refine_ligand_pocket_v1(ns: argparse.Namespace) -> int:
 def _build_refine_channel_config(
     ns: argparse.Namespace,
 ) -> tuple[Any, pathlib.Path]:
-    from astrolabe.cli_channel import (
+    from astrolabe.cli.cli_channel import (
         build_mutable_sequence_statement,
         extract_structure_covalent_bonds,
         find_residue,
@@ -3760,25 +3760,25 @@ def _cmd_refine_heterooligomer_v1(ns: argparse.Namespace) -> int:
 
 
 def _cmd_wizard(ns: argparse.Namespace) -> int:
-    from astrolabe.cli_interactive import _cmd_wizard as _impl
+    from astrolabe.cli.cli_interactive import _cmd_wizard as _impl
 
     return _impl(ns, run_task=_cmd_run)
 
 
 def _cmd_compose(ns: argparse.Namespace) -> int:
-    from astrolabe.cli_interactive import _cmd_compose as _impl
+    from astrolabe.cli.cli_interactive import _cmd_compose as _impl
 
     return _impl(ns)
 
 
 def _cmd_scaffold(ns: argparse.Namespace) -> int:
-    from astrolabe.cli_interactive import _cmd_scaffold as _impl
+    from astrolabe.cli.cli_interactive import _cmd_scaffold as _impl
 
     return _impl(ns)
 
 
 def _cmd_env_wizard(ns: argparse.Namespace) -> int:
-    from astrolabe.cli_interactive import _cmd_env_wizard as _impl
+    from astrolabe.cli.cli_interactive import _cmd_env_wizard as _impl
 
     return _impl(ns)
 
@@ -4234,7 +4234,7 @@ def _channel_screen_hole_options(ns):
 
 
 def _channel_screen_requirements(ns, consume_run_config):
-    from astrolabe.cli_channel import parse_ligand_residue_selector
+    from astrolabe.cli.cli_channel import parse_ligand_residue_selector
 
     parse_ligand_residue_selector(ns.ligand_residue)
     options = _channel_screen_hole_options(ns)
@@ -4248,7 +4248,7 @@ def _channel_screen_requirements(ns, consume_run_config):
 
 
 def _cmd_posthoc_channel_screen(ns: argparse.Namespace) -> int:
-    from astrolabe.cli_channel import parse_ligand_residue_selector
+    from astrolabe.cli.cli_channel import parse_ligand_residue_selector
     from astrolabe.posthoc.rosetta_direct_channel import run_pocket_fixed_screen
 
     structure_path = pathlib.Path(ns.structure).expanduser().resolve()
@@ -4517,10 +4517,10 @@ def _build_parser() -> argparse.ArgumentParser:
     from astrolabe.posthoc.paper import register_commands as register_paper_commands
     register_paper_commands(sub)
 
-    from astrolabe.onboarding import register_commands as register_onboarding_commands
+    from astrolabe.cli.onboarding import register_commands as register_onboarding_commands
     register_onboarding_commands(sub)
 
-    from astrolabe.daemon_cli import register_commands as register_daemon_commands
+    from astrolabe.cli.daemon_cli import register_commands as register_daemon_commands
     register_daemon_commands(sub)
 
     run_p = sub.add_parser(
@@ -4726,7 +4726,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     design_p = sub.add_parser("design", help="One-shot design presets (fill template + run).")
     design_sub = design_p.add_subparsers(dest="design_cmd", required=True)
-    from astrolabe.vdm_library_cli import add_arguments as add_vdm_library_arguments
+    from astrolabe.cli.vdm_library_cli import add_arguments as add_vdm_library_arguments
 
     vdm_library = design_sub.add_parser("vdm-library", help="Inspect or build the shared COMBS residue-pair library.")
     vdm_library.set_defaults(_cuda_preinitialize=False)

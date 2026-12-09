@@ -3,7 +3,7 @@
 
 The harness reuses the evaluator capture, evidence projection, and comparison
 helpers from ``unified_gpu_acceptance.py``.  Public execution enters through
-``astrolabe.app.Astrolabe.run`` and therefore exercises the real
+``astrolabe.cli.app.Astrolabe.run`` and therefore exercises the real
 ``run._run_pipeline`` recovery route.  The cut injector only wraps the actual
 ``Runtime.call`` method to terminate after a named receipt is durable.
 """
@@ -97,7 +97,7 @@ def acceptance_matrix(
                 recovery_resume=False,
                 cut=None,
                 reference="native-in-process",
-                frontdoor="astrolabe.app.Astrolabe.run -> run._run_pipeline",
+                frontdoor="astrolabe.cli.app.Astrolabe.run -> run._run_pipeline",
             )
         )
     for cut in selected:
@@ -109,7 +109,7 @@ def acceptance_matrix(
                 recovery_resume=False,
                 cut=cut,
                 reference="native-in-process",
-                frontdoor="astrolabe.app.Astrolabe.run -> run._run_pipeline",
+                frontdoor="astrolabe.cli.app.Astrolabe.run -> run._run_pipeline",
             )
         )
     return tuple(matrix)
@@ -371,7 +371,7 @@ def _worker_main(
         if not marker:
             raise RuntimeError("public-api-cut requires ASTROLABE_PORTABLE_CUT_MARKER")
         _install_runtime_cut(CUT_BOUNDARY[cut], Path(marker))
-    from astrolabe.app import Astrolabe
+    from astrolabe.cli.app import Astrolabe
 
     Astrolabe(cfg).run()
     return 0

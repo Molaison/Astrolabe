@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import astrolabe.dev_wrapper as dev_wrapper
+import astrolabe.cli.dev_wrapper as dev_wrapper
 
 
 

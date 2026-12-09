@@ -488,7 +488,7 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/cli.py:_cmd_run"
+      "astrolabe/cli/main.py:_cmd_run"
     ]
   },
   {

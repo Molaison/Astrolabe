@@ -427,7 +427,7 @@ def _propose_native_candidate(
 ):
     """Run one complete native mutation proposal and capture its candidate."""
 
-    from astrolabe.argparser import set_random_seeds
+    from astrolabe.cli.argparser import set_random_seeds
     from astrolabe.core.runtime_context import resolve_runtime_context
     from astrolabe.design.native_refinement import NativeProposal
 
@@ -699,7 +699,7 @@ def _rna_resource_content(
 
 
 def _rna_source_content(selected_config):
-    from astrolabe.app import _load_run_module
+    from astrolabe.cli.app import _load_run_module
     from astrolabe.design.portable_native_builder import source_manifest
 
     root = Path(__file__).resolve().parents[2]
@@ -739,7 +739,7 @@ def _rna_source_content(selected_config):
             ),
             "source/core/runtime_context": root / "core" / "runtime_context.py",
             "source/utils/base": root / "utils" / "base.py",
-            "source/argparser": root / "argparser.py",
+            "source/argparser": root / "cli" / "argparser.py",
         },
         args=selected_config,
     )
@@ -988,8 +988,8 @@ def _run_rna_scientific_composition(
 
     import numpy as np
     from omegaconf import OmegaConf, open_dict
-    from astrolabe.app import _load_run_module
-    from astrolabe.argparser import set_random_seeds
+    from astrolabe.cli.app import _load_run_module
+    from astrolabe.cli.argparser import set_random_seeds
     from astrolabe.core.runtime_context import reset_runtime_context, resolve_runtime_context
     from astrolabe.design.branching import BranchingPolicy
     from astrolabe.design.legacy import LegacyContext, capture_legacy_candidate

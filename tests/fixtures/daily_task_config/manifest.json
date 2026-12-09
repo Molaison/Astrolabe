@@ -89,14 +89,14 @@
     },
     {
       "parameter": "named_files",
-      "source": "astrolabe/argparser.py:parse_arguments (named_files)",
+      "source": "astrolabe/cli/argparser.py:parse_arguments (named_files)",
       "case_ids": [
         "task.invalid_named_files_scalar"
       ]
     },
     {
       "parameter": "named_files.input",
-      "source": "astrolabe/argparser.py:parse_arguments (named_files)",
+      "source": "astrolabe/cli/argparser.py:parse_arguments (named_files)",
       "case_ids": [
         "task.invalid_named_file_missing",
         "semantic.input_pdb_malformed"
@@ -104,49 +104,49 @@
     },
     {
       "parameter": "seed",
-      "source": "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+      "source": "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
       "case_ids": [
         "task.invalid_seed_negative"
       ]
     },
     {
       "parameter": "steps",
-      "source": "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+      "source": "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
       "case_ids": [
         "task.invalid_steps_fractional"
       ]
     },
     {
       "parameter": "repeats",
-      "source": "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+      "source": "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
       "case_ids": [
         "task.invalid_repeats_zero"
       ]
     },
     {
       "parameter": "debug",
-      "source": "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+      "source": "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
       "case_ids": [
         "task.invalid_debug_string"
       ]
     },
     {
       "parameter": "enable_pyrosetta",
-      "source": "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+      "source": "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
       "case_ids": [
         "task.invalid_enable_pyrosetta_string"
       ]
     },
     {
       "parameter": "skip_complex_poses",
-      "source": "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+      "source": "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
       "case_ids": [
         "task.invalid_skip_complex_poses_string"
       ]
     },
     {
       "parameter": "use_metropolis_acceptance",
-      "source": "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+      "source": "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
       "case_ids": [
         "task.invalid_use_metropolis_acceptance_string"
       ]
@@ -160,14 +160,14 @@
     },
     {
       "parameter": "dynamic_binding_site_enabled",
-      "source": "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+      "source": "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
       "case_ids": [
         "task.invalid_dynamic_binding_site_enabled_string"
       ]
     },
     {
       "parameter": "allow_mmcif_pdb_fallback",
-      "source": "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+      "source": "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
       "case_ids": [
         "task.invalid_allow_mmcif_pdb_fallback_string"
       ]
@@ -189,14 +189,14 @@
     },
     {
       "parameter": "mutator.selector_expression",
-      "source": "astrolabe/argparser.py:parse_arguments (selector_expression)",
+      "source": "astrolabe/cli/argparser.py:parse_arguments (selector_expression)",
       "case_ids": [
         "task.invalid_selector_type"
       ]
     },
     {
       "parameter": "mutator.mutator_terms.MCMC.position_selector",
-      "source": "astrolabe/argparser.py:parse_arguments (selector_expression)",
+      "source": "astrolabe/cli/argparser.py:parse_arguments (selector_expression)",
       "case_ids": [
         "task.invalid_selected_position_selector_type"
       ]

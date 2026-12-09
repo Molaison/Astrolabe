@@ -3,7 +3,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-import astrolabe.cli as cli
+import astrolabe.cli.main as cli
 import pytest
 from omegaconf import OmegaConf
 
@@ -11,7 +11,7 @@ from astrolabe.core import global_config
 from astrolabe.structure_processors.symmetry import SymmetryRescueProcessor
 
 
-CONFIG_DIR = Path(cli.__file__).resolve().parents[1] / "config"
+CONFIG_DIR = Path(cli.__file__).resolve().parents[2] / "config"
 
 
 @pytest.fixture(autouse=True)

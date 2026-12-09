@@ -9,7 +9,7 @@ import yaml
 from omegaconf import OmegaConf, open_dict
 
 import run
-from astrolabe import app as app_module
+from astrolabe.cli import app as app_module
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.design.configured_refinement import (

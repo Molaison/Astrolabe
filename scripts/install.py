@@ -4246,7 +4246,7 @@ def _install_native_protein(args: argparse.Namespace, selected: tuple[str, ...])
             if args.dry_run:
                 print(f"+ activate native Python and environment at {config_env}")
             else:
-                from astrolabe.dev_wrapper import write_astrolabe_python_hint
+                from astrolabe.cli.dev_wrapper import write_astrolabe_python_hint
                 from omegaconf import OmegaConf
                 env_local = config_env / "env_local.yaml"
                 existing = OmegaConf.load(env_local) if env_local.exists() else OmegaConf.create({})
@@ -4400,7 +4400,7 @@ def _run_doctor(args: argparse.Namespace, runner: Path) -> None:
     if args.task_requirements is not None:
         code = (
             "import argparse,json,sys; "
-            "from astrolabe.cli import _cmd_doctor; "
+            "from astrolabe.cli.main import _cmd_doctor; "
             "sys.exit(_cmd_doctor(argparse.Namespace("
             "config_dir=None,env='/opt/Astrolabe/config/env_container.yaml',"
             "task=None,task_requirements=json.load(sys.stdin),strict=True,format='text',"
@@ -4421,7 +4421,7 @@ def _run_doctor(args: argparse.Namespace, runner: Path) -> None:
         (
             "import sys; "
             "sys.path.insert(0, '/opt/Astrolabe'); "
-            "from astrolabe.cli import main; "
+            "from astrolabe.cli.main import main; "
             "main(['env','doctor','--task',%r,'--env','config/env_container.yaml','--resolve','--python-deps'])"
             % args.doctor_task
         ),
@@ -4461,7 +4461,7 @@ def _run_import_smoke(
         "loaded=[importlib.import_module(m) for m in mods]; "
         "gh_source=str(pathlib.Path(loaded[0].__file__).resolve()); "
         "assert gh_source.startswith('/opt/Astrolabe/'), gh_source; "
-        "from astrolabe.app import _load_run_module; "
+        "from astrolabe.cli.app import _load_run_module; "
         "_load_run_module(); "
         "import jsonschema; jsonschema.validate({}, {'type': 'object'}); "
         "print('container source:', gh_source); "
@@ -4903,7 +4903,7 @@ def main(argv: list[str] | None = None) -> int:
             from omegaconf.errors import OmegaConfBaseException
             from hydra.errors import HydraException
 
-            from astrolabe.cli import _compose_run_task, resolve_command_requirements
+            from astrolabe.cli.main import _compose_run_task, resolve_command_requirements
             from astrolabe.config.environment_plan import (
                 _absolute_site_path, _command_path, _uses_runner_env, plan_command_environment, plan_environment,
                 selected_configuration, selected_environment_paths,
@@ -4990,7 +4990,7 @@ def main(argv: list[str] | None = None) -> int:
             )
     except ImportError as exc:
         if not args.plan and not args.dry_run and isinstance(exc, ModuleNotFoundError):
-            from astrolabe.onboarding import prepare_cpu_runtime
+            from astrolabe.cli.onboarding import prepare_cpu_runtime
 
             python = prepare_cpu_runtime(_expand(args.root), source=REPO_ROOT)
             if python is not None and Path(sys.executable).absolute() != python:
@@ -5100,7 +5100,7 @@ def main(argv: list[str] | None = None) -> int:
         supplied_assets, _ = _expand_arg_or_env(args.opendde_assets, "OPENDDE_ROOT_DIR")
         if supplied_assets is not None:
             opendde_assets = supplied_assets
-    from astrolabe.onboarding import absolute_bind_source
+    from astrolabe.cli.onboarding import absolute_bind_source
 
     args.extra_bind = [absolute_bind_source(bind) for bind in args.extra_bind]
     extra_bind_paths = _extra_bind_paths(args.extra_bind)
@@ -5341,7 +5341,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(selection, indent=2))
         return 0
     if host_command_only:
-        from astrolabe.onboarding import prepare_cpu_runtime, prepared_cpu_command
+        from astrolabe.cli.onboarding import prepare_cpu_runtime, prepared_cpu_command
 
         _check_command_inputs(command_deps, dry_run=args.dry_run)
         if args.dry_run:

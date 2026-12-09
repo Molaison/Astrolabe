@@ -283,7 +283,7 @@ class _Worker:
                  retain_legacy_projection: bool = True, retain_pair_matrices: bool = True,
                  required_pair_metrics: tuple[str, ...] = ()):
         from omegaconf import OmegaConf, open_dict
-        from astrolabe.app import _load_run_module
+        from astrolabe.cli.app import _load_run_module
         from astrolabe.core.runtime_context import reset_runtime_context, resolve_runtime_context
 
         started = time.perf_counter()
@@ -677,7 +677,7 @@ class _Worker:
 
     @profiled("refinement.worker")
     def execute(self, task):
-        from astrolabe.argparser import set_random_seeds
+        from astrolabe.cli.argparser import set_random_seeds
         from astrolabe.core.runtime_context import resolve_runtime_context
         from astrolabe.runtime.model_execution import capture_random_state
 

@@ -5,7 +5,7 @@ from pathlib import Path
 from omegaconf import OmegaConf
 import pytest
 
-from astrolabe import cli
+from astrolabe.cli import main as cli
 from astrolabe.posthoc import paper
 from astrolabe.config.configuration import (
     validate_execution_selection,

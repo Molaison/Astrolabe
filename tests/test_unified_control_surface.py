@@ -6,7 +6,7 @@ import random
 import numpy as np
 import pytest
 
-from astrolabe.app import Astrolabe
+from astrolabe.cli.app import Astrolabe
 from astrolabe.design.composition import ControlRun
 from astrolabe.design.types import key_for
 from astrolabe.runtime.model_execution import capture_random_state

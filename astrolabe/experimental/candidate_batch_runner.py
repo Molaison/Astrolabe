@@ -446,7 +446,7 @@ class CandidateDecisionRun:
         self.resumed = bool(resumed)
 
     def run(self) -> CandidateBatchRun:
-        from astrolabe.app import Astrolabe
+        from astrolabe.cli.app import Astrolabe
         from astrolabe.design.composition import ControlRun
 
         policy = CollectionPolicy(

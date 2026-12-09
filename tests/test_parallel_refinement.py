@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from astrolabe.app import Astrolabe
+from astrolabe.cli.app import Astrolabe
 from astrolabe.core import global_config
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.branch_types import BranchAction, BranchEvent, BranchJob, BranchProposal, BranchTerminal, BranchingState, branch_codec

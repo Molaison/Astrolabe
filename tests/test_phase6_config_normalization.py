@@ -10,7 +10,7 @@ import sys
 from omegaconf import OmegaConf
 import pytest
 
-from astrolabe import cli
+from astrolabe.cli import main as cli
 from astrolabe.config.environment_plan import plan_environment, selected_configuration
 from astrolabe.config.run_config_lifecycle import (
     build_persisted_run_config,
@@ -369,7 +369,7 @@ def test_run_module_helpers_delegate_to_single_lifecycle_boundary():
         "astrolabe.runtime.runtime_requirements",
         "astrolabe.config.environment_plan",
         "astrolabe.config.startup_validation",
-        "astrolabe.cli",
+        "astrolabe.cli.main",
     ],
 )
 def test_no_circular_imports_and_cold_startup_stays_model_free(first_module):

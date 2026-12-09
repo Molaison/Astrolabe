@@ -25,6 +25,6 @@ def run_script_path() -> Path:
     return _INSTALL_ROOT / "run.py"
 
 
-from .app import Astrolabe
+from .cli.app import Astrolabe
 
 __all__ = ["Astrolabe", "__version__", "install_root", "config_dir", "run_script_path"]

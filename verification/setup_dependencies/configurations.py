@@ -76,7 +76,7 @@ def _setup_case(path: str, raw: dict, templates: list[str], protocols: set[str])
 
 
 def _compose(root: Path, case: SetupCase):
-    from astrolabe.cli import _compose_run_task, with_command_run_config
+    from astrolabe.cli.main import _compose_run_task, with_command_run_config
 
     if case.protocol:
         return with_command_run_config(_paper_command(root, case.protocol), lambda cfg: cfg)
@@ -351,7 +351,7 @@ def _auxiliary(root: Path, path: str, raw: dict, install_root: Path, env: dict) 
             "status": "composed", "evidence": {"kits": {name: spec["softwareIds"] for name, spec in kits}},
         }
     if path == "config/env/runtime.example.json":
-        from astrolabe.launcher import runtime_profile
+        from astrolabe.cli.launcher import runtime_profile
 
         selected = runtime_profile(
             root, ["refine", "interface"], {"ASTROLABE_RUNTIME_CONFIG": str(root / path)},
@@ -360,7 +360,7 @@ def _auxiliary(root: Path, path: str, raw: dict, install_root: Path, env: dict) 
         if selected is None or unrelated is not None:
             raise ValueError(f"expected a profile for refine interface only, got {selected!r}, {unrelated!r}")
         return {
-            "role": "launcher_profile", "owner": "astrolabe.launcher.runtime_profile",
+            "role": "launcher_profile", "owner": "astrolabe.cli.launcher.runtime_profile",
             "status": "composed", "evidence": {"selected": selected, "unrelated_setup": unrelated},
         }
     if path == "config/third_party_envs.yaml":

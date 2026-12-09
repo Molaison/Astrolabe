@@ -171,9 +171,9 @@ def _patched_cache_command(
         index = command.index("-m")
     except ValueError as error:
         raise ContinuationError("public command has no python -m module form") from error
-    if command[index + 1 : index + 2] != ["astrolabe.cli"]:
-        raise ContinuationError("public command does not invoke astrolabe.cli")
-    return [command[0], "-m", "astrolabe.cli", *command[index + 2 :]]
+    if command[index + 1 : index + 2] != ["astrolabe.cli.main"]:
+        raise ContinuationError("public command does not invoke astrolabe.cli.main")
+    return [command[0], "-m", "astrolabe.cli.main", *command[index + 2 :]]
 
 
 def _invoke_patched_cache(
@@ -362,8 +362,8 @@ def run_continuation(
                 "path": str(continuation_root),
                 "patch_manifest": str(Path(patch_manifest).resolve()),
                 "patch_manifest_sha256": _sha256(Path(patch_manifest)),
-                "cli_sha256": _sha256(continuation_root / "astrolabe/cli.py"),
-                "base_cli_sha256": _sha256(base_root / "astrolabe/cli.py"),
+                "cli_sha256": _sha256(continuation_root / "astrolabe/cli/main.py"),
+                "base_cli_sha256": _sha256(base_root / "astrolabe/cli/main.py"),
                 "patch": patch_record,
             },
             "planned_new_requests": {
@@ -457,8 +457,8 @@ def run_continuation(
                 "path": str(continuation_root),
                 "patch_manifest": str(Path(patch_manifest).resolve()),
                 "patch_manifest_sha256": _sha256(Path(patch_manifest)),
-                "cli_sha256": _sha256(continuation_root / "astrolabe/cli.py"),
-                "base_cli_sha256": _sha256(base_root / "astrolabe/cli.py"),
+                "cli_sha256": _sha256(continuation_root / "astrolabe/cli/main.py"),
+                "base_cli_sha256": _sha256(base_root / "astrolabe/cli/main.py"),
                 "patch": patch_record,
             },
             "scientific": scientific,

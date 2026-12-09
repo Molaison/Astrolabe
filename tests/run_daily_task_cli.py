@@ -145,13 +145,13 @@ def main():
     calibrations = []
     # Each barrier must fail loudly if reached, independently of malformed YAML.
     snippets = {
-        "model_import": "import astrolabe.cli; import torch",
-        "evaluator_factory": "import astrolabe.cli; from astrolabe.config.evaluator_startup import initialize_plan; initialize_plan([], None, None, workers=1, seed=None)",
-        "model_owner": "import astrolabe.cli; from astrolabe.runtime.model_daemon import OwnedModelDaemon; OwnedModelDaemon(None)",
-        "evaluator_import": "import astrolabe.cli; import astrolabe.evaluators.utils",
-        "child_process": "import astrolabe.cli; import subprocess; subprocess.run(['true'])",
-        "output_directory": "import astrolabe.cli; import os; os.mkdir(" + repr(str(scratch / "blocked-directory")) + ")",
-        "output_file": "import astrolabe.cli; open(" + repr(str(scratch / "blocked-file")) + ", 'w')",
+        "model_import": "import astrolabe.cli.main; import torch",
+        "evaluator_factory": "import astrolabe.cli.main; from astrolabe.config.evaluator_startup import initialize_plan; initialize_plan([], None, None, workers=1, seed=None)",
+        "model_owner": "import astrolabe.cli.main; from astrolabe.runtime.model_daemon import OwnedModelDaemon; OwnedModelDaemon(None)",
+        "evaluator_import": "import astrolabe.cli.main; import astrolabe.evaluators.utils",
+        "child_process": "import astrolabe.cli.main; import subprocess; subprocess.run(['true'])",
+        "output_directory": "import astrolabe.cli.main; import os; os.mkdir(" + repr(str(scratch / "blocked-directory")) + ")",
+        "output_file": "import astrolabe.cli.main; open(" + repr(str(scratch / "blocked-file")) + ", 'w')",
     }
     expected_events = {
         "model_import": ("forbidden_import", "module", "torch"),

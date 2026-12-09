@@ -81,7 +81,7 @@ cpu() {
 cpu "$evidence/replay_typed.py" publish "$scratch/typed"
 cpu "$evidence/replay_typed.py" requery "$scratch/typed"
 
-cli=(cpu -m astrolabe.cli run -t container_smoke --standalone "$evidence/dummy.yaml" --no-chdir)
+cli=(cpu -m astrolabe.cli.main run -t container_smoke --standalone "$evidence/dummy.yaml" --no-chdir)
 "${cli[@]}" "out_dir=$scratch/source" "raw_model_results_dir=$scratch/raw/source"
 source="$scratch/source/sif_container_smoke/001_run"
 issued=("$source"/.prediction_workers/receipts/*.issued.json)

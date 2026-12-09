@@ -47,7 +47,7 @@ def scientific_contract(cfg):
              source/'evaluators/confidence_sidecar.py']
     sources += [source/'mutators/ligandmpnn.py',source/'mutators/utils.py',source/'mutators/base.py']
     sources += [source/'mutators/wrappers/ligandmpnn_run.py',source/'mutators/wrappers/ligandmpnn_utils.py',beam/'protein_beam_root_parity.py']
-    sources += [source/'app.py', source/'design/coordinator.py', source/'design/composition.py',
+    sources += [source/'cli/app.py', source/'design/coordinator.py', source/'design/composition.py',
                 source/'design/control_journal.py', source/'design/branch_types.py',
                 source/'design/branching.py', source/'design/branch_execution.py',
                 source/'design/branch_owner.py', source/'design/quotas.py', source/'design/io.py']

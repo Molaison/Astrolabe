@@ -47,7 +47,7 @@ def test_run_module_identity(tmp_path, mode):
             import run
             first = run
 
-        from astrolabe.app import _load_run_module, run_script_path
+        from astrolabe.cli.app import _load_run_module, run_script_path
 
         if mode == "pathless":
             sys.path.remove(str(run_script_path().parent))

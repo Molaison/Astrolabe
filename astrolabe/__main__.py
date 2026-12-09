@@ -1,6 +1,6 @@
 """Run Astrolabe through python -m astrolabe."""
 
-from .launcher import main
+from .cli.launcher import main
 
 
 if __name__ == "__main__":

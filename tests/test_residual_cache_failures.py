@@ -98,7 +98,7 @@ class PureBackend(Evaluator):
 
 @pytest.fixture
 def debug_run(tmp_path, monkeypatch):
-    from astrolabe.app import _load_run_module
+    from astrolabe.cli.app import _load_run_module
     module = _load_run_module()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DEBUG", "1")

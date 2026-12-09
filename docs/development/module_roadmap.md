@@ -121,7 +121,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 
 | # | 要求 | 状态 | 实际入口与边界 |
 | --- | --- | --- | --- |
-| 07 | 公开 CLI 提供 CPU 首次使用、任务依赖计划和诊断 | 通过 | Python 3.11 禁用 site 包时可预览 CPU 安装，既有 a13 中 CPU demo、普通 Doctor 和 `container_smoke` 严格 Doctor 通过。本次基线的 `setup --json --command run -t container_smoke` 解析一个任务配置。[安装入口](../../astrolabe/onboarding.py) · [入门](../getting_started.md) |
+| 07 | 公开 CLI 提供 CPU 首次使用、任务依赖计划和诊断 | 通过 | Python 3.11 禁用 site 包时可预览 CPU 安装，既有 a13 中 CPU demo、普通 Doctor 和 `container_smoke` 严格 Doctor 通过。本次基线的 `setup --json --command run -t container_smoke` 解析一个任务配置。[安装入口](../../astrolabe/cli/onboarding.py) · [入门](../getting_started.md) |
 | 08 | 已登记模型后端可查执行策略 | 通过 | `daemon backends --json` 列出 57 条组件策略，包括 20 条 Evaluator 策略。Evaluator 中 16 条为 daemon、4 条为 local，Mol-1 两个别名同条。[后端目录](../../astrolabe/backend_catalog.py) |
 | 09 | 启用的常驻模型路径跨请求复用已加载模型 | 实现不完整 | AF3、BioEmu2、OpenDDE v2 有同 owner 执行记录。固定 Chai-1 stock GPU 的两个请求同 PID，每次仍加载组件。BioEmu2 仍提供按请求运行的兼容 subprocess 模式。[常驻对照](08_evaluator_score_execution.md#exact-provider-gpu-qualification) · [BioEmu2 路径](../../astrolabe/evaluators/bioemu2.py) |
 | 10 | 逐后端验证连续请求、请求错误、超时未知和停机 | 缺验收 | 通用 daemon 的状态、请求身份及 unknown 围栏已实现，CPU Mutator 有故障注入回放。仍缺其余模型逐项的一次加载、请求失败及退出清理组合证据。[daemon owner](../../astrolabe/runtime/model_daemon.py) · [运行剩余项](10_evaluator_unification_remaining.md) |

@@ -111,7 +111,7 @@ def test_failed_construction_cannot_be_replayed_in_same_owner():
 
 
 def test_pipeline_partial_initialization_cannot_repeat(monkeypatch):
-    from astrolabe.app import _load_run_module
+    from astrolabe.cli.app import _load_run_module
     run = _load_run_module()
     prepared = run.PreparedPipelineState(global_config.build_runtime_context(), "random")
     calls = []

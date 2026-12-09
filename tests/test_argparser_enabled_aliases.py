@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from omegaconf import OmegaConf
 
-from astrolabe.argparser import parse_arguments
+from astrolabe.cli.argparser import parse_arguments
 from astrolabe.core import global_config
 
 

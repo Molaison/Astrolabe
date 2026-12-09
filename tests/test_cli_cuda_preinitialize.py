@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from astrolabe import cli
+from astrolabe.cli import main as cli
 
 
 def _run_main(argv: list[str] | None) -> int:
@@ -45,7 +45,7 @@ def test_successful_gpu_run_validates_before_initializing_then_loads_application
         lambda _name: SimpleNamespace(cuInit=_cu_init),
     )
     monkeypatch.setattr(cli, "_cmd_run", _handler)
-    from astrolabe import app
+    from astrolabe.cli import app
     from astrolabe.config import startup_validation
 
     def _validate_config(cfg, *, require_inputs=False):

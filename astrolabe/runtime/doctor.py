@@ -18,7 +18,7 @@ from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.runtime import runtime_requirements
 from astrolabe.runtime.process_lifetime import spawn_managed_process, terminate_process_tree
-from astrolabe.dev_wrapper import default_local_env_path_for_config_dir
+from astrolabe.cli.dev_wrapper import default_local_env_path_for_config_dir
 from astrolabe.config.hydra_compose import (
     _apply_override_config_file,
     _compose_hydra_config,

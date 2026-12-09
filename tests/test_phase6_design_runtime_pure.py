@@ -27,7 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # an isolated blank RuntimeContext(RuntimeState()) for read-only StagePlanView
 # inspection, which is not exposed on ActiveRuntimeContext / reset_runtime_context.
 MIGRATED_FILES = (
-    "astrolabe/argparser.py",
+    "astrolabe/cli/argparser.py",
     "astrolabe/design/configured_frozen_af3.py",
     "astrolabe/design/configured_sample_confidence.py",
     "astrolabe/design/native_archive_free_prediction.py",
@@ -126,7 +126,7 @@ def test_no_duplicate_runtime_context_vars_introduced():
 
 
 def test_argparser_sets_is_debug_on_scoped_runtime_resources(monkeypatch, tmp_path):
-    from astrolabe import argparser
+    from astrolabe.cli import argparser
 
     run_dir = tmp_path / "run_out"
     run_dir.mkdir()
@@ -432,7 +432,7 @@ def test_trajectory_recovery_reads_scoped_components(monkeypatch, tmp_path):
 
 
 def test_hipae_initialize_protomers_returns_scoped_active_runtime_context(monkeypatch, tmp_path):
-    from astrolabe import app as app_module
+    from astrolabe.cli import app as app_module
     from astrolabe.posthoc import hipae
 
     scoped, ctx = _new_scoped_context(tmp_path)

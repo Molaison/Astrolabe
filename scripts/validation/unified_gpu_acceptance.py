@@ -181,12 +181,12 @@ def case_plan(name: str) -> CasePlan:
     else:
         fixture = "single-20aa"
     frontdoors = {
-        "default-api": "astrolabe.app.Astrolabe.run",
-        "default-cli": "python -m astrolabe.cli run",
-        "generic-api": "astrolabe.app.Astrolabe.run search.algorithm=beam",
-        "paper-cli": "python -m astrolabe.cli paper run evaluate-af3",
+        "default-api": "astrolabe.cli.app.Astrolabe.run",
+        "default-cli": "python -m astrolabe.cli.main run",
+        "generic-api": "astrolabe.cli.app.Astrolabe.run search.algorithm=beam",
+        "paper-cli": "python -m astrolabe.cli.main paper run evaluate-af3",
         "candidate-batch": (
-            "python -m astrolabe.cli experimental candidate-batch "
+            "python -m astrolabe.cli.main experimental candidate-batch "
             "-> scripts/astrolabe run"
         ),
     }
@@ -474,7 +474,7 @@ def _compose_smoke(profile: Path) -> Any:
 
 def _compose_paper_af3() -> Any:
     from astrolabe import config_dir
-    from astrolabe.cli import _compose_hydra_config
+    from astrolabe.cli.main import _compose_hydra_config
 
     return _compose_hydra_config(
         config_dir=Path(config_dir()),
@@ -2529,7 +2529,7 @@ def _api_worker_main(argv: Sequence[str]) -> int:
 
     cfg = OmegaConf.load(arguments.config)
     if arguments.mode in {"default-api", "generic-api"}:
-        from astrolabe.app import Astrolabe
+        from astrolabe.cli.app import Astrolabe
 
         Astrolabe(cfg).run()
         return 0
@@ -2544,7 +2544,7 @@ def _api_worker_main(argv: Sequence[str]) -> int:
 
 def _run_native_reference(cfg: Any) -> None:
     """Perform the configured bounded native root/advance callbacks."""
-    from astrolabe.app import _load_run_module
+    from astrolabe.cli.app import _load_run_module
     from astrolabe.core import global_config
     from astrolabe.runtime.model_execution import model_run_scope
 
@@ -2609,8 +2609,8 @@ def _run_native_reference(cfg: Any) -> None:
 
 def _run_native_generic_reference(cfg: Any) -> None:
     """Run the exact generic root/proposal/root-successor prediction protocol."""
-    from astrolabe.app import _load_run_module
-    from astrolabe.argparser import set_random_seeds
+    from astrolabe.cli.app import _load_run_module
+    from astrolabe.cli.argparser import set_random_seeds
     from astrolabe.core import global_config
     from astrolabe.design.configured_refinement import _generic_proposal_seed
     from astrolabe.runtime.model_execution import model_run_scope
@@ -2851,8 +2851,7 @@ def _cli_command(
     if plan.name == "default-cli":
         command = [
             str(python_bin),
-            "-m",
-            "astrolabe.cli",
+            "-m", "astrolabe.cli.main",
             "run",
             "--standalone",
             str(config_path),
@@ -2862,8 +2861,7 @@ def _cli_command(
     if plan.name == "paper-cli":
         command = [
             str(python_bin),
-            "-m",
-            "astrolabe.cli",
+            "-m", "astrolabe.cli.main",
             "paper",
             "run",
             "evaluate-af3",
@@ -2884,8 +2882,7 @@ def _cli_command(
     if plan.name == "candidate-batch":
         command = [
             str(python_bin),
-            "-m",
-            "astrolabe.cli",
+            "-m", "astrolabe.cli.main",
             "experimental",
             "candidate-batch",
             "--config-yaml",

@@ -29,8 +29,8 @@ def _inner_code(*, expect_pyrosetta: bool) -> str:
         import sys
 
         sys.path.insert(0, "/opt/Astrolabe")
-        from astrolabe.app import _load_run_module
-        from astrolabe.cli import _preinitialize_cuda_driver
+        from astrolabe.cli.app import _load_run_module
+        from astrolabe.cli.main import _preinitialize_cuda_driver
 
         _load_run_module()
         _preinitialize_cuda_driver(argparse.Namespace(_cuda_preinitialize=True, dry_run=False))

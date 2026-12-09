@@ -24,7 +24,7 @@ from types import MappingProxyType
 from typing import Iterable, Sequence
 
 from astrolabe import __version__, config_dir
-from astrolabe.cli_command_definitions import core_requirements, set_handler
+from astrolabe.cli.cli_command_definitions import core_requirements, set_handler
 from astrolabe.config.software_catalog import (
     SOFTWARE,
     SOFTWARE_PROFILES,
@@ -212,7 +212,7 @@ def build_plan(
     if weights_path is not None and not weights_path.is_dir():
         raise OnboardingError(f"AF3 weights directory does not exist: {weights_path}")
 
-    default_installer = Path(__file__).resolve().parents[1] / "scripts" / "install.py"
+    default_installer = Path(__file__).resolve().parents[2] / "scripts" / "install.py"
     installer = _resolved_path(installer_path) or default_installer
     installer_available = installer.is_file()
     backend_values = tuple(str(value) for value in backend_args)
@@ -387,7 +387,7 @@ def run_setup(plan: InstallPlan) -> int:
 
 
 def _demo_input_bytes() -> bytes:
-    checkout = Path(__file__).resolve().parents[1] / "examples" / _DEMO_RELATIVE_INPUT
+    checkout = Path(__file__).resolve().parents[2] / "examples" / _DEMO_RELATIVE_INPUT
     if checkout.is_file():
         return checkout.read_bytes()
     for package in ("examples.input", "examples"):
@@ -428,7 +428,7 @@ def cpu_diagnostics(*, extras=()) -> dict[str, object]:
         demo_available = False
         reason = str(exc)
     configs_available = (config_dir() / "base.yaml").is_file()
-    installer = Path(__file__).resolve().parents[1] / "scripts" / "install.py"
+    installer = Path(__file__).resolve().parents[2] / "scripts" / "install.py"
     missing_modules = [name for name in _CPU_MODULES if find_spec(name) is None]
     missing_extras = []
     for extra in extras:
@@ -470,7 +470,7 @@ def prepare_cpu_runtime(root, *, source, extras=()):
     prefix.parent.mkdir(parents=True, exist_ok=True)
     python = prefix / "bin" / "python"
     check = (
-        "from astrolabe.onboarding import cpu_diagnostics; "
+        "from astrolabe.cli.onboarding import cpu_diagnostics; "
         f"raise SystemExit(not cpu_diagnostics(extras={tuple(extras)!r})['cpu_ready'])"
     )
     with (prefix.parent / ".cpu-install.lock").open("a") as lock:
@@ -501,7 +501,7 @@ def prepared_cpu_command(python, argv):
 
 
 def _report_command(argv: Sequence[str], *, cwd: Path, log_path: Path) -> None:
-    install_root = str(Path(__file__).resolve().parents[1])
+    install_root = str(Path(__file__).resolve().parents[2])
     python_path = os.pathsep.join(
         value
         for value in (install_root, os.environ.get("PYTHONPATH", ""))
@@ -620,7 +620,7 @@ def run_cpu_demo(out_dir: str | Path) -> dict[str, object]:
 
     log_path = out / "logs" / "posthoc.log"
     log_path.parent.mkdir(parents=True)
-    cli = [sys.executable, "-m", "astrolabe.cli"]
+    cli = [sys.executable, "-m", "astrolabe.cli.main"]
     _report_command(
         [
             *cli,
@@ -760,7 +760,7 @@ def _cmd_setup(namespace: argparse.Namespace) -> int:
             raise OnboardingError("--command requires Astrolabe subcommand arguments.")
         if namespace.profile or namespace.software:
             raise OnboardingError("--command selects the software. Omit --profile and --software.")
-        installer = Path(__file__).resolve().parents[1] / "scripts" / "install.py"
+        installer = Path(__file__).resolve().parents[2] / "scripts" / "install.py"
         if not installer.is_file():
             raise OnboardingError("--command setup requires a source checkout containing scripts/install.py.")
         argv = [sys.executable, str(installer), "--root", namespace.root]

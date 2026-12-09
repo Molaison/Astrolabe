@@ -76,7 +76,7 @@ def _canonical_children(
 
 
 def _canonical_leaf_paths() -> set[tuple[str, ...]]:
-    from astrolabe import cli
+    from astrolabe.cli import main as cli
 
     leaves: set[tuple[str, ...]] = set()
 
@@ -544,7 +544,7 @@ def _case_specs(work_root: Path, repo_root: Path) -> list[Case]:
 
 
 def _invoke_case(case: Case, *, repo_root: Path, env: dict[str, str]) -> dict[str, Any]:
-    command = [sys.executable, "-m", "astrolabe.cli", *case.argv]
+    command = [sys.executable, "-m", "astrolabe.cli.main", *case.argv]
     started = time.monotonic()
     try:
         proc = subprocess.run(
@@ -613,7 +613,7 @@ def _inside(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     _prepare_fixtures(work_root)
 
-    from astrolabe import cli
+    from astrolabe.cli import main as cli
 
     source_file = str(Path(cli.__file__).resolve())
     failures: list[str] = []
@@ -660,7 +660,7 @@ def _inside(args: argparse.Namespace) -> int:
         result for result in results if result["path"] == ["completion", "bash"]
     )
     bash_script = subprocess.run(
-        [sys.executable, "-m", "astrolabe.cli", "completion", "bash", "--init"],
+        [sys.executable, "-m", "astrolabe.cli.main", "completion", "bash", "--init"],
         cwd=repo_root,
         env=env,
         stdin=subprocess.DEVNULL,

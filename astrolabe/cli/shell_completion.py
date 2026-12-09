@@ -647,7 +647,7 @@ def _complete_filter_expr(prefix: str, *, db_path: str | None) -> list[Completio
 
 
 def _task_completion_items(config_dir: str | None, prefix: str) -> list[CompletionItem]:
-    import astrolabe.cli as cli
+    import astrolabe.cli.main as cli
 
     cfg_dir = Path(config_dir).expanduser().resolve() if config_dir else cli._default_config_dir()
     return _filter_items(
@@ -697,7 +697,7 @@ def _preview_preset_completion_items(
         db_parent = Path(db_path).expanduser().resolve().parent
         if db_parent not in roots:
             roots.append(db_parent)
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     if repo_root not in roots:
         roots.append(repo_root)
 
@@ -768,7 +768,7 @@ def _render_items_text(items: Sequence[CompletionItem]) -> str:
 
 
 def _collect_static_completion_spec() -> dict[str, object]:
-    import astrolabe.cli as cli
+    import astrolabe.cli.main as cli
 
     parser = cli._build_parser()
     spec: dict[str, object] = {
@@ -996,7 +996,7 @@ def _complete_action_value(
         return _complete_paths(prefix, cwd=cwd)
 
     if dest == "config_env" and state.path[:1] == ("paper",):
-        import astrolabe.cli as cli
+        import astrolabe.cli.main as cli
         config_root = Path((_seen_values(state, "config_dir") or [cli._default_config_dir()])[-1])
         return _filter_items([CompletionItem(path.stem) for path in sorted((config_root / "env").glob("*.yaml"))], prefix)
 
@@ -1064,7 +1064,7 @@ def _record_consumed_value(state: _ParseState, action: argparse.Action, value: s
 
 
 def _consume_words(words: Sequence[str], cword: int) -> _ParseState:
-    import astrolabe.cli as cli
+    import astrolabe.cli.main as cli
 
     parser = cli._build_parser()
     state = _ParseState(parser=parser, parsers=(parser,), path=(), seen={}, present=set())

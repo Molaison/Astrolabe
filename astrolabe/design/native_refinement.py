@@ -1977,7 +1977,7 @@ def run_durable_native_refinement(
     retention_policy: RetentionPolicy | None = None,
     required_pair_metrics: tuple[str, ...] | None = None,
 ) -> NativeRefinementResult:
-    from astrolabe.app import Astrolabe
+    from astrolabe.cli.app import Astrolabe
 
     from .composition import ControlRun
 
@@ -2060,7 +2060,7 @@ def run_native_refinement(
             retention_policy=spec.retention_policy,
             required_pair_metrics=spec.required_pair_metrics,
         )
-    from astrolabe.app import Astrolabe
+    from astrolabe.cli.app import Astrolabe
 
     from .composition import ControlRun
 
@@ -2827,7 +2827,7 @@ def run_parallel_native_refinement(
     or support the root_score_only pool. Cleanup confirms only these resident
     process sentinels, not arbitrary descendant processes or external jobs.
     """
-    from astrolabe.app import Astrolabe
+    from astrolabe.cli.app import Astrolabe
     from .composition import ControlRun
     from .control_journal import _CHECKPOINT
     from .refinement_worker import execute, initialize, ready

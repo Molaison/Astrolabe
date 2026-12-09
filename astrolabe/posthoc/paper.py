@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import tarfile
 
-from astrolabe import cli_command_definitions as cli_defs
+from astrolabe.cli import cli_command_definitions as cli_defs
 from astrolabe.config.configuration import SearchAlgorithm, validate_execution_selection
 
 # One inventory supplies parser choices, completion, and the reader-facing list.
@@ -208,7 +208,7 @@ def _list(ns):
 
 
 def _compose(ns):
-    from astrolabe import cli
+    from astrolabe.cli import main as cli
     config_dir = Path(ns.config_dir).resolve() if ns.config_dir else cli._default_config_dir()
     overrides = [f"env={ns.config_env}"] if ns.config_env else []
     return cli._compose_hydra_config(config_dir=config_dir,
@@ -336,7 +336,7 @@ def preview_protocol_inputs(cfg):
 
 def _run(ns):
     from omegaconf import OmegaConf, open_dict
-    from astrolabe import cli
+    from astrolabe.cli import main as cli
     if ns.num_runs < 1:
         raise ValueError("--num-runs must be positive")
     cfg = _compose(ns)
@@ -415,7 +415,7 @@ def _run(ns):
 
 
 def _prepare_inputs(ns):
-    from astrolabe import cli
+    from astrolabe.cli import main as cli
     root = cli._repo_root() / "resources"
     paths = sorted(root.glob("paper_inputs_*.tar.gz")) if ns.bundle == "all" else [root / f"paper_inputs_{ns.bundle}.tar.gz"]
     if not paths:

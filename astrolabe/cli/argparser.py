@@ -41,7 +41,7 @@ def _resolve_repo_relative_path(value, *, repo_root: pathlib.Path | None = None)
     if p.is_absolute():
         return str(p)
 
-    root = pathlib.Path(repo_root).resolve() if repo_root is not None else pathlib.Path(__file__).resolve().parents[1]
+    root = pathlib.Path(repo_root).resolve() if repo_root is not None else pathlib.Path(__file__).resolve().parents[2]
     for candidate_root in _repo_relative_roots(root):
         candidate = (candidate_root / expanded).resolve()
         if candidate.exists():
@@ -337,7 +337,7 @@ def parse_arguments(
     # directory. Relative paths in env.yaml (e.g. `vendor/mkdssp`) should still
     # resolve relative to the repo root, not the current working directory.
     # -------------------------------------------------
-    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
 
     with open_dict(args):
         args.dssp_path = _resolve_repo_relative_path(

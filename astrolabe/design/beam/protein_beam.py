@@ -651,7 +651,7 @@ def worker_init(config_yaml, output, socket_path):
     from omegaconf import OmegaConf, open_dict
     import torch
     torch.set_num_threads(1)
-    from astrolabe.app import _load_run_module
+    from astrolabe.cli.app import _load_run_module
     from astrolabe.core.runtime_context import reset_runtime_context, resolve_runtime_context
     run_module = _load_run_module()
     from astrolabe.evaluators.utils import construct_evaluators
@@ -713,7 +713,7 @@ def worker_init(config_yaml, output, socket_path):
 def worker_task(task):
     import numpy as np
     from astrolabe.core.runtime_context import resolve_runtime_context
-    from astrolabe.argparser import set_random_seeds
+    from astrolabe.cli.argparser import set_random_seeds
     from astrolabe.design.native_sequence import (
         native_sequence_key as _sequence_key,
         restore_native_sequence as _restore_sequence,

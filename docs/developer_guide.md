@@ -20,7 +20,7 @@
 
 - **Astrolabe** 是当前公开的软件名、Python namespace 和唯一安装 CLI。
 - **GuidedHallucination** / **GH** 只作为历史名称或环境兼容合同保留；不安装 `gh` alias，以避免与 GitHub CLI 冲突。
-- 本开发树安装后的 console entry point 是 `astrolabe=astrolabe.launcher:main`。
+- 本开发树安装后的 console entry point 是 `astrolabe=astrolabe.cli.launcher:main`。
   launcher 处理运行环境后调用 `astrolabe.cli.main`。
 - 开发 checkout 使用 `./scripts/astrolabe`；`scripts/gh_dev` 仅委托到该入口。
 - 内部模型专用环境变量 `GH_*`、环境组 `gh` 和 `~/.gh_envs` 不随公共 CLI 重命名。checkout 解释器只接受 `ASTROLABE_PY`，默认路径由 `config/env/.astrolabe_python_path` 指定；bootstrap 固定为 `scripts/install.py`。
@@ -105,7 +105,7 @@ Git HEAD 不标识 untracked 文件或未提交改动。
 
 ```text
 setup.py                         astrolabe console entry point
-astrolabe/launcher.py        安装入口、checkout 入口和运行环境选择
+astrolabe/cli/launcher.py        安装入口、checkout 入口和运行环境选择
 scripts/astrolabe                当前 checkout 的 canonical 开发入口
 scripts/install.py               canonical server/container bootstrap
 scripts/gh_dev                   唯一保留的 launcher 兼容入口
@@ -115,17 +115,17 @@ scripts/release/                 export、license inventory 与 release audit
 scripts/maintenance/             transient cleanup 与 vendor patch maintenance
 scripts/validation/              显式 smoke/runtime validation
 examples/benchmarks/             可重放性能 benchmark
-astrolabe/cli.py             argparse command/handler 与 Hydra compose
-astrolabe/cli_command_definitions.py
+astrolabe/cli/main.py             argparse command/handler 与 Hydra compose
+astrolabe/cli/cli_command_definitions.py
                                  共享命令定义
-astrolabe/cli_interactive.py config compose/scaffold 等交互 builder
-astrolabe/shell_completion.py Bash/Zsh 共用 completion engine
-astrolabe/app.py             repeat lifecycle；延迟加载 run.py
+astrolabe/cli/cli_interactive.py config compose/scaffold 等交互 builder
+astrolabe/cli/shell_completion.py Bash/Zsh 共用 completion engine
+astrolabe/cli/app.py             repeat lifecycle；延迟加载 run.py
 run.py                           单次 run 的编排与兼容接线
 astrolabe/config/configuration.py search factory 选择与共享配置加载
 astrolabe/design/            typed 科学数据、操作、搜索控制、存储和恢复
 astrolabe/runtime/model_execution.py 模型 owner、执行与 RNG 生命周期
-astrolabe/argparser.py       runtime normalization、schema validation、run dir
+astrolabe/cli/argparser.py       runtime normalization、schema validation、run dir
 astrolabe/config/run_config_lifecycle.py
                                  persisted config normalization/pruning
 astrolabe/core/              输入、protomer/chain/structure 等 domain model
@@ -316,16 +316,16 @@ AF3 的同实例 facade 仍串行；request-local AF3 与共享 broker 的未验
 
 ```text
 ./scripts/astrolabe 或已安装 astrolabe
-  -> astrolabe.launcher 的 checkout_main 或 main
-  -> astrolabe.cli:main
+  -> astrolabe.cli.launcher 的 checkout_main 或 main
+  -> astrolabe.cli.main:main
   -> argparse command handler
   -> _compose_hydra_config()
   -> _run_from_config()
-  -> astrolabe.app.run_from_cfg()
+  -> astrolabe.cli.app.run_from_cfg()
 ```
 
 `astrolabe.cli` 应保持轻量。只有真实运行被请求时，
-`astrolabe.app._load_run_module()` 才动态加载仓库根 `run.py`。因此
+`astrolabe.cli.app._load_run_module()` 才动态加载仓库根 `run.py`。因此
 `astrolabe --help`、completion、`astrolabe env doctor` 和 config inspection 不应被 AF3、
 PyRosetta、Torch/JAX 或其他可选 backend 的 import 拖垮。
 
@@ -394,7 +394,7 @@ Feynman-Kac 和 MCTS 的 explain/dry-run 使用与执行相同的 typed search s
 `release_protein` 会执行 AF3 推理，需要模型资产和匹配的运行环境。
 CPU 例子使用 `examples/01_cpu_reproduce.py`。
 
-本开发树的 [app.py](../astrolabe/app.py) 也接收实际构造的 `DesignRun`
+本开发树的 [app.py](../astrolabe/cli/app.py) 也接收实际构造的 `DesignRun`
 和 `ControlRun`，直接进入对应组合。
 YAML 路径字符串不是以上任何一种输入。
 typed 组合的可运行合同以 `tests/test_design_coordinator.py` 和
@@ -416,7 +416,7 @@ task-private overlay 不放 repo root；可复用 overlay/example 放 `examples/
 
 ### 2.4 App 与 repeat lifecycle
 
-`astrolabe.app.run_from_cfg()`：
+`astrolabe.cli.app.run_from_cfg()`：
 
 1. 保留未 resolve 的组合 config，作为每次 repeat 的干净基线。
 2. 校验 `repeats > 0`。
@@ -1156,7 +1156,7 @@ Hard gate 只用于明确的无效态或不可继续态，例如缺 required met
 3. 空调用不能意外进入 pipeline；交互命令非 TTY 返回 `2`。
 4. preview/`--dry-run` 是真实 CLI 路径，不要求 execution-only assets。
 5. completion 优先从 argparse parser introspection 派生。
-6. parser 不足时在 `astrolabe/shell_completion.py` 增加 shared dynamic provider；
+6. parser 不足时在 `astrolabe/cli/shell_completion.py` 增加 shared dynamic provider；
    Bash/Zsh 不维护分叉 command tree。
 7. dynamic completion 必须 lazy 且 parameter-gated；只有当前 argument 需要时才访问
    SQLite、filesystem 或 config。

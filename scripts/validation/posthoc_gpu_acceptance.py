@@ -2,7 +2,7 @@
 """Bounded real-GPU acceptance for the public posthoc refold caller.
 
 This harness freezes one 20-residue protein manifest, runs that manifest through
-``python -m astrolabe.cli posthoc refold-run``, and compares the result with one
+``python -m astrolabe.cli.main posthoc refold-run``, and compares the result with one
 direct AlphaFold3 evaluator baseline.  A third invocation, the cache/resume
 check, is run with a zero-request middleware allowance.
 
@@ -469,8 +469,7 @@ def _prepared_commands(
     script = repo_root / "scripts" / "validation" / "posthoc_gpu_acceptance.py"
     public = [
         sys.executable,
-        "-m",
-        "astrolabe.cli",
+        "-m", "astrolabe.cli.main",
         "posthoc",
         "refold-run",
         "--manifest",

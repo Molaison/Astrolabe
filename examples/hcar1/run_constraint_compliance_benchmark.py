@@ -32,12 +32,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--python",
         default=os.environ.get("ASTROLABE_PY", sys.executable),
-        help="Python executable used for `-m astrolabe.cli run`.",
+        help="Python executable used for `-m astrolabe.cli.main run`.",
     )
     parser.add_argument(
         "--task",
         default="benchmark_binder_v1_4",
-        help="Template task passed to `astrolabe.cli run --task`.",
+        help="Template task passed to `astrolabe.cli.main run --task`.",
     )
     parser.add_argument(
         "--config-file",
@@ -227,7 +227,7 @@ def main() -> int:
             cmd = [
                 args.python,
                 "-m",
-                "astrolabe.cli",
+                "astrolabe.cli.main",
                 "run",
                 "--task",
                 args.task,

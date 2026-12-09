@@ -14,7 +14,7 @@ _forbidden = {"torch", "jax", "pyrosetta", "tensorflow", "alphafold", "alphafold
 class StartupBoundary(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         global _armed
-        if fullname == "astrolabe.cli":
+        if fullname == "astrolabe.cli.main":
             _armed = True
             _events.append({"event": "cli_entered", "time": time.monotonic()})
         if fullname.split(".")[0] in _forbidden:

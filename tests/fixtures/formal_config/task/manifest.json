@@ -24,7 +24,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -40,7 +40,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -56,7 +56,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -394,7 +394,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -410,7 +410,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -426,7 +426,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -442,7 +442,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -458,7 +458,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -474,7 +474,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -490,7 +490,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -506,7 +506,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -522,7 +522,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -973,7 +973,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types"
       ]
@@ -1182,7 +1182,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (named_files)",
+        "astrolabe/cli/argparser.py:parse_arguments (named_files)",
         "astrolabe/core/protomer_config_parser.py:register_files;ProteinFileHandler.handle",
         "config/base.yaml:named_files"
       ]
@@ -1196,7 +1196,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (named_files)",
+        "astrolabe/cli/argparser.py:parse_arguments (named_files)",
         "astrolabe/core/protomer_config_parser.py:register_files;ProteinFileHandler.handle",
         "config/base.yaml:named_files"
       ]
@@ -1210,7 +1210,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (named_files)",
+        "astrolabe/cli/argparser.py:parse_arguments (named_files)",
         "astrolabe/core/protomer_config_parser.py:register_files;ProteinFileHandler.handle",
         "config/base.yaml:named_files"
       ]
@@ -1224,7 +1224,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (named_files)",
+        "astrolabe/cli/argparser.py:parse_arguments (named_files)",
         "astrolabe/core/protomer_config_parser.py:register_files;ProteinFileHandler.handle",
         "config/base.yaml:named_files"
       ]
@@ -1238,7 +1238,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (named_files)",
+        "astrolabe/cli/argparser.py:parse_arguments (named_files)",
         "astrolabe/core/protomer_config_parser.py:register_files;ProteinFileHandler.handle",
         "config/base.yaml:named_files"
       ]
@@ -1252,7 +1252,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (named_files)",
+        "astrolabe/cli/argparser.py:parse_arguments (named_files)",
         "astrolabe/core/protomer_config_parser.py:register_files;ProteinFileHandler.handle",
         "config/base.yaml:named_files"
       ]
@@ -1266,7 +1266,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (named_files)",
+        "astrolabe/cli/argparser.py:parse_arguments (named_files)",
         "astrolabe/core/protomer_config_parser.py:register_files;ProteinFileHandler.handle",
         "config/base.yaml:named_files"
       ]
@@ -1280,7 +1280,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (named_files)",
+        "astrolabe/cli/argparser.py:parse_arguments (named_files)",
         "astrolabe/core/protomer_config_parser.py:register_files;ProteinFileHandler.handle",
         "config/base.yaml:named_files"
       ]
@@ -1294,7 +1294,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (named_files)",
+        "astrolabe/cli/argparser.py:parse_arguments (named_files)",
         "astrolabe/core/protomer_config_parser.py:register_files;ProteinFileHandler.handle",
         "config/base.yaml:named_files"
       ]
@@ -1375,7 +1375,7 @@
         "config/benchmark_binder_v1_4.yaml:seqs",
         "config/benchmark_ligand_v1.yaml:seqs",
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types",
         "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
@@ -1543,7 +1543,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -1559,7 +1559,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -1575,7 +1575,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -1717,7 +1717,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -1733,7 +1733,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -1749,7 +1749,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -1765,7 +1765,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -1781,7 +1781,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (selector_expression)",
+        "astrolabe/cli/argparser.py:parse_arguments (selector_expression)",
         "astrolabe/selectors/registry.py:SelectorRegistry",
         "config/benchmark_binder_v1_4.yaml:mutator"
       ]
@@ -1795,7 +1795,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (selector_expression)",
+        "astrolabe/cli/argparser.py:parse_arguments (selector_expression)",
         "astrolabe/selectors/registry.py:SelectorRegistry",
         "config/benchmark_binder_v1_4.yaml:mutator"
       ]
@@ -2034,7 +2034,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2050,7 +2050,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2066,7 +2066,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2082,7 +2082,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2098,7 +2098,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2114,7 +2114,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2130,7 +2130,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2237,7 +2237,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types"
       ]
@@ -2252,7 +2252,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types"
       ]
@@ -2267,7 +2267,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types"
       ]
@@ -2282,7 +2282,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types"
       ]
@@ -2297,7 +2297,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types"
       ]
@@ -2312,7 +2312,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types"
       ]
@@ -2327,7 +2327,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types"
       ]
@@ -2371,7 +2371,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2387,7 +2387,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2403,7 +2403,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2541,7 +2541,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (selector_expression)",
+        "astrolabe/cli/argparser.py:parse_arguments (selector_expression)",
         "astrolabe/selectors/registry.py:SelectorRegistry",
         "config/benchmark_binder_v1_4.yaml:mutator",
         "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
@@ -2590,7 +2590,7 @@
       "valid_control": "valid_default_types.yaml",
       "source": [
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types"
       ]
@@ -2670,7 +2670,7 @@
         "config/benchmark_binder_v1_4.yaml:seqs",
         "config/benchmark_ligand_v1.yaml:seqs",
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types",
         "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
@@ -2721,7 +2721,7 @@
       ],
       "valid_control": "valid_new_stage_weights_not_inherited.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (selector_expression)",
+        "astrolabe/cli/argparser.py:parse_arguments (selector_expression)",
         "astrolabe/selectors/registry.py:SelectorRegistry",
         "config/benchmark_binder_v1_4.yaml:mutator",
         "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
@@ -2754,7 +2754,7 @@
       ],
       "valid_control": "valid_null_seed.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2786,7 +2786,7 @@
       "valid_control": "valid_partial_types.yaml",
       "source": [
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types"
       ]
@@ -2834,7 +2834,7 @@
         "config/benchmark_oligomer_v4_refine.yaml:stages",
         "config/benchmark_binder_v1_4.yaml:stages",
         "astrolabe/core/protomer_config_parser.py:ProtomerTypes.from_alias",
-        "astrolabe/argparser.py:parse_arguments (types fallback)",
+        "astrolabe/cli/argparser.py:parse_arguments (types fallback)",
         "config/release_protein.yaml:types",
         "config/benchmark_ligand_v1.yaml:types"
       ]
@@ -2864,7 +2864,7 @@
       ],
       "valid_control": "valid_scalar_boundaries.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments;set_random_seeds",
+        "astrolabe/cli/argparser.py:parse_arguments;set_random_seeds",
         "run.py:initialize_global_config",
         "astrolabe/design/repeats.py:plan_repeat_runs",
         "config/base.yaml",
@@ -2958,7 +2958,7 @@
       ],
       "valid_control": "valid_zero_weight.yaml",
       "source": [
-        "astrolabe/argparser.py:parse_arguments (selector_expression)",
+        "astrolabe/cli/argparser.py:parse_arguments (selector_expression)",
         "astrolabe/selectors/registry.py:SelectorRegistry",
         "config/benchmark_binder_v1_4.yaml:mutator",
         "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
@@ -2976,7 +2976,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/cli.py:_run_from_config",
+        "astrolabe/cli/main.py:_run_from_config",
         "run.py:setup_protomers",
         "astrolabe/config/configuration.py:selected_search_target",
         "config/base.yaml",
@@ -2993,7 +2993,7 @@
       ],
       "valid_control": "valid_minimal.yaml",
       "source": [
-        "astrolabe/cli.py:_run_from_config",
+        "astrolabe/cli/main.py:_run_from_config",
         "astrolabe/design/stage_manager.py:StageManager.__init__",
         "astrolabe/config/configuration.py:selected_search_target",
         "config/release_protein.yaml:stages.default"

@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict
 
 from omegaconf import OmegaConf, open_dict
 
-from astrolabe.argparser import parse_arguments
+from astrolabe.cli.argparser import parse_arguments
 from astrolabe.config.configuration import (
     dispatch_selected_search,
     selects_proposal_only,

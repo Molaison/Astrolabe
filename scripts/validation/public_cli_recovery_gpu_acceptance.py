@@ -153,7 +153,7 @@ def _case_spec(name: str) -> CaseSpec:
             fixture="single-20aa",
             reference="native-single",
             historical_baseline=DEFAULT_BASELINE,
-            frontdoor="python -m astrolabe.cli run --standalone",
+            frontdoor="python -m astrolabe.cli.main run --standalone",
         )
     if name == "paper-cli":
         return CaseSpec(
@@ -162,7 +162,7 @@ def _case_spec(name: str) -> CaseSpec:
             reference="native-pair",
             historical_baseline=PAPER_BASELINE,
             frontdoor=(
-                "python -m astrolabe.cli paper run evaluate-af3 "
+                "python -m astrolabe.cli.main paper run evaluate-af3 "
                 "--inputs <original-paper-inputs> --overrides <transport-only>"
             ),
         )
@@ -337,8 +337,7 @@ def public_cli_command(
             raise ValueError("default-cli requires config_path")
         command = [
             str(python_bin),
-            "-m",
-            "astrolabe.cli",
+            "-m", "astrolabe.cli.main",
             "run",
             "--standalone",
             str(config_path),
@@ -351,8 +350,7 @@ def public_cli_command(
             raise ValueError("paper-cli requires paper_input")
         command = [
             str(python_bin),
-            "-m",
-            "astrolabe.cli",
+            "-m", "astrolabe.cli.main",
             "paper",
             "run",
             "evaluate-af3",

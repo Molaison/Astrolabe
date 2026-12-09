@@ -62,7 +62,7 @@ def test_bash_completion_script_round_trip_for_filter_expr(tmp_path: Path) -> No
     program = f"""
 set -euo pipefail
 astrolabe() {{
-  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
+  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli.main import main; main(sys.argv[1:])" "$@"
 }}
 source <(astrolabe completion bash)
 COMP_WORDS=(astrolabe posthoc filter --db "{db_path}" --expr 'weighted_score > AB.i')
@@ -83,7 +83,7 @@ def test_zsh_completion_script_round_trip_for_filter_expr(tmp_path: Path) -> Non
     program = f"""
 set -euo pipefail
 function astrolabe() {{
-  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
+  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli.main import main; main(sys.argv[1:])" "$@"
 }}
 function compdef() {{ :; }}
 function compadd() {{
@@ -124,12 +124,12 @@ def test_zsh_completion_script_uses_design_child_subcommands_not_root_commands(
 set -euo pipefail
 function astrolabe() {{
   if [[ "$1" == completion && "$2" == zsh ]]; then
-    "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
+    "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli.main import main; main(sys.argv[1:])" "$@"
     return
   fi
   if [[ "$1" == completion && "$2" == complete ]]; then
     print CALLED >> "{marker}"
-    "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
+    "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli.main import main; main(sys.argv[1:])" "$@"
     return
   fi
   return 0
@@ -170,7 +170,7 @@ def test_zsh_completion_script_uses_prefix_for_midword_filter_expr(tmp_path: Pat
     program = f"""
 set -euo pipefail
 function astrolabe() {{
-  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
+  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli.main import main; main(sys.argv[1:])" "$@"
 }}
 function compdef() {{ :; }}
 function compadd() {{
@@ -208,7 +208,7 @@ def test_zsh_completion_script_handles_full_expr_word_without_complete_in_word(
     program = f"""
 set -euo pipefail
 function astrolabe() {{
-  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
+  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli.main import main; main(sys.argv[1:])" "$@"
 }}
 function compdef() {{ :; }}
 function compadd() {{
@@ -253,7 +253,7 @@ def test_zsh_completion_script_completes_config_dir_value_after_subcommand(
 set -euo pipefail
 cd "{tmp_path}"
 function astrolabe() {{
-  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
+  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli.main import main; main(sys.argv[1:])" "$@"
 }}
 function compdef() {{ :; }}
 function compadd() {{

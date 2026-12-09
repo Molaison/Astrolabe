@@ -8,7 +8,7 @@ import argparse
 import json
 from pathlib import Path
 
-from astrolabe.cli import main
+from astrolabe.cli.main import main
 from astrolabe.core import global_config
 from astrolabe.core.folding_input import Ligand
 from astrolabe.design import native_core_prediction

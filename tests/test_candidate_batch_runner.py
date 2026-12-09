@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-import astrolabe.cli as gh_cli
+import astrolabe.cli.main as gh_cli
 import astrolabe.experimental.candidate_batch_runner as candidate_batch_runner
 from astrolabe.experimental.candidate_batch_runner import (
     CandidateExecutionError,

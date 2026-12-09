@@ -15,7 +15,7 @@ from omegaconf import OmegaConf
 import pytest
 
 import run
-from astrolabe import app
+from astrolabe.cli import app
 from astrolabe.core import global_config
 from astrolabe.design import refinement_worker as worker
 from astrolabe.design.legacy import LegacyContext

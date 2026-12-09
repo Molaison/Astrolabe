@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-import astrolabe.cli as cli
+import astrolabe.cli.main as cli
 
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"

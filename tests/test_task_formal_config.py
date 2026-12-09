@@ -47,7 +47,7 @@ def minimal():
 
 
 def test_cli_missing_sequence_fails_before_gpu_or_application(monkeypatch):
-    from astrolabe import cli, app
+    from astrolabe.cli import app, main as cli
     cfg = OmegaConf.load(FIXTURES / "invalid_missing_seqs.yaml")
     monkeypatch.setattr(cli, "_maybe_autoselect_cuda_visible_devices", lambda **kw: pytest.fail("GPU selection before input validation"))
     monkeypatch.setattr(cli, "_preinitialize_cuda_driver", lambda *a: pytest.fail("CUDA initialization before input validation"))
@@ -83,7 +83,7 @@ def test_unbound_execution_is_composition_only(resolve_environment):
     "invalid_execution_partial.yaml", "invalid_execution_unknown.yaml", "invalid_execution_null.yaml",
     "invalid_execution_unbound_actual_run.yaml"])
 def test_execution_schema_fails_before_gpu_or_application(monkeypatch, file):
-    from astrolabe import cli, app
+    from astrolabe.cli import app, main as cli
     cfg = OmegaConf.load(FIXTURES / file)
     monkeypatch.setattr(cli, "_maybe_autoselect_cuda_visible_devices", lambda **kw: pytest.fail("GPU selection before execution validation"))
     monkeypatch.setattr(cli, "_preinitialize_cuda_driver", lambda *a: pytest.fail("CUDA initialization before execution validation"))

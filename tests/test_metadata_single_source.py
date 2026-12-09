@@ -97,7 +97,7 @@ def test_legacy_rfd3_and_canonical_initializer_have_the_same_plan():
 
 
 def test_argparser_and_runtime_usage_require_the_initializer_only_dplm_alias(tmp_path):
-    from astrolabe.argparser import parse_arguments
+    from astrolabe.cli.argparser import parse_arguments
 
     raw = {
         "task_name": "initializer-alias", "seed": 17, "debug": False, "named_files": None,

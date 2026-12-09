@@ -680,11 +680,11 @@ def _plan_record(case, directory, root):
 
 def collect(root: Path, *, focus=None) -> dict:
     """Enumerate every leaf spelling and replay the named plan cases on one checkout."""
-    from astrolabe import cli
+    from astrolabe.cli import main as cli
 
     root = Path(root).resolve()
     source = Path(cli.__file__).resolve()
-    if source != root / "astrolabe/cli.py":
+    if source != root / "astrolabe/cli/main.py":
         raise ValueError(f"Command verifier imported {source}, expected the CLI under {root}.")
     try:
         leaves, routes, findings = _register_routes(cli)

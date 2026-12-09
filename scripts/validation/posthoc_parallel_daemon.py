@@ -605,8 +605,7 @@ def _public_command(
 ) -> list[str]:
     return [
         str(python),
-        "-m",
-        "astrolabe.cli",
+        "-m", "astrolabe.cli.main",
         "posthoc",
         "refold-run",
         "--manifest",

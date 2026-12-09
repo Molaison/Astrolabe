@@ -284,7 +284,7 @@ def canonicalize_initializer_designer(cfg):
 
 def compose_config(source, path, output, lane, *, canonicalizations=None):
     from omegaconf import OmegaConf, open_dict
-    from astrolabe.cli import _compose_hydra_config
+    from astrolabe.cli.main import _compose_hydra_config
     original = OmegaConf.load(path)
     if "defaults" in original:
         raise ValueError("This worker requires the original standalone baseline YAML")

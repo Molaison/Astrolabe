@@ -238,7 +238,7 @@ def build_pocket_fixed_screen_plan(
     target_aas: str | Sequence[str] = ("A", "S", "T", "G"),
     contact_distance: float = 5.0,
 ) -> dict[str, Any]:
-    from astrolabe.cli_channel import load_mutable_positions
+    from astrolabe.cli.cli_channel import load_mutable_positions
 
     residues = protein_chain_residues_from_structure(structure_path, protein_chain_id)
     sequence = "".join(item.resname1 for item in residues)

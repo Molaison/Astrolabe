@@ -75,7 +75,7 @@ def _audit_items(inputs_path):
 def audit_runtime_requirements(*, config_path, inputs_path, dry_run=False, network_scores=False):
     from omegaconf import OmegaConf
     from omegaconf.errors import OmegaConfBaseException
-    from astrolabe.cli_command_definitions import CommandRequirements
+    from astrolabe.cli.cli_command_definitions import CommandRequirements
 
     items = _audit_items(inputs_path)
     if dry_run:

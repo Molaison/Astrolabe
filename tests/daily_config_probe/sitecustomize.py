@@ -100,7 +100,7 @@ class Loader(importlib.abc.Loader):
 class Boundary(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         global ARMED
-        if fullname == "astrolabe.cli":
+        if fullname == "astrolabe.cli.main":
             ARMED = True
             emit("cli_entered")
         if fullname.split(".")[0] in HEAVY:

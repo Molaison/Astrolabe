@@ -72,7 +72,7 @@ python examples/01_cpu_reproduce.py --out-dir "$demo_root/result"
 | 新增或修改 loss | [评分扩展步骤](docs/developer_guide.md#extension-score)和 `astrolabe/losses/` | 独立数值参考、缺失值、表达式、缓存失效、保存配置 |
 | 修改搜索、预算或恢复 | [统一控制](docs/developer_guide.md#design-control)和 `astrolabe/design/` | proposal/evaluation 次序、预算、RNG、回执与控制提交 |
 | 修改模型执行或 Score 并行 | [执行边界](docs/developer_guide.md#execution-boundary) | 阶段寿命、私有状态、科学一致性，再测完整运行耗时 |
-| 修改 CLI 或配置 | `astrolabe/cli.py`、`configuration.py`、`argparser.py` | help、dry-run、配置拒绝、保存和重新加载 |
+| 修改 CLI 或配置 | `astrolabe/cli/main.py`、`configuration.py`、`argparser.py` | help、dry-run、配置拒绝、保存和重新加载 |
 | 修改 posthoc | `astrolabe/posthoc/` 和[扩展步骤](docs/developer_guide.md#posthoc-extension) | 实际 DB、CSV 和结构输出，重复执行的结果 |
 
 类型、配置、registry、实现和测试沿用现有目录。

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from astrolabe.launcher import command_words, runtime_command, runtime_profile
+from astrolabe.cli.launcher import command_words, runtime_command, runtime_profile
 
 
 def profile(tmp_path):
@@ -34,7 +34,7 @@ def test_public_astrolabe_cold_route_builds_recipe_before_any_model_load(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from astrolabe import app as app_module
+    from astrolabe.cli import app as app_module
     from astrolabe.config.configuration import load_composed_config
     from astrolabe.core import global_config
     from astrolabe.design.portable_native_builder import PortableNativeRecipe

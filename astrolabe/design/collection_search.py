@@ -402,7 +402,7 @@ def run_collection_search(
     """Run collection control through the public application lifecycle."""
 
     state = policy.initial_state() if initial_state is None else initial_state
-    from astrolabe.app import Astrolabe
+    from astrolabe.cli.app import Astrolabe
 
     from .composition import ControlRun
 

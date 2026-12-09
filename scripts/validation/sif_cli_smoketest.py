@@ -73,7 +73,7 @@ def _option_metadata(parser: argparse.ArgumentParser) -> list[dict[str, Any]]:
 
 
 def _command_manifest() -> dict[str, Any]:
-    from astrolabe import cli
+    from astrolabe.cli import main as cli
 
     root = cli._build_parser()
     nodes: list[dict[str, Any]] = []
@@ -110,7 +110,7 @@ def _command_manifest() -> dict[str, Any]:
 
 
 def _completion_errors(manifest: dict[str, Any]) -> list[str]:
-    from astrolabe.shell_completion import _collect_static_completion_spec
+    from astrolabe.cli.shell_completion import _collect_static_completion_spec
 
     spec = _collect_static_completion_spec()
     errors: list[str] = []

@@ -19,7 +19,7 @@ from typing import Any, List, Optional
 from omegaconf import OmegaConf
 
 from astrolabe.evaluators import backend_catalog
-from astrolabe.dev_wrapper import (
+from astrolabe.cli.dev_wrapper import (
     default_local_env_path_for_config_dir,
     write_astrolabe_python_hint_for_config_dir,
 )

@@ -426,7 +426,7 @@ def load_acceptance_config(out_root: Path | str) -> Any:
 
 
 def _parse_arguments(cfg: Any, out_root: Path) -> Any:
-    from astrolabe.argparser import parse_arguments
+    from astrolabe.cli.argparser import parse_arguments
 
     root = Path(out_root)
     with tempfile.TemporaryDirectory(
@@ -445,7 +445,7 @@ def _parse_arguments(cfg: Any, out_root: Path) -> Any:
 
 
 def _initialize_legacy(args: Any) -> Any:
-    from astrolabe.argparser import set_random_seeds
+    from astrolabe.cli.argparser import set_random_seeds
     from astrolabe.core import global_config
 
     import run as run_module
@@ -1441,7 +1441,7 @@ def run_typed_acceptance(
     """Run or resume one typed acceptance root."""
 
     from astrolabe.core import global_config
-    from astrolabe.app import Astrolabe
+    from astrolabe.cli.app import Astrolabe
     from astrolabe.design.composition import DesignRun
     from astrolabe.design.runtime import Runtime
     from astrolabe.design.types import key_for

@@ -2501,8 +2501,8 @@ def _run_configured_refinement_locked(
     complete candidate assignments, and evaluation artifact paths.
     """
 
-    from astrolabe.app import _load_run_module
-    from astrolabe.argparser import set_random_seeds
+    from astrolabe.cli.app import _load_run_module
+    from astrolabe.cli.argparser import set_random_seeds
     from astrolabe.core.runtime_context import reset_runtime_context, resolve_runtime_context
     from astrolabe.design.branching import BranchingPolicy
     from astrolabe.design.legacy import LegacyContext

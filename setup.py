@@ -54,7 +54,7 @@ setup(
     },
     entry_points={
         "console_scripts": [
-            "astrolabe=astrolabe.launcher:main",
+            "astrolabe=astrolabe.cli.launcher:main",
         ]
     },
 )

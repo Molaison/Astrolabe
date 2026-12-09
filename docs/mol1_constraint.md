@@ -196,8 +196,8 @@ Run from this checkout using the existing Astrolabe interpreter:
 ```bash
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
 export PYTHONHASHSEED=101
-python -m astrolabe.cli run --standalone /absolute/path/mol1_task.yaml --dry-run
-python -m astrolabe.cli run --standalone /absolute/path/mol1_task.yaml
+python -m astrolabe.cli.main run --standalone /absolute/path/mol1_task.yaml --dry-run
+python -m astrolabe.cli.main run --standalone /absolute/path/mol1_task.yaml
 ```
 
 These are invocation examples, not full-pipeline acceptance commands. The

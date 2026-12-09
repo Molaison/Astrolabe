@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from astrolabe import cli_path_options as path_options
+from astrolabe.cli import cli_path_options as path_options
 
 
 _CPU_POSTHOC = {("posthoc", "ph-batch"), ("posthoc", "membrane-composition")}
@@ -305,7 +305,7 @@ def _dispatch_runtime(root, argv):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     try:
         _dispatch_runtime(root, argv)
     except (OSError, ValueError, KeyError) as error:
@@ -318,10 +318,10 @@ def main(argv=None):
         from astrolabe.profiling.cli import main as profile_main
         return profile_main(words[1:])
     try:
-        from astrolabe.cli import main as cli_main
+        from astrolabe.cli.main import main as cli_main
     except ModuleNotFoundError as error:
         if words[:1] == ["setup"] and "--debug" not in argv:
-            from astrolabe.onboarding import setup_from_bootstrap
+            from astrolabe.cli.onboarding import setup_from_bootstrap
 
             return setup_from_bootstrap(words[1:])
         if "--debug" in argv:
@@ -336,7 +336,7 @@ def checkout_main(root, argv):
     root = Path(root).resolve()
     try:
         configured_python = os.getenv("ASTROLABE_PY")
-        from astrolabe.dev_wrapper import resolve_default_astrolabe_python
+        from astrolabe.cli.dev_wrapper import resolve_default_astrolabe_python
 
         python = configured_python
         if python is None:
@@ -365,7 +365,7 @@ def checkout_main(root, argv):
         cwd = Path.cwd()
         env["ASTROLABE_HOST_CWD"] = str(cwd)
         env["ASTROLABE_PATH_MOUNTS"] = json.dumps(_input_mounts(argv, cwd))
-        command = [python, "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); from astrolabe.launcher import main; raise SystemExit(main(sys.argv[1:]))", str(root), *argv]
+        command = [python, "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); from astrolabe.cli.launcher import main; raise SystemExit(main(sys.argv[1:]))", str(root), *argv]
         os.execvpe(python, command, env)
     except (OSError, ValueError, KeyError) as error:
         print(f"astrolabe: runtime setup: {error}", file=sys.stderr)

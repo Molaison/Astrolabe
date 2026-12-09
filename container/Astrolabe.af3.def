@@ -509,7 +509,7 @@ EOF
     else
         python /opt/Astrolabe/scripts/installation/container_runtime.py check --shared-only --root /opt/Astrolabe
     fi
-    python -c 'from astrolabe.app import _load_run_module; _load_run_module()'
+    python -c 'from astrolabe.cli.app import _load_run_module; _load_run_module()'
     python /opt/Astrolabe/scripts/validation/sif_native_cpu_smoketest.py
     added=',{{ GH_ADD_SOFTWARE }},'
     if [ '{{ GH_PARTIAL_RUNTIME }}' = 0 ]; then added=',pyrosetta,ananas,rosetta,'; fi

@@ -7,7 +7,7 @@ import random
 import numpy as np
 import pytest
 
-from astrolabe.app import Astrolabe
+from astrolabe.cli.app import Astrolabe
 from astrolabe.design.composition import ControlRun
 from astrolabe.design.control_journal import ControlCheckpoint, ControlRecovery
 from astrolabe.design.runtime import ContractConflict, OutcomeUnknown, Runtime

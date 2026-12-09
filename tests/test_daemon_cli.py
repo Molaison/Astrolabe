@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from astrolabe import daemon_cli
+from astrolabe.cli import daemon_cli
 from astrolabe.runtime.model_daemon import MAX_FRAME_BYTES, PROTOCOL
 
 
@@ -279,7 +279,7 @@ def _start_service(spec_path: Path, environment: dict[str, str]):
         [
             sys.executable,
             "-m",
-            "astrolabe.daemon_cli",
+            "astrolabe.cli.daemon_cli",
             "daemon",
             "serve",
             "--spec",
@@ -302,7 +302,7 @@ def _run_daemon_cli(*arguments: str, environment: dict[str, str]) -> dict:
         [
             sys.executable,
             "-m",
-            "astrolabe.daemon_cli",
+            "astrolabe.cli.daemon_cli",
             "daemon",
             *arguments,
             "--json",

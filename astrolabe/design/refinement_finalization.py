@@ -432,7 +432,7 @@ def _validate(source, output, connection):
                  layout.journal_path):
         proofs[str(path)] = _sha256(path)
     # Record the actual exporting code, separately from historical run provenance.
-    tool_files = [Path(__file__), Path(__file__).parents[1] / "cli.py"]
+    tool_files = [Path(__file__), Path(__file__).parents[1] / "cli" / "main.py"]
     tool_files += [Path(__file__).with_name(name + ".py") for name in (
         "branching", "branch_types", "store", "native_refinement",
         "native_scores", "refinement_worker", "configured_refinement", "control_journal")]

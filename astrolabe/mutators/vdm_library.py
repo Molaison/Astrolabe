@@ -354,7 +354,7 @@ def run(args):
 
 
 def main():
-    from astrolabe.vdm_library_cli import add_arguments
+    from astrolabe.cli.vdm_library_cli import add_arguments
 
     parser = add_arguments(argparse.ArgumentParser(description=__doc__))
     try:
