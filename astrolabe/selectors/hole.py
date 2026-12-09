@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Mapping, Sequence
 
@@ -20,7 +21,12 @@ from astrolabe.selectors.base import PositionSelector
 from astrolabe.structure_processors.hole_scan import bound_selector_scan
 from astrolabe.selectors.selection import SelectionContext
 from astrolabe.selectors.spec import SAMPLE
-from astrolabe.selectors.utils import resolve_selector_runtime
+from astrolabe.selectors.utils import (
+    SelectorRuntimeContext,
+    bind_selector_runtime_context,
+    resolve_selector_runtime,
+    unwrap_selector_runtime_context,
+)
 
 _VDW_BY_ELEMENT = {
     "C": 1.85,
@@ -121,45 +127,67 @@ class _HolePositionSelector(PositionSelector):
             if chain.polymer_type == "p" and chain.sequence is not None:
                 chains_by_complex[chain.complex].append(chain)
 
+        raw_runtime = (
+            self.runtime_context
+            if self.runtime_context is not None
+            else getattr(context, "runtime_context", None)
+        )
+        bound_runtime = unwrap_selector_runtime_context(raw_runtime)
+
         masks = {}
-        for name, chains in chains_by_complex.items():
-            path, pose = paths.get(name), poses.get(name)
-            if path is None and pose is None:
-                raise ValueError(f"HOLE selector has no coordinates for complex {name!r}")
-            scan_dir, aligned_path = bound_selector_scan(
-                _channel_hole_output_dir(name),
-                coordinate_source=context._coordinate_source(name) if path is not None else None,
-                pose=pose,
-                reference_structure_path=self.reference_structure_path,
-                reference_spheres_path=self.reference_spheres_path,
-                alignment_chains=self.alignment_chains,
-                radius_gate_path_len_threshold=self.radius_gate_path_len_threshold,
-                hole_executable=self.hole_executable,
-                hole_radius_file=self.hole_radius_file,
-            )
-            summary = scan_dir / "scan_summary.tsv"
-            metrics = channel_hole_metrics_from_scan_rows(
-                load_channel_scan_summary(summary),
-                radius_gate_path_len_threshold=self.radius_gate_path_len_threshold,
-            )
-            prefix = "best_channel" if self.scan_kind == "best_channel" else "max_geometric_channel"
-            scan_id = str(metrics.get(f"{prefix}_scan_id", "")).strip()
-            if not scan_id:
-                raise ValueError(f"HOLE selector could not resolve {self.scan_kind} scan from {summary}")
-            spheres_path = scan_dir / scan_id / f"{scan_id}_spheres.pdb"
-            centers, radii = _load_reference_spheres(spheres_path)
-            min_radius = float(metrics.get(f"{prefix}_min_radius", 0.0) or 0.0)
-            model = PDBParser(QUIET=True).get_structure("aligned", str(aligned_path))[0]
-            for chain in chains:
-                if chain.name not in model:
-                    raise ValueError(f"Aligned HOLE coordinates are missing physical chain {chain.key}")
-                residues = _polymer_residues(model[chain.name])
-                if len(residues) != len(chain.sequence):
-                    raise ValueError(
-                        f"Aligned HOLE chain {chain.key} has {len(residues)} residues; "
-                        f"expected {len(chain.sequence)} sequence positions"
+        with bind_selector_runtime_context(raw_runtime):
+            for name, chains in chains_by_complex.items():
+                path, pose = paths.get(name), poses.get(name)
+                if path is None and pose is None:
+                    raise ValueError(f"HOLE selector has no coordinates for complex {name!r}")
+                if (
+                    isinstance(raw_runtime, SelectorRuntimeContext)
+                    and bound_runtime is None
+                    and raw_runtime.out_dir is not None
+                ):
+                    step_dir = (
+                        Path(raw_runtime.out_dir).expanduser().resolve()
+                        / "raw_model_results"
+                        / "channel_hole"
+                        / f"step_{int(raw_runtime.step or 0):03d}_{name}"
                     )
-                masks[chain.key] = self._chain_mask(residues, centers, radii, min_radius)
+                else:
+                    step_dir = _channel_hole_output_dir(name, runtime_context=bound_runtime)
+                scan_dir, aligned_path = bound_selector_scan(
+                    step_dir,
+                    coordinate_source=context._coordinate_source(name) if path is not None else None,
+                    pose=pose,
+                    reference_structure_path=self.reference_structure_path,
+                    reference_spheres_path=self.reference_spheres_path,
+                    alignment_chains=self.alignment_chains,
+                    radius_gate_path_len_threshold=self.radius_gate_path_len_threshold,
+                    hole_executable=self.hole_executable,
+                    hole_radius_file=self.hole_radius_file,
+                    runtime_context=bound_runtime,
+                )
+                summary = scan_dir / "scan_summary.tsv"
+                metrics = channel_hole_metrics_from_scan_rows(
+                    load_channel_scan_summary(summary),
+                    radius_gate_path_len_threshold=self.radius_gate_path_len_threshold,
+                )
+                prefix = "best_channel" if self.scan_kind == "best_channel" else "max_geometric_channel"
+                scan_id = str(metrics.get(f"{prefix}_scan_id", "")).strip()
+                if not scan_id:
+                    raise ValueError(f"HOLE selector could not resolve {self.scan_kind} scan from {summary}")
+                spheres_path = scan_dir / scan_id / f"{scan_id}_spheres.pdb"
+                centers, radii = _load_reference_spheres(spheres_path)
+                min_radius = float(metrics.get(f"{prefix}_min_radius", 0.0) or 0.0)
+                model = PDBParser(QUIET=True).get_structure("aligned", str(aligned_path))[0]
+                for chain in chains:
+                    if chain.name not in model:
+                        raise ValueError(f"Aligned HOLE coordinates are missing physical chain {chain.key}")
+                    residues = _polymer_residues(model[chain.name])
+                    if len(residues) != len(chain.sequence):
+                        raise ValueError(
+                            f"Aligned HOLE chain {chain.key} has {len(residues)} residues; "
+                            f"expected {len(chain.sequence)} sequence positions"
+                        )
+                    masks[chain.key] = self._chain_mask(residues, centers, radii, min_radius)
         return masks
 
 

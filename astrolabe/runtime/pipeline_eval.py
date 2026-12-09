@@ -1,10 +1,8 @@
 """Evaluation orchestration, work-item scheduling, observability, and initial loading helpers."""
 from __future__ import annotations
 
-from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar, copy_context
+from contextvars import copy_context
 from dataclasses import dataclass, fields
 import json
 import logging
@@ -18,7 +16,6 @@ from uuid import uuid4
 from astrolabe.core.folding_input import snapshot_folding_inputs
 from astrolabe.core.runtime_context import (
     resolve_runtime_context,
-    use_runtime_context,
 )
 from astrolabe.design.native_flow import native_phase
 from astrolabe.evaluators.contract import EvaluationRequest
@@ -53,9 +50,17 @@ from astrolabe.runtime.pipeline_outputs import (
     _should_evaluate_oligomers_incrementally as _outputs_should_evaluate_oligomers_incrementally,
     apply_post_eval_hooks,
     ensure_evaluation_complex_poses,
+    evaluation_result_needs_complex_poses,
     finalize_evaluation_result,
     init_pyrosetta_runtime,
     needs_sample_loss_evidence,
+)
+from astrolabe.runtime.pipeline_setup import (
+    _ACTIVE_PIPELINE_HOOKS,
+    _context_scope,
+    _hook,
+    _hooks_scope,
+    _resolve_hooks,
 )
 from astrolabe.runtime.runtime_support import ordered_cpu_overlap
 from astrolabe.utils.base import (
@@ -67,37 +72,8 @@ from astrolabe.utils.log_events import event_span, log_event
 
 logger = logging.getLogger(__name__)
 
-_ACTIVE_EVAL_HOOKS: ContextVar[Any] = ContextVar("astrolabe_active_eval_hooks", default=None)
-
-
-def _context_scope(runtime_context):
-    if runtime_context is None:
-        return nullcontext()
-    return use_runtime_context(resolve_runtime_context(runtime_context))
-
-
-@contextmanager
-def _hooks_scope(hooks):
-    if hooks is None:
-        yield
-        return
-    token = _ACTIVE_EVAL_HOOKS.set(hooks)
-    try:
-        yield
-    finally:
-        _ACTIVE_EVAL_HOOKS.reset(token)
-
-
-def _resolve_hooks(hooks):
-    return _ACTIVE_EVAL_HOOKS.get() if hooks is None else hooks
-
-
-def _hook(hooks: Any, name: str, default: Any) -> Any:
-    if hooks is None:
-        return default
-    if isinstance(hooks, Mapping):
-        return hooks.get(name, default)
-    return getattr(hooks, name, default)
+# Unified canonical pipeline hook ContextVar shared with pipeline_setup and pipeline_driver.
+_ACTIVE_EVAL_HOOKS = _ACTIVE_PIPELINE_HOOKS
 
 
 def _ensure_evaluation_complex_poses(
@@ -111,12 +87,20 @@ def _ensure_evaluation_complex_poses(
     active_hooks = _resolve_hooks(hooks)
     init_fn = _hook(active_hooks, "_init_pyrosetta_runtime", init_pyrosetta_runtime)
     poses_cls = _hook(active_hooks, "ComplexPoses", ComplexPoses)
+    needs_fn = _hook(
+        active_hooks,
+        "_evaluation_result_needs_complex_poses",
+        evaluation_result_needs_complex_poses,
+    )
     return ensure_evaluation_complex_poses(
         args,
         evaluation_result,
         loss_computer,
         init_pyrosetta_fn=None if init_fn is init_pyrosetta_runtime else init_fn,
         complex_poses_cls=poses_cls,
+        needs_complex_poses_fn=(
+            None if needs_fn is evaluation_result_needs_complex_poses else needs_fn
+        ),
         runtime_context=runtime_context,
     )
 

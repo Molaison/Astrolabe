@@ -9,7 +9,10 @@ from typing import Any
 
 from omegaconf import OmegaConf
 
-from astrolabe.core.runtime_context import resolve_runtime_context
+from astrolabe.core.runtime_context import (
+    bind_runtime_context,
+    resolve_runtime_context,
+)
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.initializers.base import Initializer, InitializerResult
 from astrolabe.initializers.mapping import (
@@ -63,7 +66,7 @@ class StructureSequenceInitializer(Initializer):
         self.mode = str(mode)
         self.args = args
         self.segment_plan = segment_plan
-        self._runtime_context = runtime_context
+        self._runtime_context = resolve_runtime_context(runtime_context)
         self.output_dir = (
             Path(args.out_dir) / "structures" / f"{self.mode}_initializer"
         )
@@ -105,7 +108,8 @@ class StructureSequenceInitializer(Initializer):
         self.allow_partial_mapping = bool(
             self.mode_config.get("allow_partial_mapping", False)
         )
-        self._validate_segment_plan()
+        with bind_runtime_context(self._runtime_context):
+            self._validate_segment_plan()
 
     def _normalize_chain_map(self, raw_value: Any) -> dict[str, ChainMapEntry]:
         raw = to_plain(raw_value)
@@ -347,83 +351,85 @@ class StructureSequenceInitializer(Initializer):
         pass
 
     def apply(self) -> InitializerResult:
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        prepared = self.prepare_structure()
-        mappings = self._resolve_chain_mappings(prepared.path)
-        design_features = self._sequence_design_features(mappings)
-        if self.sequence_designer is not None:
-            sequences_by_chain = self.sequence_designer.design_initial_sequences(
-                structure_path=prepared.path, **design_features,
-            )
-        else:
-            # RFD3 native sequence head and coordinates are one generated sample.
-            residues = load_structure_residues(prepared.path)
-            sequences_by_chain = {chain: "".join(residue.amino_acid for residue in chain_residues)
-                                  for chain, chain_residues in residues.items()}
-            protomers = resolve_runtime_context(self._runtime_context).protomers
-            for mapping in mappings:
-                protomer = protomers[mapping.protomer]
-                mutable = self._mutable_positions(mapping.protomer)
-                for structure_index, position in zip(mapping.structure_indices, mapping.protomer_positions, strict=True):
-                    if position not in mutable and sequences_by_chain[mapping.structure_chain][structure_index] != protomer.sequence[position]:
-                        raise ValueError(f"RFD3 changed a fixed/context residue at {mapping.protomer}:{position + 1}; no sequence fallback")
-        initialized_sequences = self._apply_sequences(sequences_by_chain, mappings)
+        with bind_runtime_context(self._runtime_context) as ctx:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            prepared = self.prepare_structure()
+            mappings = self._resolve_chain_mappings(prepared.path)
+            design_features = self._sequence_design_features(mappings)
+            if self.sequence_designer is not None:
+                sequences_by_chain = self.sequence_designer.design_initial_sequences(
+                    structure_path=prepared.path, **design_features,
+                )
+            else:
+                # RFD3 native sequence head and coordinates are one generated sample.
+                residues = load_structure_residues(prepared.path)
+                sequences_by_chain = {chain: "".join(residue.amino_acid for residue in chain_residues)
+                                      for chain, chain_residues in residues.items()}
+                protomers = ctx.protomers
+                for mapping in mappings:
+                    protomer = protomers[mapping.protomer]
+                    mutable = self._mutable_positions(mapping.protomer)
+                    for structure_index, position in zip(mapping.structure_indices, mapping.protomer_positions, strict=True):
+                        if position not in mutable and sequences_by_chain[mapping.structure_chain][structure_index] != protomer.sequence[position]:
+                            raise ValueError(f"RFD3 changed a fixed/context residue at {mapping.protomer}:{position + 1}; no sequence fallback")
+            initialized_sequences = self._apply_sequences(sequences_by_chain, mappings)
 
-        manifest_path = self.output_dir / "initializer_manifest.json"
-        manifest_path.write_text(
-            json.dumps(
-                {
-                    "mode": self.mode,
-                    "sequence_designer": self.sequence_designer_alias,
-                    "chain_map": self.chain_map,
-                    "resolved_chain_map": [
-                        {
-                            "structure_chain": mapping.structure_chain,
-                            "protomer": mapping.protomer,
-                            "structure_residues": list(mapping.residue_ids),
-                            "protomer_positions": [
-                                position + 1 for position in mapping.protomer_positions
-                            ],
-                            "context_only": mapping.context_only,
-                        }
-                        for mapping in mappings
-                    ],
-                    "selected_structure": str(prepared.path),
-                    "structure": prepared.details,
-                    "sequence_design": design_features,
-                    "native_mutator_sample_index": 0 if self.sequence_designer is not None else None,
-                    "mutable_position_count": len(design_features["redesigned_residues"].split()),
-                    "designed_sequences_by_chain": sequences_by_chain,
-                    "initialized_sequences": initialized_sequences,
-                },
-                indent=2,
+            manifest_path = self.output_dir / "initializer_manifest.json"
+            manifest_path.write_text(
+                json.dumps(
+                    {
+                        "mode": self.mode,
+                        "sequence_designer": self.sequence_designer_alias,
+                        "chain_map": self.chain_map,
+                        "resolved_chain_map": [
+                            {
+                                "structure_chain": mapping.structure_chain,
+                                "protomer": mapping.protomer,
+                                "structure_residues": list(mapping.residue_ids),
+                                "protomer_positions": [
+                                    position + 1 for position in mapping.protomer_positions
+                                ],
+                                "context_only": mapping.context_only,
+                            }
+                            for mapping in mappings
+                        ],
+                        "selected_structure": str(prepared.path),
+                        "structure": prepared.details,
+                        "sequence_design": design_features,
+                        "native_mutator_sample_index": 0 if self.sequence_designer is not None else None,
+                        "mutable_position_count": len(design_features["redesigned_residues"].split()),
+                        "designed_sequences_by_chain": sequences_by_chain,
+                        "initialized_sequences": initialized_sequences,
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
             )
-            + "\n",
-            encoding="utf-8",
-        )
-        return InitializerResult(
-            mode="generator" if self.mode == "rfd3" else "from_mutator",
-            sequences=initialized_sequences,
-            structure_path=prepared.path,
-            manifest_path=manifest_path,
-        )
+            return InitializerResult(
+                mode="generator" if self.mode == "rfd3" else "from_mutator",
+                sequences=initialized_sequences,
+                structure_path=prepared.path,
+                manifest_path=manifest_path,
+            )
 
 
 class ExistingStructureInitializer(StructureSequenceInitializer):
     def __init__(self, *, args, mutators, segment_plan, runtime_context: Any = None):
-        reference = resolve_runtime_context(
-            runtime_context
-        ).initializer_state.structure_references.resolve(args.initializer.structure)
-        super().__init__(
-            mode="from_mutator",
-            args=args,
-            mutators=mutators,
-            segment_plan=segment_plan,
-            mode_config={"chain_map": reference.chain_map},
-            runtime_context=runtime_context,
-        )
-        self.reference = reference
-        self.source_path = reference.mutator_path
+        with bind_runtime_context(runtime_context) as ctx:
+            reference = ctx.initializer_state.structure_references.resolve(
+                args.initializer.structure
+            )
+            super().__init__(
+                mode="from_mutator",
+                args=args,
+                mutators=mutators,
+                segment_plan=segment_plan,
+                mode_config={"chain_map": reference.chain_map},
+                runtime_context=ctx,
+            )
+            self.reference = reference
+            self.source_path = reference.mutator_path
 
     def prepare_structure(self) -> PreparedStructure:
         # Keep the registered source and its author chain/residue identities.

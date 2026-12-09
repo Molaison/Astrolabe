@@ -8,10 +8,31 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import sys
 from types import ModuleType
+import weakref
 
 from astrolabe.core.runtime_owners import OWNER_NAMES, RuntimeState, create_run_owners
 
 _current_state = RuntimeState()
+_superseded_states: weakref.WeakSet[RuntimeState] = weakref.WeakSet()
+_active_state_resolver = None
+
+
+def set_active_state_resolver(resolver) -> None:
+    global _active_state_resolver
+    _active_state_resolver = resolver
+
+
+def active_state() -> RuntimeState:
+    resolver = _active_state_resolver
+    if resolver is not None:
+        scoped = resolver()
+        if isinstance(scoped, RuntimeState):
+            return scoped
+    return _current_state
+
+
+def is_global_state(state: RuntimeState) -> bool:
+    return state is _current_state or state in _superseded_states
 
 
 @dataclass(frozen=True)
@@ -25,9 +46,10 @@ class RuntimeContext:
         return self.state.run_id
 
     def require_current(self) -> None:
-        if self.state is not _current_state:
+        current = active_state()
+        if self.state in _superseded_states or self.state is not current:
             raise RuntimeError(
-                f"Runtime context {self.run_id} is not the active run {_current_state.run_id}"
+                f"Runtime context {self.run_id} is not the active run {current.run_id}"
             )
 
     def get_owner(self, name: str):
@@ -93,6 +115,7 @@ def register_owner(name: str, owner) -> None:
 def reset() -> None:
     """Start a fresh run without changing previously issued contexts."""
     global _current_state
+    _superseded_states.add(_current_state)
     _current_state = RuntimeState()
 
 

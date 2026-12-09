@@ -23,8 +23,9 @@ from astrolabe.design.collection import Job, JobResult
 from astrolabe.design.fixed_list import FixedTask, run_fixed_task_list
 from astrolabe.runtime.process_lifetime import spawn_managed_process
 from astrolabe.core.runtime_context import (
+    bind_runtime_context,
+    isolated_runtime_context,
     reset_runtime_context,
-    resolve_runtime_context,
 )
 from astrolabe.core.binding_site import has_binding_site_config
 from astrolabe.core.nonstandard_residues import (
@@ -877,17 +878,18 @@ def _build_protomers(
     homologies: Mapping[str, Any],
     runtime_context: Any = None,
 ) -> None:
-    design_state = resolve_runtime_context(runtime_context).design_state
-    for proto, seq in seqs.items():
-        protomer = Protomer(
-            proto,
-            seq,
-            types.get(proto, "protein"),
-            homologies.get(proto),
-        )
-        design_state.protomers[proto] = protomer
-        if protomer.type in (ProtomerTypes.PROTEIN, ProtomerTypes.RNA, ProtomerTypes.DNA):
-            design_state.mutable_protomers[proto] = protomer
+    with bind_runtime_context(runtime_context) as ctx:
+        design_state = ctx.design_state
+        for proto, seq in seqs.items():
+            protomer = Protomer(
+                proto,
+                seq,
+                types.get(proto, "protein"),
+                homologies.get(proto),
+            )
+            design_state.protomers[proto] = protomer
+            if protomer.type in (ProtomerTypes.PROTEIN, ProtomerTypes.RNA, ProtomerTypes.DNA):
+                design_state.mutable_protomers[proto] = protomer
 
 
 def _load_eval_subcfg(cfg: Any, key: str, *, for_setup=False) -> Dict[str, Any]:
@@ -2260,185 +2262,189 @@ def run_refold(
         if not isinstance(payload, _RefoldSlotJob):
             raise TypeError("fixed refold slot job has the wrong payload")
         try:
-            if payload.backend == "protenix":
-                tmp_out = payload.dst_run_dir / "_refold_tmp_protenix"
-                ctx = _init_refold_global_config(
-                    out_dir=tmp_out,
-                    **payload.runtime_overrides,
-                    **payload.input_context,
-                )
-                _build_protomers(
-                    seqs=payload.seqs,
-                    types=payload.types,
-                    homologies=payload.homologies,
-                    runtime_context=ctx,
-                )
-                ctx.current_run_state.step = payload.step
-                inputs = construct_standard_input([payload.oligo], seed=payload.seed)
-                cache_key = _refold_backend_resource_key(
-                    item=payload.item,
-                    backend="protenix",
-                    config_yaml=config_yaml,
-                )
-                evals = evaluator_cache.get(cache_key)
-                if evals is None:
-                    evaluator_payload = _refold_evaluator_config("protenix", payload.selected_config, payload.cfg)
-                    evals = construct_evaluators(
-                        OmegaConf.create(evaluator_payload),
-                        payload.dst_run_dir / "raw_model_results",
-                        oligo_names=[payload.oligo],
+            with isolated_runtime_context() as slot_ctx:
+                if payload.backend == "protenix":
+                    tmp_out = payload.dst_run_dir / "_refold_tmp_protenix"
+                    ctx = _init_refold_global_config(
+                        out_dir=tmp_out,
+                        runtime_context=slot_ctx,
+                        **payload.runtime_overrides,
+                        **payload.input_context,
                     )
-                    evaluator_cache[cache_key] = evals
-                    evaluator_cache_misses += 1
-                else:
-                    evaluator_cache_hits += 1
-                _retarget_refold_evaluators(
-                    evals=evals,
-                    backend="protenix",
-                    dst_run_dir=payload.dst_run_dir,
-                )
-                _, sample_evidence = evaluate_refold_samples(
-                    evals["Protenix"], inputs, slot=_target_slot(payload), identity=payload.identity,
-                )
-                if not keep_protenix_structures:
-                    shutil.rmtree(str(tmp_out), ignore_errors=True)
-                outcome = _RefoldSlotOutcome(
-                    item_index=payload.item_index,
-                    backend="protenix",
-                    outcome="ran",
-                    source_note=admission_source_notes.get(job.job_id),
-                    sample_evidence=sample_evidence,
-                )
-            elif payload.backend == "af3":
-                ctx = _init_refold_global_config(
-                    out_dir=payload.dst_run_dir,
-                    **payload.runtime_overrides,
-                    **payload.input_context,
-                )
-                _build_protomers(
-                    seqs=payload.seqs,
-                    types=payload.types,
-                    homologies=payload.homologies,
-                    runtime_context=ctx,
-                )
-                ctx.current_run_state.step = payload.step
-                inputs = construct_standard_input([payload.oligo], seed=payload.seed)
-                cache_key = _refold_backend_resource_key(
-                    item=payload.item,
-                    backend="af3",
-                    config_yaml=config_yaml,
-                )
-                evals = evaluator_cache.get(cache_key)
-                if evals is None:
-                    evaluator_conf = OmegaConf.create(
-                        _refold_evaluator_config("af3", payload.selected_config, payload.cfg)
+                    _build_protomers(
+                        seqs=payload.seqs,
+                        types=payload.types,
+                        homologies=payload.homologies,
+                        runtime_context=ctx,
                     )
-                    evals = construct_evaluators(
-                        evaluator_conf,
-                        payload.dst_run_dir / "raw_model_results",
-                        oligo_names=[payload.oligo],
+                    ctx.current_run_state.step = payload.step
+                    inputs = construct_standard_input([payload.oligo], seed=payload.seed)
+                    cache_key = _refold_backend_resource_key(
+                        item=payload.item,
+                        backend="protenix",
+                        config_yaml=config_yaml,
                     )
-                    evaluator_cache[cache_key] = evals
-                    evaluator_cache_misses += 1
-                else:
-                    evaluator_cache_hits += 1
-                _retarget_refold_evaluators(
-                    evals=evals,
-                    backend="af3",
-                    dst_run_dir=payload.dst_run_dir,
-                )
-                std_scores, sample_evidence = evaluate_refold_samples(
-                    evals["Alphafold3"], inputs, slot=_target_slot(payload), identity=payload.identity,
-                )
-                metrics: Dict[str, Any] = {
-                    "src_run_dir": str(payload.item.get("src_run_dir", "")),
-                }
-                try:
-                    iptm = None
-                    ptm = None
-                    plddt = None
-                    if getattr(std_scores, "iptm", None) and payload.oligo in std_scores.iptm:
-                        iptm = std_scores.iptm[payload.oligo][0]
-                    if getattr(std_scores, "ptm", None) and payload.oligo in std_scores.ptm:
-                        ptm = std_scores.ptm[payload.oligo][0]
-                    if getattr(std_scores, "plddt", None) and payload.oligo in std_scores.plddt:
-                        plddt = std_scores.plddt[payload.oligo][0]
-                    if iptm is not None:
-                        metrics["AB.iptm"] = float(iptm)
-                        metrics["iptm"] = float(iptm)
-                        metrics["af3_iptm"] = float(iptm)
-                    if ptm is not None:
-                        metrics["AB.ptm"] = float(ptm)
-                        metrics["ptm"] = float(ptm)
-                        metrics["af3_ptm"] = float(ptm)
-                    if plddt is not None:
-                        metrics["AB.plddt"] = float(plddt)
-                        metrics["plddt"] = float(plddt)
-                        metrics["af3_plddt"] = float(plddt)
-                except Exception:
-                    pass
-                outcome = _RefoldSlotOutcome(
-                    item_index=payload.item_index,
-                    backend="af3",
-                    outcome="ran",
-                    source_note=admission_source_notes.get(job.job_id),
-                    metrics=metrics,
-                    sample_evidence=sample_evidence,
-                )
-            else:
-                if core_work is None:
-                    core_work = tempfile.TemporaryDirectory(prefix="astrolabe-refold-core-workers-")
-                resource_key = _refold_backend_resource_key(
-                    item=payload.item, backend=payload.backend, config_yaml=config_yaml,
-                )
-                cache_key = (*resource_key, payload.dst_run_dir, payload.oligo)
-                evals = evaluator_cache.get(cache_key)
-                if evals is None:
-                    scratch = Path(tempfile.mkdtemp(dir=core_work.name))
-                    (scratch / "sequences").mkdir()
-                else:
-                    evals, scratch = evals
-                ctx = _init_refold_global_config(
-                    out_dir=scratch,
-                    **payload.runtime_overrides,
-                    **payload.input_context,
-                )
-                _build_protomers(
-                    seqs=payload.seqs,
-                    types=payload.types,
-                    homologies=payload.homologies,
-                    runtime_context=ctx,
-                )
-                ctx.current_run_state.step = payload.step
-                inputs = construct_standard_input([payload.oligo], seed=payload.seed)
-                if evals is None:
-                    evaluator_config = _refold_evaluator_config(payload.backend, payload.selected_config, payload.cfg)
-                    evals = construct_evaluators(
-                        OmegaConf.create(evaluator_config),
-                        scratch / "raw_model_results",
-                        oligo_names=[payload.oligo],
-                        resource_owner=core_resources,
+                    evals = evaluator_cache.get(cache_key)
+                    if evals is None:
+                        evaluator_payload = _refold_evaluator_config("protenix", payload.selected_config, payload.cfg)
+                        evals = construct_evaluators(
+                            OmegaConf.create(evaluator_payload),
+                            payload.dst_run_dir / "raw_model_results",
+                            oligo_names=[payload.oligo],
+                        )
+                        evaluator_cache[cache_key] = evals
+                        evaluator_cache_misses += 1
+                    else:
+                        evaluator_cache_hits += 1
+                    _retarget_refold_evaluators(
+                        evals=evals,
+                        backend="protenix",
+                        dst_run_dir=payload.dst_run_dir,
                     )
-                    evaluator_cache[cache_key] = (evals, scratch)
-                    evaluator_cache_misses += 1
+                    _, sample_evidence = evaluate_refold_samples(
+                        evals["Protenix"], inputs, slot=_target_slot(payload), identity=payload.identity,
+                    )
+                    if not keep_protenix_structures:
+                        shutil.rmtree(str(tmp_out), ignore_errors=True)
+                    outcome = _RefoldSlotOutcome(
+                        item_index=payload.item_index,
+                        backend="protenix",
+                        outcome="ran",
+                        source_note=admission_source_notes.get(job.job_id),
+                        sample_evidence=sample_evidence,
+                    )
+                elif payload.backend == "af3":
+                    ctx = _init_refold_global_config(
+                        out_dir=payload.dst_run_dir,
+                        runtime_context=slot_ctx,
+                        **payload.runtime_overrides,
+                        **payload.input_context,
+                    )
+                    _build_protomers(
+                        seqs=payload.seqs,
+                        types=payload.types,
+                        homologies=payload.homologies,
+                        runtime_context=ctx,
+                    )
+                    ctx.current_run_state.step = payload.step
+                    inputs = construct_standard_input([payload.oligo], seed=payload.seed)
+                    cache_key = _refold_backend_resource_key(
+                        item=payload.item,
+                        backend="af3",
+                        config_yaml=config_yaml,
+                    )
+                    evals = evaluator_cache.get(cache_key)
+                    if evals is None:
+                        evaluator_conf = OmegaConf.create(
+                            _refold_evaluator_config("af3", payload.selected_config, payload.cfg)
+                        )
+                        evals = construct_evaluators(
+                            evaluator_conf,
+                            payload.dst_run_dir / "raw_model_results",
+                            oligo_names=[payload.oligo],
+                        )
+                        evaluator_cache[cache_key] = evals
+                        evaluator_cache_misses += 1
+                    else:
+                        evaluator_cache_hits += 1
+                    _retarget_refold_evaluators(
+                        evals=evals,
+                        backend="af3",
+                        dst_run_dir=payload.dst_run_dir,
+                    )
+                    std_scores, sample_evidence = evaluate_refold_samples(
+                        evals["Alphafold3"], inputs, slot=_target_slot(payload), identity=payload.identity,
+                    )
+                    metrics: Dict[str, Any] = {
+                        "src_run_dir": str(payload.item.get("src_run_dir", "")),
+                    }
+                    try:
+                        iptm = None
+                        ptm = None
+                        plddt = None
+                        if getattr(std_scores, "iptm", None) and payload.oligo in std_scores.iptm:
+                            iptm = std_scores.iptm[payload.oligo][0]
+                        if getattr(std_scores, "ptm", None) and payload.oligo in std_scores.ptm:
+                            ptm = std_scores.ptm[payload.oligo][0]
+                        if getattr(std_scores, "plddt", None) and payload.oligo in std_scores.plddt:
+                            plddt = std_scores.plddt[payload.oligo][0]
+                        if iptm is not None:
+                            metrics["AB.iptm"] = float(iptm)
+                            metrics["iptm"] = float(iptm)
+                            metrics["af3_iptm"] = float(iptm)
+                        if ptm is not None:
+                            metrics["AB.ptm"] = float(ptm)
+                            metrics["ptm"] = float(ptm)
+                            metrics["af3_ptm"] = float(ptm)
+                        if plddt is not None:
+                            metrics["AB.plddt"] = float(plddt)
+                            metrics["plddt"] = float(plddt)
+                            metrics["af3_plddt"] = float(plddt)
+                    except Exception:
+                        pass
+                    outcome = _RefoldSlotOutcome(
+                        item_index=payload.item_index,
+                        backend="af3",
+                        outcome="ran",
+                        source_note=admission_source_notes.get(job.job_id),
+                        metrics=metrics,
+                        sample_evidence=sample_evidence,
+                    )
                 else:
-                    evaluator_cache_hits += 1
-                sample_evidence = evaluate_core_refold(
-                    evals[payload.backend], inputs,
-                    runtime_config={"raw_model_results_dir": str(scratch / "raw_model_results")},
-                    slot=_target_slot(payload),
-                    identity=payload.identity,
+                    if core_work is None:
+                        core_work = tempfile.TemporaryDirectory(prefix="astrolabe-refold-core-workers-")
+                    resource_key = _refold_backend_resource_key(
+                        item=payload.item, backend=payload.backend, config_yaml=config_yaml,
+                    )
+                    cache_key = (*resource_key, payload.dst_run_dir, payload.oligo)
+                    evals = evaluator_cache.get(cache_key)
+                    if evals is None:
+                        scratch = Path(tempfile.mkdtemp(dir=core_work.name))
+                        (scratch / "sequences").mkdir()
+                    else:
+                        evals, scratch = evals
+                    ctx = _init_refold_global_config(
+                        out_dir=scratch,
+                        runtime_context=slot_ctx,
+                        **payload.runtime_overrides,
+                        **payload.input_context,
+                    )
+                    _build_protomers(
+                        seqs=payload.seqs,
+                        types=payload.types,
+                        homologies=payload.homologies,
+                        runtime_context=ctx,
+                    )
+                    ctx.current_run_state.step = payload.step
+                    inputs = construct_standard_input([payload.oligo], seed=payload.seed)
+                    if evals is None:
+                        evaluator_config = _refold_evaluator_config(payload.backend, payload.selected_config, payload.cfg)
+                        evals = construct_evaluators(
+                            OmegaConf.create(evaluator_config),
+                            scratch / "raw_model_results",
+                            oligo_names=[payload.oligo],
+                            resource_owner=core_resources,
+                        )
+                        evaluator_cache[cache_key] = (evals, scratch)
+                        evaluator_cache_misses += 1
+                    else:
+                        evaluator_cache_hits += 1
+                    sample_evidence = evaluate_core_refold(
+                        evals[payload.backend], inputs,
+                        runtime_config={"raw_model_results_dir": str(scratch / "raw_model_results")},
+                        slot=_target_slot(payload),
+                        identity=payload.identity,
+                    )
+                    outcome = _RefoldSlotOutcome(
+                        item_index=payload.item_index, backend=payload.backend, outcome="ran",
+                        source_note=admission_source_notes.get(job.job_id), sample_evidence=sample_evidence,
+                    )
+                return JobResult(
+                    job=job,
+                    status="completed",
+                    score=0.0,
+                    payload=outcome,
                 )
-                outcome = _RefoldSlotOutcome(
-                    item_index=payload.item_index, backend=payload.backend, outcome="ran",
-                    source_note=admission_source_notes.get(job.job_id), sample_evidence=sample_evidence,
-                )
-            return JobResult(
-                job=job,
-                status="completed",
-                score=0.0,
-                payload=outcome,
-            )
         except BaseException as exc:
             raw_errors[job.job_id] = exc
             raise

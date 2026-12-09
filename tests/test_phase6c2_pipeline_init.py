@@ -68,7 +68,11 @@ class _FakeProtomer:
         self._segment.sequence = "".join(chars)
 
     def add_locked_positions(self, positions) -> None:
-        self.locked_positions.update(int(p) for p in positions)
+        for pos in positions:
+            idx = int(pos)
+            self.locked_positions.add(idx)
+            if 0 <= idx < len(self.mutable_mask):
+                self.mutable_mask[idx] = False
 
 
 def _isolated_context() -> ActiveRuntimeContext:
@@ -232,7 +236,7 @@ def test_apply_cyclization_and_sequence_initializers_use_explicit_runtime_contex
         }
     )
     pipeline_init._apply_mask_mix_initializer(args_mask, runtime_context=ctx)
-    assert seg.sequence == "XXXXX"
+    assert seg.sequence == "CXXXC"
 
     seg.initialized_from_random = True
     args_pssm = OmegaConf.create(
@@ -247,7 +251,7 @@ def test_apply_cyclization_and_sequence_initializers_use_explicit_runtime_contex
         }
     )
     pipeline_init._apply_pssm_initializer(args_pssm, runtime_context=ctx)
-    assert seg.sequence == "WWWWW"
+    assert seg.sequence == "CWWWC"
 
 
 def test_apply_dplm_initializer_isolated_context_and_receipt(

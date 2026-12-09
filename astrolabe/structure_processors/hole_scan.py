@@ -109,6 +109,7 @@ def bound_selector_scan(
     radius_gate_path_len_threshold,
     hole_executable,
     hole_radius_file,
+    runtime_context=None,
 ) -> tuple[Path, Path]:
     coordinates, coordinate_evidence, coordinate_suffix = _coordinate_input(coordinate_source, pose)
     if isinstance(alignment_chains, str):
@@ -129,8 +130,12 @@ def bound_selector_scan(
         coordinate_suffix=coordinate_suffix,
         reference_structure_path=reference_structure_path,
         reference_spheres_path=reference_spheres_path,
-        executable=_resolve_hole_executable(hole_executable),
-        radius_file=_resolve_hole_radius_file(hole_radius_file),
+        executable=_resolve_hole_executable(
+            hole_executable, runtime_context=runtime_context
+        ),
+        radius_file=_resolve_hole_radius_file(
+            hole_radius_file, runtime_context=runtime_context
+        ),
         settings=settings,
     )
     return scan_dir, scan_dir / _ALIGNED

@@ -9,7 +9,10 @@ from typing import Any, Callable, Dict
 import numpy as np
 from omegaconf import OmegaConf
 
-from astrolabe.core.runtime_context import resolve_runtime_context
+from astrolabe.core.runtime_context import (
+    bind_runtime_context,
+    resolve_runtime_context,
+)
 from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.config.loss_metadata import PYROSETTA_LOSS_TYPES
@@ -73,33 +76,33 @@ def _cpu_postprocess_workers(args: Any, work_items: list[Any]) -> int:
 
 
 def init_pyrosetta_runtime(structure_files=None, *, runtime_context=None) -> None:
-    setup_extra_residues(structure_files=structure_files)
-    ctx = resolve_runtime_context(runtime_context)
-    try:
-        from contextlib import redirect_stderr, redirect_stdout
+    with bind_runtime_context(runtime_context) as ctx:
+        setup_extra_residues(structure_files=structure_files)
+        try:
+            from contextlib import redirect_stderr, redirect_stdout
 
-        import pyrosetta  # type: ignore
-        from astrolabe.utils.pyrosetta_init import ensure_pyrosetta_initialized
+            import pyrosetta  # type: ignore
+            from astrolabe.utils.pyrosetta_init import ensure_pyrosetta_initialized
 
-        with open(os.devnull, "w") as fnull:
-            with redirect_stdout(fnull), redirect_stderr(fnull):
-                param_files = list(
-                    pathlib.Path(ctx.runtime_resources.out_dir).glob("raw_model_results/*.params")
-                )
-                extra_res = (
-                    f" -extra_res_fa {' '.join(str(i) for i in param_files)}"
-                    if param_files
-                    else ""
-                )
-                init_opts = f"-ignore_zero_occupancy false -mute all -beta{extra_res}"
+            with open(os.devnull, "w") as fnull:
+                with redirect_stdout(fnull), redirect_stderr(fnull):
+                    param_files = list(
+                        pathlib.Path(ctx.runtime_resources.out_dir).glob("raw_model_results/*.params")
+                    )
+                    extra_res = (
+                        f" -extra_res_fa {' '.join(str(i) for i in param_files)}"
+                        if param_files
+                        else ""
+                    )
+                    init_opts = f"-ignore_zero_occupancy false -mute all -beta{extra_res}"
 
-                from astrolabe.config.startup_dependencies import dalphaball_init_options
+                    from astrolabe.config.startup_dependencies import dalphaball_init_options
 
-                init_opts = dalphaball_init_options(init_opts)
+                    init_opts = dalphaball_init_options(init_opts)
 
-                ensure_pyrosetta_initialized(pyrosetta, init_opts, params=param_files)
-    except Exception as exc:
-        raise RuntimeError(f"PyRosetta init failed: {type(exc).__name__}: {exc}") from exc
+                    ensure_pyrosetta_initialized(pyrosetta, init_opts, params=param_files)
+        except Exception as exc:
+            raise RuntimeError(f"PyRosetta init failed: {type(exc).__name__}: {exc}") from exc
 
 
 def _loss_computer_needs_complex_poses(loss_computer: LossEngine | None) -> bool:
@@ -223,25 +226,32 @@ def ensure_evaluation_complex_poses(
     *,
     init_pyrosetta_fn: Callable[..., None] | None = None,
     complex_poses_cls: Any = None,
+    needs_complex_poses_fn: Callable[..., bool] | None = None,
     runtime_context=None,
 ):
-    ctx = resolve_runtime_context(runtime_context)
-    loss_computer = current_loss_computer(loss_computer, runtime_context=ctx)
-    sync_enable_pyrosetta_from_loss_computer(args, loss_computer, runtime_context=ctx)
-    if not evaluation_result_needs_complex_poses(
-        args, evaluation_result, loss_computer, runtime_context=ctx
-    ):
+    with bind_runtime_context(runtime_context) as ctx:
+        loss_computer = current_loss_computer(loss_computer, runtime_context=ctx)
+        sync_enable_pyrosetta_from_loss_computer(args, loss_computer, runtime_context=ctx)
+        if needs_complex_poses_fn is None:
+            needs_poses = evaluation_result_needs_complex_poses(
+                args, evaluation_result, loss_computer, runtime_context=ctx
+            )
+        else:
+            needs_poses = bool(
+                needs_complex_poses_fn(args, evaluation_result, loss_computer)
+            )
+        if not needs_poses:
+            return evaluation_result
+        if init_pyrosetta_fn is None:
+            init_pyrosetta_runtime(
+                structure_files=evaluation_result.complex_paths,
+                runtime_context=ctx,
+            )
+        else:
+            init_pyrosetta_fn(structure_files=evaluation_result.complex_paths)
+        poses_cls = ComplexPoses if complex_poses_cls is None else complex_poses_cls
+        evaluation_result.complex_poses = poses_cls.construct_complex_poses(evaluation_result)
         return evaluation_result
-    if init_pyrosetta_fn is None:
-        init_pyrosetta_runtime(
-            structure_files=evaluation_result.complex_paths,
-            runtime_context=ctx,
-        )
-    else:
-        init_pyrosetta_fn(structure_files=evaluation_result.complex_paths)
-    poses_cls = ComplexPoses if complex_poses_cls is None else complex_poses_cls
-    evaluation_result.complex_poses = poses_cls.construct_complex_poses(evaluation_result)
-    return evaluation_result
 
 
 def _attach_evaluation_per_residue_scores(args, evaluation_result):
@@ -259,20 +269,21 @@ def finalize_evaluation_result(
     ensure_complex_poses_fn: Callable[..., Any] | None = None,
     runtime_context=None,
 ):
-    if ensure_complex_poses_fn is None:
-        evaluation_result = ensure_evaluation_complex_poses(
-            args,
-            evaluation_result,
-            loss_computer,
-            runtime_context=runtime_context,
-        )
-    else:
-        evaluation_result = ensure_complex_poses_fn(
-            args,
-            evaluation_result,
-            loss_computer,
-        )
-    return _attach_evaluation_per_residue_scores(args, evaluation_result)
+    with bind_runtime_context(runtime_context) as ctx:
+        if ensure_complex_poses_fn is None:
+            evaluation_result = ensure_evaluation_complex_poses(
+                args,
+                evaluation_result,
+                loss_computer,
+                runtime_context=ctx,
+            )
+        else:
+            evaluation_result = ensure_complex_poses_fn(
+                args,
+                evaluation_result,
+                loss_computer,
+            )
+        return _attach_evaluation_per_residue_scores(args, evaluation_result)
 
 
 def _post_eval_hook_config(args, loss_computer: LossEngine | None = None):
@@ -308,48 +319,48 @@ def apply_post_eval_hooks(
     init_pyrosetta_fn: Callable[..., None] | None = None,
     runtime_context=None,
 ):
-    if getattr(evaluator, "preserves_generated_coordinates", False):
-        return evaluation_result
-    hook_config = post_eval_hook_config_fn(args, loss_computer)
-    if hook_config is None:
-        return evaluation_result
-    hook = hook_config["rosetta_minimize"]
-    from astrolabe.post_eval_hooks import rosetta_minimize
+    with bind_runtime_context(runtime_context) as ctx:
+        if getattr(evaluator, "preserves_generated_coordinates", False):
+            return evaluation_result
+        hook_config = post_eval_hook_config_fn(args, loss_computer)
+        if hook_config is None:
+            return evaluation_result
+        hook = hook_config["rosetta_minimize"]
+        from astrolabe.post_eval_hooks import rosetta_minimize
 
-    ctx = resolve_runtime_context(runtime_context)
-    scheduling = _evaluation_scheduling_config(args)
-    if not bool(_config_get(scheduling, "overlap_cpu_postprocess", False)):
-        if init_pyrosetta_fn is None:
-            init_pyrosetta_runtime(
-                structure_files=evaluation_result.complex_paths,
-                runtime_context=ctx,
-            )
-        else:
-            init_pyrosetta_fn(structure_files=evaluation_result.complex_paths)
-    step = int(runtime_config.get("step", ctx.current_run_state.step) or 0)
-    out_dir = ctx.runtime_resources.out_dir / "structures" / "post_eval_hooks"
-    evaluation_result = rosetta_minimize.apply_rosetta_minimize_hook(
-        evaluation_result,
-        hook,
-        out_dir=out_dir,
-        step=step,
-    )
-    # Paths changed; any old pose cache on this Scores object is stale.
-    evaluation_result.complex_poses = None
-    candidates = getattr(evaluation_result, "candidate_scores", None)
-    if candidates:
-        updated_candidates = []
-        for idx, candidate in enumerate(candidates):
-            candidate = rosetta_minimize.apply_rosetta_minimize_hook(
-                candidate,
-                hook,
-                out_dir=out_dir / "candidates" / f"candidate_{idx:03d}",
-                step=step,
-            )
-            candidate.complex_poses = None
-            updated_candidates.append(candidate)
-        evaluation_result.candidate_scores = updated_candidates
-    return evaluation_result
+        scheduling = _evaluation_scheduling_config(args)
+        if not bool(_config_get(scheduling, "overlap_cpu_postprocess", False)):
+            if init_pyrosetta_fn is None:
+                init_pyrosetta_runtime(
+                    structure_files=evaluation_result.complex_paths,
+                    runtime_context=ctx,
+                )
+            else:
+                init_pyrosetta_fn(structure_files=evaluation_result.complex_paths)
+        step = int(runtime_config.get("step", ctx.current_run_state.step) or 0)
+        out_dir = ctx.runtime_resources.out_dir / "structures" / "post_eval_hooks"
+        evaluation_result = rosetta_minimize.apply_rosetta_minimize_hook(
+            evaluation_result,
+            hook,
+            out_dir=out_dir,
+            step=step,
+        )
+        # Paths changed; any old pose cache on this Scores object is stale.
+        evaluation_result.complex_poses = None
+        candidates = getattr(evaluation_result, "candidate_scores", None)
+        if candidates:
+            updated_candidates = []
+            for idx, candidate in enumerate(candidates):
+                candidate = rosetta_minimize.apply_rosetta_minimize_hook(
+                    candidate,
+                    hook,
+                    out_dir=out_dir / "candidates" / f"candidate_{idx:03d}",
+                    step=step,
+                )
+                candidate.complex_poses = None
+                updated_candidates.append(candidate)
+            evaluation_result.candidate_scores = updated_candidates
+        return evaluation_result
 
 
 def _standard_scores_field_names() -> set[str]:

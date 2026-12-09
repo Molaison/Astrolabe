@@ -12,7 +12,10 @@ import Bio.PDB
 from Bio.PDB import PDBIO
 from Bio.PDB.MMCIFParser import MMCIFParser
 
-from astrolabe.core.runtime_context import resolve_runtime_context
+from astrolabe.core.runtime_context import (
+    bind_runtime_context,
+    resolve_runtime_context,
+)
 from astrolabe.structure_processors import StructureProcessor
 from astrolabe.structure_processors.wrappers import RAPiDockRunner
 
@@ -195,22 +198,23 @@ def create_hotspot_mask(
 ) -> np.ndarray:
     """Create boolean mask for hotspot residues."""
     try:
-        protomers = resolve_runtime_context(runtime_context).protomers
-        hotspot_masks = []
+        with bind_runtime_context(runtime_context) as ctx:
+            protomers = ctx.protomers
+            hotspot_masks = []
 
-        for protomer_id in oligo_name:
-            if protomer_id in protomers:
-                mask = protomers[protomer_id].select_residues_by_alias(
-                    hotspot_alias
-                )
-                hotspot_masks.append(mask)
-            else:
-                logging.warning(f"Protomer {protomer_id} not found in runtime context")
+            for protomer_id in oligo_name:
+                if protomer_id in protomers:
+                    mask = protomers[protomer_id].select_residues_by_alias(
+                        hotspot_alias
+                    )
+                    hotspot_masks.append(mask)
+                else:
+                    logging.warning(f"Protomer {protomer_id} not found in runtime context")
 
-        if not hotspot_masks:
-            raise PeptideDockingError(f"No valid protomers found for {oligo_name}")
+            if not hotspot_masks:
+                raise PeptideDockingError(f"No valid protomers found for {oligo_name}")
 
-        return np.concatenate(hotspot_masks).astype(bool)
+            return np.concatenate(hotspot_masks).astype(bool)
 
     except Exception as e:
         raise PeptideDockingError(f"Failed to create hotspot mask: {e}") from e

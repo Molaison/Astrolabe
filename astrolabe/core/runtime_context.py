@@ -21,6 +21,9 @@ __all__ = [
     "RuntimeContext",
     "RuntimeState",
     "_ACTIVE_RUNTIME_CONTEXT",
+    "bind_runtime_context",
+    "is_isolated_runtime_context",
+    "isolated_runtime_context",
     "reset_runtime_context",
     "resolve_runtime_context",
     "use_runtime_context",
@@ -41,8 +44,8 @@ class ActiveRuntimeContext:
     def from_runtime_context(cls, runtime_context: Any = None) -> ActiveRuntimeContext:
         if isinstance(runtime_context, cls):
             return runtime_context
-        if isinstance(runtime_context, global_config.RuntimeState):
-            return cls(global_config.build_runtime_context(runtime_context))
+        if isinstance(runtime_context, RuntimeState):
+            return cls(RuntimeContext(runtime_context))
         if runtime_context is not None:
             return cls(runtime_context)
         return cls(global_config.build_runtime_context())
@@ -135,6 +138,27 @@ _ACTIVE_RUNTIME_CONTEXT: contextvars.ContextVar[ActiveRuntimeContext | None] = (
 )
 
 
+def _resolve_active_state() -> RuntimeState | None:
+    active = _ACTIVE_RUNTIME_CONTEXT.get()
+    if active is None:
+        return None
+    state = getattr(active, "state", None)
+    return state if isinstance(state, RuntimeState) else None
+
+
+global_config.set_active_state_resolver(_resolve_active_state)
+
+
+def is_isolated_runtime_context(runtime_context: Any) -> bool:
+    """Return True when ``runtime_context`` is backed by a non-global RuntimeState."""
+    if runtime_context is None:
+        return False
+    state = runtime_context if isinstance(runtime_context, RuntimeState) else getattr(
+        runtime_context, "state", None
+    )
+    return isinstance(state, RuntimeState) and not global_config.is_global_state(state)
+
+
 def reset_runtime_context(runtime_context: Any = None) -> ActiveRuntimeContext:
     """Reset the active process run state when falling back to process globals.
 
@@ -175,6 +199,36 @@ def use_runtime_context(runtime_context: Any):
         if runtime_context is None
         else ActiveRuntimeContext.from_runtime_context(runtime_context)
     )
+    token = _ACTIVE_RUNTIME_CONTEXT.set(bound)
+    try:
+        yield bound
+    finally:
+        _ACTIVE_RUNTIME_CONTEXT.reset(token)
+
+
+@contextlib.contextmanager
+def bind_runtime_context(runtime_context: Any = None):
+    """Resolve once and bind the active runtime context without redundant churn."""
+    resolved = resolve_runtime_context(runtime_context)
+    current = _ACTIVE_RUNTIME_CONTEXT.get()
+    if current is resolved or (
+        current is not None
+        and getattr(current, "state", None) is getattr(resolved, "state", None)
+        and type(current) is type(resolved)
+    ):
+        yield current
+        return
+    token = _ACTIVE_RUNTIME_CONTEXT.set(resolved)
+    try:
+        yield resolved
+    finally:
+        _ACTIVE_RUNTIME_CONTEXT.reset(token)
+
+
+@contextlib.contextmanager
+def isolated_runtime_context():
+    """Allocate a fresh isolated ``RuntimeState`` and bind it for the scope."""
+    bound = ActiveRuntimeContext.from_runtime_context(RuntimeState())
     token = _ACTIVE_RUNTIME_CONTEXT.set(bound)
     try:
         yield bound

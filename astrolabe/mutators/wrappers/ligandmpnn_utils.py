@@ -21,17 +21,24 @@ import torch
 import torch.utils
 from prody import confProDy, parseMMCIF, parsePDB, writePDB
 
-from astrolabe.core import global_config
 from astrolabe.core.protomer_utils import cached_ccd
+from astrolabe.core.runtime_context import resolve_runtime_context
 
 confProDy(verbosity="none")
 
 
-def _peptide_linking_ccd_resnames() -> set[str]:
-    try:
-        user_ccd = global_config.nonstandard_residues.custom_ccd
-    except Exception:
-        user_ccd = None
+def _peptide_linking_ccd_resnames(
+    user_ccd=None,
+    *,
+    runtime_context=None,
+) -> set[str]:
+    if user_ccd is None:
+        try:
+            user_ccd = resolve_runtime_context(
+                runtime_context
+            ).nonstandard_residues.custom_ccd
+        except Exception:
+            user_ccd = None
     try:
         ccd = cached_ccd(user_ccd=user_ccd)
     except Exception:
@@ -49,7 +56,12 @@ def _peptide_linking_ccd_resnames() -> set[str]:
     return peptide_like
 
 
-def _nonprotein_peptide_resindex_selector(atoms) -> str:
+def _nonprotein_peptide_resindex_selector(
+    atoms,
+    *,
+    user_ccd=None,
+    runtime_context=None,
+) -> str:
     nonprotein_atoms = atoms.select("not protein and not water")
     if nonprotein_atoms is None:
         return ""
@@ -79,7 +91,10 @@ def _nonprotein_peptide_resindex_selector(atoms) -> str:
     if not backbone_like_residue_atoms:
         return ""
 
-    peptide_like_resnames = _peptide_linking_ccd_resnames()
+    peptide_like_resnames = _peptide_linking_ccd_resnames(
+        user_ccd=user_ccd,
+        runtime_context=runtime_context,
+    )
     if not peptide_like_resnames:
         return ""
 
@@ -641,6 +656,8 @@ def parse_PDB(
     chains: list = [],
     parse_all_atoms: bool = False,
     parse_atoms_with_zero_occupancy: bool = False,
+    user_ccd=None,
+    runtime_context=None,
 ):
     """
     input_path : path for the input PDB
@@ -908,7 +925,11 @@ def parse_PDB(
             str_out += " chain " + item + " or"
         atoms = atoms.select(str_out[1:-3])
 
-    peptide_resindex_selector = _nonprotein_peptide_resindex_selector(atoms)
+    peptide_resindex_selector = _nonprotein_peptide_resindex_selector(
+        atoms,
+        user_ccd=user_ccd,
+        runtime_context=runtime_context,
+    )
     protein_selector = "protein"
     if peptide_resindex_selector:
         protein_selector = f"({protein_selector}) or ({peptide_resindex_selector})"

@@ -6,7 +6,7 @@ from contextlib import nullcontext
 import json
 import logging
 import pathlib
-from types import SimpleNamespace
+from types import ModuleType
 from typing import Any, Callable, Dict
 
 from omegaconf import OmegaConf, open_dict
@@ -18,6 +18,8 @@ from astrolabe.config.configuration import (
     validate_execution_selection,
 )
 from astrolabe.core.runtime_context import (
+    _ACTIVE_RUNTIME_CONTEXT,
+    isolated_runtime_context,
     reset_runtime_context,
     resolve_runtime_context,
 )
@@ -123,6 +125,82 @@ def run_optimization_loop(
         )
 
 
+_RUNNER_SOURCE_FILE = str(pathlib.Path(__file__).resolve().parents[2] / "run.py")
+
+
+class _RunnerModuleProxy(ModuleType):
+    """Real ModuleType separating runner source identity from callable hooks."""
+
+    def __init__(
+        self,
+        *,
+        source_file: str,
+        callables: dict[str, Any],
+        base_runner: Any = None,
+        name: str = "run",
+    ) -> None:
+        super().__init__(name)
+        self.__file__ = source_file
+        self._base_runner = base_runner
+        for attr, value in callables.items():
+            setattr(self, attr, value)
+
+    def __getattr__(self, name: str) -> Any:
+        base = self.__dict__.get("_base_runner")
+        if base is not None:
+            return getattr(base, name)
+        raise AttributeError(f"runner {self.__name__!r} has no attribute {name!r}")
+
+
+def _resolve_runner_proxy(runner: Any, active_hooks: Any) -> ModuleType:
+    base_runner = runner if runner is not None else _hook(active_hooks, "_RUNNER", None)
+    if isinstance(base_runner, ModuleType) and getattr(base_runner, "__file__", None):
+        if active_hooks is None or active_hooks is base_runner.__dict__:
+            return base_runner
+        source_file = str(base_runner.__file__)
+        module_name = str(getattr(base_runner, "__name__", "run") or "run")
+    else:
+        source_file = str(getattr(base_runner, "__file__", None) or _RUNNER_SOURCE_FILE)
+        module_name = str(getattr(base_runner, "__name__", "run") or "run")
+    callables = {
+        "parse_arguments": _hook(
+            active_hooks,
+            "parse_arguments",
+            getattr(base_runner, "parse_arguments", parse_arguments),
+        ),
+        "prepare_pipeline_state": _hook(
+            active_hooks,
+            "prepare_pipeline_state",
+            getattr(base_runner, "prepare_pipeline_state", prepare_pipeline_state),
+        ),
+        "load_pipeline_components": _hook(
+            active_hooks,
+            "load_pipeline_components",
+            getattr(base_runner, "load_pipeline_components", load_pipeline_components),
+        ),
+        "perform_evaluation": _hook(
+            active_hooks,
+            "perform_evaluation",
+            getattr(base_runner, "perform_evaluation", perform_evaluation),
+        ),
+        "_evaluate_trajectory_proposal": _hook(
+            active_hooks,
+            "_evaluate_trajectory_proposal",
+            getattr(
+                base_runner,
+                "_evaluate_trajectory_proposal",
+                _evaluate_trajectory_proposal,
+            ),
+        ),
+    }
+    return _RunnerModuleProxy(
+        source_file=source_file,
+        callables=callables,
+        base_runner=base_runner,
+        name=module_name,
+    )
+
+
 def _finish_run_provenance(
     args,
     state: str,
@@ -133,14 +211,15 @@ def _finish_run_provenance(
 ) -> None:
     """Record the terminal run state; never raises, so it cannot mask pipeline errors."""
     active_hooks = _resolve_hooks(hooks)
-    journal_fn = _hook(active_hooks, "_evaluation_journal", _evaluation_journal)
-    _pipeline_logging.finish_run_provenance(
-        args,
-        state,
-        error=error,
-        runtime_context=runtime_context,
-        evaluation_journal_fn=journal_fn,
-    )
+    with _context_scope(runtime_context), _hooks_scope(active_hooks):
+        journal_fn = _hook(active_hooks, "_evaluation_journal", _evaluation_journal)
+        _pipeline_logging.finish_run_provenance(
+            args,
+            state,
+            error=error,
+            runtime_context=runtime_context,
+            evaluation_journal_fn=journal_fn,
+        )
 
 
 def _propose_from_initial(
@@ -255,27 +334,7 @@ def _run_pipeline(
 ) -> None:
     """Execute a single astrolabe run."""
     active_hooks = _resolve_hooks(hooks)
-    target_runner = (
-        runner if runner is not None else _hook(active_hooks, "_RUNNER", None)
-    )
-    if target_runner is None:
-        target_runner = SimpleNamespace(
-            parse_arguments=_hook(active_hooks, "parse_arguments", parse_arguments),
-            prepare_pipeline_state=_hook(
-                active_hooks, "prepare_pipeline_state", prepare_pipeline_state
-            ),
-            load_pipeline_components=_hook(
-                active_hooks, "load_pipeline_components", load_pipeline_components
-            ),
-            perform_evaluation=_hook(
-                active_hooks, "perform_evaluation", perform_evaluation
-            ),
-            _evaluate_trajectory_proposal=_hook(
-                active_hooks,
-                "_evaluate_trajectory_proposal",
-                _evaluate_trajectory_proposal,
-            ),
-        )
+    target_runner = _resolve_runner_proxy(runner, active_hooks)
 
     args = None
     recipe = None
@@ -610,6 +669,14 @@ def _run_repeats_owned(
         run_pipeline_fn = _hook(active_hooks, "_run_pipeline", _run_pipeline)
         stop_requested_fn = _hook(active_hooks, "stop_requested", stop_requested)
 
+        if runtime_context is not None and len(repeats) > 1:
+            raise ValueError(
+                "An explicit runtime_context cannot be shared across multiple repeats"
+            )
+        isolate_per_repeat = (
+            runtime_context is None and _ACTIVE_RUNTIME_CONTEXT.get() is not None
+        )
+
         for repeat in repeats:
             run_cfg = materialize_fn(base_cfg, repeat)
             if (
@@ -622,14 +689,19 @@ def _run_repeats_owned(
                     run_cfg.repeats = 1
                     run_cfg.pop("repeat_plan", None)
             validate_selection_fn(run_cfg)
-            reset_runtime_context(runtime_context)
-            print(f"=== Repeat {repeat.number}/{repeat.total} ===")
-            from astrolabe.runtime.model_execution import model_run_scope
-            from astrolabe.profiling import span
+            repeat_context = (
+                isolated_runtime_context() if isolate_per_repeat else nullcontext()
+            )
+            with repeat_context:
+                if not isolate_per_repeat:
+                    reset_runtime_context(runtime_context)
+                print(f"=== Repeat {repeat.number}/{repeat.total} ===")
+                from astrolabe.runtime.model_execution import model_run_scope
+                from astrolabe.profiling import span
 
-            with span("run.repeat", repeat=repeat.number, seed=repeat.seed), model_run_scope():
-                if not dispatch_fn(run_cfg, repeat):
-                    run_pipeline_fn(run_cfg, explicit_core=explicit_core)
+                with span("run.repeat", repeat=repeat.number, seed=repeat.seed), model_run_scope():
+                    if not dispatch_fn(run_cfg, repeat):
+                        run_pipeline_fn(run_cfg, explicit_core=explicit_core)
             if stop_requested_fn():
                 if on_stop_requested is None:
                     logging.warning(

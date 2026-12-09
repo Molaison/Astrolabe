@@ -23,7 +23,7 @@ import threading
 from typing import Any, Literal
 
 from astrolabe.core.chain_resolution import chain_ids_for_oligo
-from astrolabe.core.runtime_context import resolve_runtime_context
+from astrolabe.core.runtime_context import bind_runtime_context, resolve_runtime_context
 
 # Using the Runtime RLock directly prevents lock-order inversion between
 # random-state continuation and legacy scientific state.
@@ -545,7 +545,7 @@ class LegacyContext:
         state: str = "legacy",
         data: DataStore | None = None,
     ) -> LegacyTranslation:
-        with _LEGACY_OWNER:
+        with _LEGACY_OWNER, bind_runtime_context(self.runtime_context):
             self.runtime_context.require_current()
             translation = translate_legacy_state(
                 assemblies=assemblies,
@@ -582,7 +582,7 @@ class LegacyContext:
     ) -> None:
         """Apply a complete candidate atomically, restoring on any exception."""
 
-        with _LEGACY_OWNER:
+        with _LEGACY_OWNER, bind_runtime_context(self.runtime_context):
             found = self._translation_for(candidate, translation)
             active_data = DataStore() if data is None else data
             snapshot = self.capture_state()
@@ -671,7 +671,7 @@ class LegacyContext:
     def capture_state(self) -> LegacyStateSnapshot:
         """Capture all bridge-owned scientific state for exact in-place restore."""
 
-        with _LEGACY_OWNER:
+        with _LEGACY_OWNER, bind_runtime_context(self.runtime_context):
             self.runtime_context.require_current()
             segments = _require_initialized("segments", {}, runtime_context=self.runtime_context)
             protomers = _require_initialized("protomers", {}, runtime_context=self.runtime_context)
@@ -748,7 +748,7 @@ class LegacyContext:
 
         if not isinstance(snapshot, LegacyStateSnapshot):
             raise TypeError("snapshot must be a LegacyStateSnapshot")
-        with _LEGACY_OWNER:
+        with _LEGACY_OWNER, bind_runtime_context(self.runtime_context):
             self.runtime_context.require_current()
             if snapshot.run_id != self.runtime_context.run_id:
                 raise UnsupportedLegacyState("snapshot belongs to another run")
@@ -808,7 +808,7 @@ class LegacyContext:
     ):
         """Own serialized legacy state; always restore it on context exit."""
 
-        with _LEGACY_OWNER:
+        with _LEGACY_OWNER, bind_runtime_context(self.runtime_context):
             self.runtime_context.require_current()
             if self._active:
                 raise RuntimeError(

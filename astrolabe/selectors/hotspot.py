@@ -6,7 +6,10 @@ import numpy as np
 
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.selectors.base import PositionSelector
-from astrolabe.selectors.utils import resolve_selector_runtime
+from astrolabe.selectors.utils import (
+    bind_selector_runtime_context,
+    resolve_selector_runtime,
+)
 
 
 class HotspotAliasPositionSelector(PositionSelector):
@@ -36,16 +39,17 @@ class HotspotAliasPositionSelector(PositionSelector):
             raise ValueError("hotspot(alias=...) must be a non-empty string")
 
         sites = {}
-        protomers = resolve_selector_runtime(self.runtime_context).protomers or {}
-        for proto_name, protomer in protomers.items():
-            weights = protomer.select_residues_by_alias(self.alias)
-            weights = np.asarray(weights)
-            if weights.shape[-1] != protomer.length:
-                raise ValueError(
-                    f"hotspot selector produced shape {weights.shape} for protomer '{proto_name}' "
-                    f"(expected length {protomer.length})"
-                )
-            sites[proto_name] = weights > 0
+        with bind_selector_runtime_context(self.runtime_context):
+            protomers = resolve_selector_runtime(self.runtime_context).protomers or {}
+            for proto_name, protomer in protomers.items():
+                weights = protomer.select_residues_by_alias(self.alias)
+                weights = np.asarray(weights)
+                if weights.shape[-1] != protomer.length:
+                    raise ValueError(
+                        f"hotspot selector produced shape {weights.shape} for protomer '{proto_name}' "
+                        f"(expected length {protomer.length})"
+                    )
+                sites[proto_name] = weights > 0
 
         self.sites = sites
         return self.sites

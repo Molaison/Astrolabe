@@ -27,6 +27,8 @@ from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.core.runtime_context import (
     ActiveRuntimeContext,
+    bind_runtime_context,
+    is_isolated_runtime_context,
     resolve_runtime_context,
     use_runtime_context,
 )
@@ -355,6 +357,7 @@ class LossEngine:
         except Exception:
             pass
         self.registry = loss_registry
+        self._explicit_runtime_context = runtime_context is not None
         self.runtime_context = resolve_runtime_context(runtime_context)
         self.defined_losses = loss_config.get("loss_terms", {}) or {}
         self.expression_terms = (
@@ -1138,8 +1141,20 @@ class LossEngine:
 
     def _extract_scores_with_registry(self, eval_result) -> tuple:
         """Extract scores using registered loss functions."""
-        # Native loss functions still include process-global consumers.
+        # Bind explicit isolated contexts before require_current(); for default
+        # process-global contexts check require_current() first so stale runs fail.
+        if (
+            self._explicit_runtime_context
+            and is_isolated_runtime_context(self.runtime_context)
+        ):
+            with bind_runtime_context(self.runtime_context):
+                self.runtime_context.require_current()
+                return self._extract_scores_with_registry_bound(eval_result)
         self.runtime_context.require_current()
+        with bind_runtime_context(self.runtime_context):
+            return self._extract_scores_with_registry_bound(eval_result)
+
+    def _extract_scores_with_registry_bound(self, eval_result) -> tuple:
         if frozen_references_active() or hasattr(eval_result, "sample_loss_evidence"):
             # These queries must verify the coordinates and sample coverage on each call.
             return self._extract_scores_from_specs(eval_result, self.loss_specs)
@@ -1187,46 +1202,46 @@ class LossEngine:
         # Sequence-dependent losses read the current working protomers rather
         # than the scores object, which may intentionally be reused while a
         # mutation stack proposes a new sequence.
-        try:
-            protomers = self.runtime_context.design_state.protomers
-            sequences = tuple(sorted(
-                (str(name), _freeze_cache_value(getattr(protomer, "mutated_sequence", None)))
-                for name, protomer in protomers.items()
-            ))
-        except RuntimeError:
-            sequences = ()
-        loss_specs = getattr(self, "loss_specs", {})
-        uses_dynamic_binding = any(
-            spec == DYNAMIC_BINDING_SITE_LOSS
-            for spec, _loss_func, _params in loss_specs.values()
-        )
-        tmscore_templates = []
-        scored_oligomers = set(oligomers)
-        for name, (spec, _, params) in loss_specs.items():
-            selected = params.get("oligomer_specific")
-            if spec != "tmscore" or not scored_oligomers or (
-                selected is not None and scored_oligomers.isdisjoint(selected)
-            ):
-                continue
-            from astrolabe.losses.structure import snapshot_tmscore_templates
+        with bind_runtime_context(self.runtime_context):
+            try:
+                protomers = self.runtime_context.design_state.protomers
+                sequences = tuple(sorted(
+                    (str(name), _freeze_cache_value(getattr(protomer, "mutated_sequence", None)))
+                    for name, protomer in protomers.items()
+                ))
+            except RuntimeError:
+                sequences = ()
+            loss_specs = getattr(self, "loss_specs", {})
+            uses_dynamic_binding = any(
+                spec == DYNAMIC_BINDING_SITE_LOSS
+                for spec, _loss_func, _params in loss_specs.values()
+            )
+            tmscore_templates = []
+            scored_oligomers = set(oligomers)
+            for name, (spec, _, params) in loss_specs.items():
+                selected = params.get("oligomer_specific")
+                if spec != "tmscore" or not scored_oligomers or (
+                    selected is not None and scored_oligomers.isdisjoint(selected)
+                ):
+                    continue
+                from astrolabe.losses.structure import snapshot_tmscore_templates
 
-            with use_runtime_context(self.runtime_context):
                 tmscore_templates.append((name, snapshot_tmscore_templates(
                     params.get("template_files"), params.get("template_file_alias"),
                 )))
-        return ScoreBinding(
-            run_id=self.runtime_context.run_id,
-            configuration=tuple(
-                (name, spec, id(function), _freeze_cache_value(params))
-                for name, (spec, function, params) in loss_specs.items()
-            ),
-            working_sequences=sequences,
-            dynamic_binding_site=_freeze_cache_value(
-                self.runtime_context.current_run_state.dynamic_binding_site
-            ) if uses_dynamic_binding else None,
-            raw_identity=raw_identity,
-            tmscore_templates=tuple(tmscore_templates),
-        )
+            return ScoreBinding(
+                run_id=self.runtime_context.run_id,
+                configuration=tuple(
+                    (name, spec, id(function), _freeze_cache_value(params))
+                    for name, (spec, function, params) in loss_specs.items()
+                ),
+                working_sequences=sequences,
+                dynamic_binding_site=_freeze_cache_value(
+                    self.runtime_context.current_run_state.dynamic_binding_site
+                ) if uses_dynamic_binding else None,
+                raw_identity=raw_identity,
+                tmscore_templates=tuple(tmscore_templates),
+            )
 
     @functools.lru_cache(maxsize=4)
     def _extract_scores_with_registry_cached(self, eval_result, binding) -> tuple:
@@ -1238,6 +1253,12 @@ class LossEngine:
 
     def _extract_scores_from_specs(self, eval_result, loss_specs, *, tmscore_templates=None) -> tuple:
         """Extract scores using an explicit set of loss specs."""
+        with bind_runtime_context(self.runtime_context):
+            return self._extract_scores_from_specs_bound(
+                eval_result, loss_specs, tmscore_templates=tmscore_templates
+            )
+
+    def _extract_scores_from_specs_bound(self, eval_result, loss_specs, *, tmscore_templates=None) -> tuple:
         loss_per_term_per_oligo = {}
         measurement_records: dict[str, dict[str, Any]] = {}
         measurement_values: dict[str, LossMeasurement] = {}
@@ -1384,7 +1405,7 @@ class LossEngine:
                             duration_ns=max(0, time.monotonic_ns() - started_ns),
                         )
                     try:
-                        with use_runtime_context(self.runtime_context):
+                        with bind_runtime_context(self.runtime_context):
                             scores = item.loss_func(item.this_eval_result, **item.call_params)
                     except ValueError as exc:
                         if not item.sample_loss:

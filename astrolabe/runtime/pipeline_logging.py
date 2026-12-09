@@ -22,7 +22,10 @@ except Exception:  # pragma: no cover
     absl_logging = None
 
 from astrolabe.config import run_config_lifecycle
-from astrolabe.core.runtime_context import resolve_runtime_context
+from astrolabe.core.runtime_context import (
+    bind_runtime_context,
+    resolve_runtime_context,
+)
 from astrolabe.runtime.execution_audit import write_execution_audit
 from astrolabe.utils.logging_utils import (
     AnsiPolicyFormatter,
@@ -187,27 +190,27 @@ def finish_run_provenance(
     """Record the terminal run state; never raises, so it cannot mask pipeline errors."""
     if args is None:
         return
-    run_config_lifecycle.finish_run_provenance(args, state, error=error)
-    ctx = resolve_runtime_context(runtime_context)
-    try:
-        decisions = ctx.components.decisions
-    except RuntimeError:
-        decisions = None
-    if evaluation_journal_fn is not None:
-        journal = evaluation_journal_fn()
-    else:
+    with bind_runtime_context(runtime_context) as ctx:
+        run_config_lifecycle.finish_run_provenance(args, state, error=error)
         try:
-            journal = ctx.components.evaluation_journal
-        except (RuntimeError, ValueError):
-            journal = None
-    out_dir = getattr(args, "out_dir", None)
-    if out_dir is not None:
-        write_execution_audit(
-            out_dir,
-            status=state,
-            decisions=decisions,
-            journal=journal,
-        )
+            decisions = ctx.components.decisions
+        except RuntimeError:
+            decisions = None
+        if evaluation_journal_fn is not None:
+            journal = evaluation_journal_fn()
+        else:
+            try:
+                journal = ctx.components.evaluation_journal
+            except (RuntimeError, ValueError):
+                journal = None
+        out_dir = getattr(args, "out_dir", None)
+        if out_dir is not None:
+            write_execution_audit(
+                out_dir,
+                status=state,
+                decisions=decisions,
+                journal=journal,
+            )
 
 
 def _cleanup_auto_managed_raw_dir(*, args, succeeded: bool, raw_retention=None) -> None:

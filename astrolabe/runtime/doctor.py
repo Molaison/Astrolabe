@@ -17,7 +17,11 @@ from omegaconf import OmegaConf, open_dict
 from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.runtime import runtime_requirements
-from astrolabe.runtime.process_lifetime import spawn_managed_process, terminate_process_tree
+from astrolabe.runtime.process_lifetime import (
+    managed_process_scope,
+    spawn_managed_process,
+    terminate_process_tree,
+)
 from astrolabe.cli.dev_wrapper import default_local_env_path_for_config_dir
 from astrolabe.config.hydra_compose import (
     _apply_override_config_file,
@@ -135,6 +139,15 @@ def _probe_meeko_imports(*, python_bin: str, pythonpath: str | None = None) -> N
         )
 
 
+def _format_exception_with_notes(exc: BaseException) -> str:
+    base = str(exc)
+    notes = getattr(exc, "__notes__", None)
+    if not notes:
+        return base
+    joined = "; ".join(str(note) for note in notes)
+    return f"{base} [{joined}]" if base else joined
+
+
 def _probe_rapidock_daemon(
     *, python_bin: str, repo_path: str, model_dir: str, ckpt: str
 ) -> None:
@@ -162,8 +175,14 @@ def _probe_rapidock_daemon(
         stderr=subprocess.PIPE,
         text=True,
         bufsize=1,
+        start_new_session=True,
     )
-    try:
+    with managed_process_scope(
+        proc,
+        timeout=5.0,
+        process_group=True,
+        terminator=terminate_process_tree,
+    ):
         assert proc.stdin is not None
         assert proc.stdout is not None
         proc.stdin.write(json.dumps({"type": "ping", "id": "doctor"}) + "\n")
@@ -182,8 +201,6 @@ def _probe_rapidock_daemon(
         proc.stdin.write(json.dumps({"type": "shutdown"}) + "\n")
         proc.stdin.flush()
         proc.stdout.readline()
-    finally:
-        terminate_process_tree(proc, timeout=5.0)
 
 
 def _classify_env_key_kind(key: str) -> str:
@@ -654,7 +671,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
                         {
                             "type": "rapidock_daemon",
                             "name": "ping",
-                            "error": str(exc),
+                            "error": _format_exception_with_notes(exc),
                         }
                     )
 

@@ -16,7 +16,10 @@ import numpy as np
 from Bio.PDB import MMCIFParser, Model, PDBIO, PDBParser, Select, Structure
 from Bio.SVDSuperimposer import SVDSuperimposer
 
-from astrolabe.core.runtime_context import resolve_runtime_context
+from astrolabe.core.runtime_context import (
+    bind_runtime_context,
+    resolve_runtime_context,
+)
 from astrolabe.evaluators.scores import Scores
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
 from astrolabe.structure_processors.delivery import StructureDelivery
@@ -347,7 +350,8 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
     def run_for_oligo(self, input_file: str, oligo_name: str, *, _on_dispatch=None) -> str:
         self._runtime_oligo_name = str(oligo_name)
         try:
-            return self.run(input_file, _on_dispatch=_on_dispatch)
+            with bind_runtime_context(self._runtime_context):
+                return self.run(input_file, _on_dispatch=_on_dispatch)
         finally:
             self._runtime_oligo_name = None
 

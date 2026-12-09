@@ -1,7 +1,6 @@
 """Pipeline initialization, cyclization, backend compatibility, and token-counting helpers."""
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import replace
 import functools
 import json
@@ -22,8 +21,8 @@ from astrolabe.core.cyclization import (
 )
 from astrolabe.core.protomer_config_parser import MutableTypes, ProtomerTypes
 from astrolabe.core.runtime_context import (
+    bind_runtime_context,
     resolve_runtime_context,
-    use_runtime_context,
 )
 from astrolabe.evaluators.aggregation import evaluator_aliases
 from astrolabe.mutators.wrappers.dplm_quality_filter import (
@@ -91,32 +90,33 @@ def apply_cyclization(args, *, runtime_context=None) -> None:
     if spec is None:
         return
 
-    protomers = resolve_runtime_context(runtime_context).design_state.protomers
-    protomer_lengths = {name: len(p.sequence) for name, p in protomers.items()}
-    resolved = resolve_cyclization_bonds(spec, protomer_lengths=protomer_lengths)
+    with bind_runtime_context(runtime_context) as ctx:
+        protomers = ctx.design_state.protomers
+        protomer_lengths = {name: len(p.sequence) for name, p in protomers.items()}
+        resolved = resolve_cyclization_bonds(spec, protomer_lengths=protomer_lengths)
 
-    # Enforce optional residue identity constraints (e.g. disulfide requires Cys).
-    aa_constraints = derive_aa_constraints(resolved)
-    for proto, mapping in aa_constraints.items():
-        if proto not in protomers:
-            raise ValueError(f"cyclization references unknown protomer {proto!r}")
-        p = protomers[proto]
-        for pos1, aa in mapping.items():
-            cur = p.sequence[int(pos1) - 1]
-            if cur != aa:
-                pos0 = int(pos1) - 1
-                if p.type in MutableTypes and not bool(p.mutable_mask[pos0]):
-                    raise ValueError(
-                        f"cyclization requires {proto}:{pos1} to be {aa}, but that position is fixed ({cur})"
-                    )
-                p.set_residue(int(pos1), aa)
+        # Enforce optional residue identity constraints (e.g. disulfide requires Cys).
+        aa_constraints = derive_aa_constraints(resolved)
+        for proto, mapping in aa_constraints.items():
+            if proto not in protomers:
+                raise ValueError(f"cyclization references unknown protomer {proto!r}")
+            p = protomers[proto]
+            for pos1, aa in mapping.items():
+                cur = p.sequence[int(pos1) - 1]
+                if cur != aa:
+                    pos0 = int(pos1) - 1
+                    if p.type in MutableTypes and not bool(p.mutable_mask[pos0]):
+                        raise ValueError(
+                            f"cyclization requires {proto}:{pos1} to be {aa}, but that position is fixed ({cur})"
+                        )
+                    p.set_residue(int(pos1), aa)
 
-    # Lock endpoints so mutators (and DPLM init masking) do not change them.
-    locked = derive_locked_positions(resolved)
-    for proto, positions in locked.items():
-        if proto not in protomers:
-            raise ValueError(f"cyclization references unknown protomer {proto!r}")
-        protomers[proto].add_locked_positions(sorted(positions))
+        # Lock endpoints so mutators (and DPLM init masking) do not change them.
+        locked = derive_locked_positions(resolved)
+        for proto, positions in locked.items():
+            if proto not in protomers:
+                raise ValueError(f"cyclization references unknown protomer {proto!r}")
+            protomers[proto].add_locked_positions(sorted(positions))
 
 
 def _to_plain_object(value):
@@ -136,61 +136,63 @@ def _initializer_config(args):
 
 def _collect_random_protein_segments(*, runtime_context=None):
     """Collect protein segments that were created from numeric random ranges."""
-    design_state = resolve_runtime_context(runtime_context).design_state
-    plan = {}
-    for proto_name, protomer in design_state.protomers.items():
-        if protomer.type != ProtomerTypes.PROTEIN:
-            continue
-
-        mutable_mask = protomer.mutable_mask
-        segment_plan = []
-        for idx, segment_name in enumerate(protomer.components):
-            segment = design_state.segments.get(segment_name)
-            if segment is None:
-                continue
-            if not getattr(segment, "initialized_from_random", False):
+    with bind_runtime_context(runtime_context) as ctx:
+        design_state = ctx.design_state
+        plan = {}
+        for proto_name, protomer in design_state.protomers.items():
+            if protomer.type != ProtomerTypes.PROTEIN:
                 continue
 
-            seg_slice = protomer.components_slices[idx]
-            mutable_positions = [
-                pos for pos in range(seg_slice.start, seg_slice.stop) if bool(mutable_mask[pos])
-            ]
-            if not mutable_positions:
-                continue
-            segment_plan.append((segment_name, seg_slice, mutable_positions))
+            mutable_mask = protomer.mutable_mask
+            segment_plan = []
+            for idx, segment_name in enumerate(protomer.components):
+                segment = design_state.segments.get(segment_name)
+                if segment is None:
+                    continue
+                if not getattr(segment, "initialized_from_random", False):
+                    continue
 
-        if segment_plan:
-            plan[proto_name] = segment_plan
-    return plan
+                seg_slice = protomer.components_slices[idx]
+                mutable_positions = [
+                    pos for pos in range(seg_slice.start, seg_slice.stop) if bool(mutable_mask[pos])
+                ]
+                if not mutable_positions:
+                    continue
+                segment_plan.append((segment_name, seg_slice, mutable_positions))
+
+            if segment_plan:
+                plan[proto_name] = segment_plan
+        return plan
 
 
 def _collect_mutable_protein_segments(*, runtime_context=None):
     """Collect every mutable protein segment for structure-based initialization."""
-    design_state = resolve_runtime_context(runtime_context).design_state
-    plan = {}
-    for proto_name, protomer in design_state.protomers.items():
-        if protomer.type != ProtomerTypes.PROTEIN:
-            continue
-
-        mutable_mask = protomer.mutable_mask
-        segment_plan = []
-        for idx, segment_name in enumerate(protomer.components):
-            segment = design_state.segments.get(segment_name)
-            if segment is None:
+    with bind_runtime_context(runtime_context) as ctx:
+        design_state = ctx.design_state
+        plan = {}
+        for proto_name, protomer in design_state.protomers.items():
+            if protomer.type != ProtomerTypes.PROTEIN:
                 continue
-            segment_slice = protomer.components_slices[idx]
-            mutable_positions = [
-                position
-                for position in range(segment_slice.start, segment_slice.stop)
-                if bool(mutable_mask[position])
-            ]
-            if mutable_positions:
-                segment_plan.append(
-                    (segment_name, segment_slice, mutable_positions)
-                )
-        if segment_plan:
-            plan[proto_name] = segment_plan
-    return plan
+
+            mutable_mask = protomer.mutable_mask
+            segment_plan = []
+            for idx, segment_name in enumerate(protomer.components):
+                segment = design_state.segments.get(segment_name)
+                if segment is None:
+                    continue
+                segment_slice = protomer.components_slices[idx]
+                mutable_positions = [
+                    position
+                    for position in range(segment_slice.start, segment_slice.stop)
+                    if bool(mutable_mask[position])
+                ]
+                if mutable_positions:
+                    segment_plan.append(
+                        (segment_name, segment_slice, mutable_positions)
+                    )
+            if segment_plan:
+                plan[proto_name] = segment_plan
+        return plan
 
 
 def _resolve_initializer_mode(args) -> str:
@@ -324,49 +326,50 @@ def _resolve_aa_set_initializer_config(
 
 
 def _collect_unique_random_protein_segments(*, runtime_context=None):
-    design_state = resolve_runtime_context(runtime_context).design_state
-    plan = {}
-    for proto_name, protomer in design_state.protomers.items():
-        if protomer.type != ProtomerTypes.PROTEIN:
-            continue
-
-        locked = set(getattr(protomer, "locked_positions", frozenset()))
-        segment_plan: dict[int, tuple[str, object, set[int]]] = {}
-        for idx, segment_name in enumerate(protomer.components):
-            segment = design_state.segments.get(segment_name)
-            if segment is None:
-                continue
-            if not getattr(segment, "initialized_from_random", False):
+    with bind_runtime_context(runtime_context) as ctx:
+        design_state = ctx.design_state
+        plan = {}
+        for proto_name, protomer in design_state.protomers.items():
+            if protomer.type != ProtomerTypes.PROTEIN:
                 continue
 
-            seg_slice = protomer.components_slices[idx]
-            rel_mutable_positions = {
-                int(pos - seg_slice.start)
-                for pos in range(seg_slice.start, seg_slice.stop)
-                if pos not in locked
-            }
-            if not rel_mutable_positions:
-                continue
+            locked = set(getattr(protomer, "locked_positions", frozenset()))
+            segment_plan: dict[int, tuple[str, object, set[int]]] = {}
+            for idx, segment_name in enumerate(protomer.components):
+                segment = design_state.segments.get(segment_name)
+                if segment is None:
+                    continue
+                if not getattr(segment, "initialized_from_random", False):
+                    continue
 
-            segment_id = id(segment)
-            if segment_id in segment_plan:
-                prev_name, prev_segment, prev_positions = segment_plan[segment_id]
-                segment_plan[segment_id] = (
-                    prev_name,
-                    prev_segment,
-                    prev_positions & rel_mutable_positions,
-                )
-            else:
-                segment_plan[segment_id] = (segment_name, segment, rel_mutable_positions)
+                seg_slice = protomer.components_slices[idx]
+                rel_mutable_positions = {
+                    int(pos - seg_slice.start)
+                    for pos in range(seg_slice.start, seg_slice.stop)
+                    if pos not in locked
+                }
+                if not rel_mutable_positions:
+                    continue
 
-        filtered = [
-            (name, segment, sorted(rel_positions))
-            for name, segment, rel_positions in segment_plan.values()
-            if rel_positions
-        ]
-        if filtered:
-            plan[proto_name] = filtered
-    return plan
+                segment_id = id(segment)
+                if segment_id in segment_plan:
+                    prev_name, prev_segment, prev_positions = segment_plan[segment_id]
+                    segment_plan[segment_id] = (
+                        prev_name,
+                        prev_segment,
+                        prev_positions & rel_mutable_positions,
+                    )
+                else:
+                    segment_plan[segment_id] = (segment_name, segment, rel_mutable_positions)
+
+            filtered = [
+                (name, segment, sorted(rel_positions))
+                for name, segment, rel_positions in segment_plan.values()
+                if rel_positions
+            ]
+            if filtered:
+                plan[proto_name] = filtered
+        return plan
 
 
 def _choose_weighted_amino_acid(weights_by_aa: dict[str, float]) -> str:
@@ -580,45 +583,45 @@ def _apply_mask_mix_initializer(args, *, runtime_context=None) -> None:
 
 
 def _apply_pssm_initializer(args, *, runtime_context=None) -> None:
-    ctx = resolve_runtime_context(runtime_context)
-    random_plan = _collect_random_protein_segments(runtime_context=ctx)
-    if not random_plan:
-        logging.info("No randomly initialized protein segments detected for PSSM initialization.")
-        return
+    with bind_runtime_context(runtime_context) as ctx:
+        random_plan = _collect_random_protein_segments(runtime_context=ctx)
+        if not random_plan:
+            logging.info("No randomly initialized protein segments detected for PSSM initialization.")
+            return
 
-    init_cfg = _initializer_config(args)
-    pssm_mapping = _load_pssm_mapping(init_cfg.get("pssm"))
+        init_cfg = _initializer_config(args)
+        pssm_mapping = _load_pssm_mapping(init_cfg.get("pssm"))
 
-    missing = [name for name in random_plan if name not in pssm_mapping]
-    if missing:
-        raise ValueError(
-            "initializer.sampling.pssm is missing protomer entries for: "
-            + ", ".join(sorted(missing))
-        )
+        missing = [name for name in random_plan if name not in pssm_mapping]
+        if missing:
+            raise ValueError(
+                "initializer.sampling.pssm is missing protomer entries for: "
+                + ", ".join(sorted(missing))
+            )
 
-    updated_segments = 0
-    for proto_name, segments in random_plan.items():
-        protomer = ctx.design_state.protomers.get(proto_name)
-        if protomer is None:
-            continue
-        rows = _normalize_protomer_pssm_rows(
-            pssm_mapping[proto_name],
-            protomer_name=proto_name,
-            expected_length=protomer.length,
-        )
-        for segment_name, seg_slice, mutable_positions in segments:
-            segment = ctx.design_state.segments.get(segment_name)
-            if segment is None:
+        updated_segments = 0
+        for proto_name, segments in random_plan.items():
+            protomer = ctx.design_state.protomers.get(proto_name)
+            if protomer is None:
                 continue
-            tokens = list(segment.sequence)
-            for pos in mutable_positions:
-                rel = int(pos - seg_slice.start)
-                tokens[rel] = _choose_weighted_amino_acid(rows[int(pos)])
-            segment.sequence = "".join(tokens)
-            segment.initialized_from_random = False
-            updated_segments += 1
+            rows = _normalize_protomer_pssm_rows(
+                pssm_mapping[proto_name],
+                protomer_name=proto_name,
+                expected_length=protomer.length,
+            )
+            for segment_name, seg_slice, mutable_positions in segments:
+                segment = ctx.design_state.segments.get(segment_name)
+                if segment is None:
+                    continue
+                tokens = list(segment.sequence)
+                for pos in mutable_positions:
+                    rel = int(pos - seg_slice.start)
+                    tokens[rel] = _choose_weighted_amino_acid(rows[int(pos)])
+                segment.sequence = "".join(tokens)
+                segment.initialized_from_random = False
+                updated_segments += 1
 
-    logging.info("Reinitialized %d protein segment(s) with PSSM initializer.", updated_segments)
+        logging.info("Reinitialized %d protein segment(s) with PSSM initializer.", updated_segments)
 
 
 def _resolve_dplm_runner_config(args) -> dict[str, Any]:
@@ -629,138 +632,138 @@ def _resolve_dplm_runner_config(args) -> dict[str, Any]:
 
 def _apply_dplm_initializer(args, *, runtime_context=None, dplm_runner_cls=None):
     """One seed-bound native bank per protomer, with no redraw or raw fallback."""
-    ctx = resolve_runtime_context(runtime_context)
-    runner_conf = _resolve_dplm_runner_config(args)
-    if not runner_conf:
-        raise ValueError("generator=dplm requires a configured DPLM runner")
-    if runner_conf.get("quality_filter_fallback_to_raw") or int(
-        runner_conf.get("quality_filter_max_rounds", 1)
-    ) > 1:
-        raise ValueError(
-            "DPLM initialization does not support fallback or repeated quality-filter sampling"
-        )
-    if int(runner_conf.get("quality_filter_attempt_num_samples", 0)):
-        raise ValueError(
-            "Set DPLM num_samples explicitly; quality_filter_attempt_num_samples is unsupported"
-        )
-    if not runner_conf.get("daemon", True):
-        raise ValueError("DPLM initialization requires daemon=true for seed-bound request receipts")
-    count = runner_conf.get("num_samples", 1)
-    if type(count) is not int or count < 1:
-        raise ValueError("DPLM initialization num_samples must be a positive integer")
-    plan = _collect_random_protein_segments(runtime_context=ctx)
-    if not plan:
-        raise ValueError(
-            "DPLM initialization requires mutable protein segments declared with numeric lengths"
-        )
-    runner_conf.setdefault("work_dir", str(pathlib.Path(args.raw_model_results_dir) / "DPLM_init"))
-    q_cfg = build_quality_filter_config(runner_conf.get("quality_filter") or {})
-    runner_cls = DPLMRunner if dplm_runner_cls is None else dplm_runner_cls
-    runner = runner_cls(runner_conf)
-    updates = {}
-    native = []
-    path = pathlib.Path(args.out_dir) / "dplm_initialization.json"
-    component = {"generator": "dplm", "status": "started", "requests": native}
-    active_error = None
-    retained = False
-    try:
-        for index, (proto_name, segments) in enumerate(plan.items()):
-            protomer = ctx.design_state.protomers[proto_name]
-            masked = list(protomer.sequence)
-            for _name, _slice, positions in segments:
-                for position in positions:
-                    masked[position] = "<mask>"
-            task = {"name": proto_name, "masked_sequence": "".join(masked), "num_samples": count}
-            native_seed = int(args.seed) + index
-            request = {
-                "protomer": proto_name,
-                "seed": native_seed,
-                "sample_count": count,
-                "masked_sequence": task["masked_sequence"],
-                "status": "started",
-            }
-            native.append(request)
-            samples, receipts = runner.design_proposal_bank(task, seed=native_seed)
-            request.update(status="received", samples=list(samples), receipts=list(receipts))
-            if len(samples) != count:
-                raise ValueError(
-                    f"DPLM {proto_name}: requested {count} samples, received {len(samples)}"
-                )
-            accepted = samples
-            if runner_conf.get("quality_filter_enable", True):
-                accepted, _ = filter_dplm_sequences(
-                    samples, cfg=q_cfg, expected_length=protomer.length
-                )
-            if not accepted:
-                raise ValueError(f"DPLM {proto_name}: no sample passed quality filtering; no redraw")
-            selected = accepted[0]
-            if len(selected) != protomer.length or set(selected) - set("ACDEFGHIKLMNPQRSTVWY"):
-                raise ValueError(f"DPLM {proto_name}: invalid native sequence length/alphabet")
-            mutable = {position for _name, _slice, positions in segments for position in positions}
-            if any(
-                selected[position] != residue
-                for position, residue in enumerate(protomer.sequence)
-                if position not in mutable
-            ):
-                raise ValueError(f"DPLM {proto_name}: native output changed fixed/context residues")
-            if any(
-                len({selected[position] for position in group}) > 1
-                for group in protomer.tied_positions
-            ):
-                raise ValueError(f"DPLM {proto_name}: native output violates tied positions")
-            request.update(status="selected", selected_sample_index=samples.index(selected))
-            for name, segment_slice, positions in segments:
-                segment = ctx.design_state.segments[name]
-                proposed = list(segment.sequence)
-                for position in positions:
-                    proposed[position - segment_slice.start] = selected[position]
-                value = "".join(proposed)
-                identity = id(segment)
-                if identity in updates and updates[identity][1] != value:
-                    raise ValueError(
-                        f"DPLM produced inconsistent values for shared segment {name!r}"
-                    )
-                updates[identity] = (name, value)
-        component["status"] = "completed"
-        alias = args.initializer.get("dplm_alias")
-        mutator_cfg = args.get("mutator") or {}
-        enabled = mutator_cfg.get("enabled_aliases")
-        if enabled is None:
-            enabled = tuple((mutator_cfg.get("mutator_terms") or {}).keys())
-        owner = ctx.components.resource_owner
-        if alias and alias in enabled and runner.device == "cpu" and owner is not None:
-            lease = DPLMInitializerLease(runner)
-            owner.add(lease, "initializer.dplm")
-            ctx.initializer_state.dplm_execution_owner = lease
-            retained = True
-    except BaseException as error:
-        from astrolabe.design.runtime import outcome_is_unknown
-
-        active_error = error
-        component.update(
-            status="unknown" if outcome_is_unknown(error) else "failed",
-            error=f"{type(error).__name__}: {error}",
-        )
-        raise
-    finally:
+    with bind_runtime_context(runtime_context) as ctx:
+        runner_conf = _resolve_dplm_runner_config(args)
+        if not runner_conf:
+            raise ValueError("generator=dplm requires a configured DPLM runner")
+        if runner_conf.get("quality_filter_fallback_to_raw") or int(
+            runner_conf.get("quality_filter_max_rounds", 1)
+        ) > 1:
+            raise ValueError(
+                "DPLM initialization does not support fallback or repeated quality-filter sampling"
+            )
+        if int(runner_conf.get("quality_filter_attempt_num_samples", 0)):
+            raise ValueError(
+                "Set DPLM num_samples explicitly; quality_filter_attempt_num_samples is unsupported"
+            )
+        if not runner_conf.get("daemon", True):
+            raise ValueError("DPLM initialization requires daemon=true for seed-bound request receipts")
+        count = runner_conf.get("num_samples", 1)
+        if type(count) is not int or count < 1:
+            raise ValueError("DPLM initialization num_samples must be a positive integer")
+        plan = _collect_random_protein_segments(runtime_context=ctx)
+        if not plan:
+            raise ValueError(
+                "DPLM initialization requires mutable protein segments declared with numeric lengths"
+            )
+        runner_conf.setdefault("work_dir", str(pathlib.Path(args.raw_model_results_dir) / "DPLM_init"))
+        q_cfg = build_quality_filter_config(runner_conf.get("quality_filter") or {})
+        runner_cls = DPLMRunner if dplm_runner_cls is None else dplm_runner_cls
+        runner = runner_cls(runner_conf)
+        updates = {}
+        native = []
+        path = pathlib.Path(args.out_dir) / "dplm_initialization.json"
+        component = {"generator": "dplm", "status": "started", "requests": native}
+        active_error = None
+        retained = False
         try:
-            if not retained:
-                runner.shutdown()
+            for index, (proto_name, segments) in enumerate(plan.items()):
+                protomer = ctx.design_state.protomers[proto_name]
+                masked = list(protomer.sequence)
+                for _name, _slice, positions in segments:
+                    for position in positions:
+                        masked[position] = "<mask>"
+                task = {"name": proto_name, "masked_sequence": "".join(masked), "num_samples": count}
+                native_seed = int(args.seed) + index
+                request = {
+                    "protomer": proto_name,
+                    "seed": native_seed,
+                    "sample_count": count,
+                    "masked_sequence": task["masked_sequence"],
+                    "status": "started",
+                }
+                native.append(request)
+                samples, receipts = runner.design_proposal_bank(task, seed=native_seed)
+                request.update(status="received", samples=list(samples), receipts=list(receipts))
+                if len(samples) != count:
+                    raise ValueError(
+                        f"DPLM {proto_name}: requested {count} samples, received {len(samples)}"
+                    )
+                accepted = samples
+                if runner_conf.get("quality_filter_enable", True):
+                    accepted, _ = filter_dplm_sequences(
+                        samples, cfg=q_cfg, expected_length=protomer.length
+                    )
+                if not accepted:
+                    raise ValueError(f"DPLM {proto_name}: no sample passed quality filtering; no redraw")
+                selected = accepted[0]
+                if len(selected) != protomer.length or set(selected) - set("ACDEFGHIKLMNPQRSTVWY"):
+                    raise ValueError(f"DPLM {proto_name}: invalid native sequence length/alphabet")
+                mutable = {position for _name, _slice, positions in segments for position in positions}
+                if any(
+                    selected[position] != residue
+                    for position, residue in enumerate(protomer.sequence)
+                    if position not in mutable
+                ):
+                    raise ValueError(f"DPLM {proto_name}: native output changed fixed/context residues")
+                if any(
+                    len({selected[position] for position in group}) > 1
+                    for group in protomer.tied_positions
+                ):
+                    raise ValueError(f"DPLM {proto_name}: native output violates tied positions")
+                request.update(status="selected", selected_sample_index=samples.index(selected))
+                for name, segment_slice, positions in segments:
+                    segment = ctx.design_state.segments[name]
+                    proposed = list(segment.sequence)
+                    for position in positions:
+                        proposed[position - segment_slice.start] = selected[position]
+                    value = "".join(proposed)
+                    identity = id(segment)
+                    if identity in updates and updates[identity][1] != value:
+                        raise ValueError(
+                            f"DPLM produced inconsistent values for shared segment {name!r}"
+                        )
+                    updates[identity] = (name, value)
+            component["status"] = "completed"
+            alias = args.initializer.get("dplm_alias")
+            mutator_cfg = args.get("mutator") or {}
+            enabled = mutator_cfg.get("enabled_aliases")
+            if enabled is None:
+                enabled = tuple((mutator_cfg.get("mutator_terms") or {}).keys())
+            owner = ctx.components.resource_owner
+            if alias and alias in enabled and runner.device == "cpu" and owner is not None:
+                lease = DPLMInitializerLease(runner)
+                owner.add(lease, "initializer.dplm")
+                ctx.initializer_state.dplm_execution_owner = lease
+                retained = True
         except BaseException as error:
-            component["cleanup_error"] = f"{type(error).__name__}: {error}"
-            if active_error is None:
-                component["status"] = "failed"
-                raise
-            active_error.add_note(f"DPLM cleanup also failed: {error}")
-        finally:
-            path.write_text(json.dumps(component, indent=2) + "\n")
-    for name, sequence in updates.values():
-        segment = ctx.design_state.segments[name]
-        segment.sequence = sequence
-        segment.initialized_from_random = False
-    from astrolabe.initializers.base import InitializerResult
+            from astrolabe.design.runtime import outcome_is_unknown
 
-    return InitializerResult(mode="generator", manifest_path=path)
+            active_error = error
+            component.update(
+                status="unknown" if outcome_is_unknown(error) else "failed",
+                error=f"{type(error).__name__}: {error}",
+            )
+            raise
+        finally:
+            try:
+                if not retained:
+                    runner.shutdown()
+            except BaseException as error:
+                component["cleanup_error"] = f"{type(error).__name__}: {error}"
+                if active_error is None:
+                    component["status"] = "failed"
+                    raise
+                active_error.add_note(f"DPLM cleanup also failed: {error}")
+            finally:
+                path.write_text(json.dumps(component, indent=2) + "\n")
+        for name, sequence in updates.values():
+            segment = ctx.design_state.segments[name]
+            segment.sequence = sequence
+            segment.initialized_from_random = False
+        from astrolabe.initializers.base import InitializerResult
+
+        return InitializerResult(mode="generator", manifest_path=path)
 
 
 def reinitialize_random_segments_with_dplm(
@@ -789,14 +792,13 @@ def build_initializer(args, *, mutators=None, runtime_context=None, callbacks=No
         raise ValueError(
             f"initializer.kind={mode!r} requires initialized mutators."
         )
-    ctx = resolve_runtime_context(runtime_context) if runtime_context is not None else None
-    segment_plan = (
-        _collect_mutable_protein_segments(runtime_context=ctx)
-        if registration.uses_segment_plan
-        else {}
-    )
-    if callbacks is None:
-        if ctx is not None:
+    with bind_runtime_context(runtime_context) as ctx:
+        segment_plan = (
+            _collect_mutable_protein_segments(runtime_context=ctx)
+            if registration.uses_segment_plan
+            else {}
+        )
+        if callbacks is None:
             resolved_callbacks = {
                 "sequence_sampling": functools.partial(
                     _apply_sequence_sampling_initializer, runtime_context=ctx
@@ -807,22 +809,14 @@ def build_initializer(args, *, mutators=None, runtime_context=None, callbacks=No
                 "pssm": functools.partial(_apply_pssm_initializer, runtime_context=ctx),
             }
         else:
-            resolved_callbacks = {
-                "sequence_sampling": _apply_sequence_sampling_initializer,
-                "dplm": _apply_dplm_initializer,
-                "aa_set": _apply_aa_set_initializer,
-                "mask_mix": _apply_mask_mix_initializer,
-                "pssm": _apply_pssm_initializer,
-            }
-    else:
-        resolved_callbacks = callbacks
-    return construct_initializer(
-        mode,
-        args=args,
-        mutators=mutators,
-        segment_plan=segment_plan,
-        callbacks=resolved_callbacks,
-    )
+            resolved_callbacks = callbacks
+        return construct_initializer(
+            mode,
+            args=args,
+            mutators=mutators,
+            segment_plan=segment_plan,
+            callbacks=resolved_callbacks,
+        )
 
 
 def _apply_sequence_sampling_initializer(args, *, runtime_context=None):
@@ -849,53 +843,51 @@ def apply_initializer(args, *, mutators=None, runtime_context=None, build_initia
         raise RuntimeError(
             f"Initialization already has a receipt at {receipt}; it cannot authorize an automatic replay"
         )
-    ctx = resolve_runtime_context(runtime_context)
-    before = {name: proto.sequence for name, proto in ctx.design_state.protomers.items()}
-    run_id = ctx.run_id
-    numeric_sampling = mode == "sequence_sampling" or args.initializer.get("generator") == "dplm"
-    site_plan = (
-        _collect_unique_random_protein_segments(runtime_context=ctx)
-        if numeric_sampling
-        else _collect_mutable_protein_segments(runtime_context=ctx)
-    )
-    if numeric_sampling:
-        mutable_sites = sum(
-            len(positions)
-            for segments in site_plan.values()
-            for _name, _segment, positions in segments
+    with bind_runtime_context(runtime_context) as ctx:
+        before = {name: proto.sequence for name, proto in ctx.design_state.protomers.items()}
+        run_id = ctx.run_id
+        numeric_sampling = mode == "sequence_sampling" or args.initializer.get("generator") == "dplm"
+        site_plan = (
+            _collect_unique_random_protein_segments(runtime_context=ctx)
+            if numeric_sampling
+            else _collect_mutable_protein_segments(runtime_context=ctx)
         )
-    else:
-        sites = set()
-        for segments in site_plan.values():
-            for name, segment_slice, positions in segments:
-                sites.update(
-                    (id(ctx.design_state.segments[name]), int(position - segment_slice.start))
-                    for position in positions
-                )
-        mutable_sites = len(sites)
-    record = {
-        "protocol": "astrolabe.initialization.v1",
-        "kind": mode,
-        "candidate_id": f"{run_id}:initial",
-        "run_id": run_id,
-        "seed": args.seed,
-        "attempt": 0,
-        "candidate_count": 1,
-        "budget": {
-            "initial_candidate_limit": 1,
-            "mutable_site_count": mutable_sites,
-            "search_steps_charged": 0,
-            "search_mutations_charged": 0,
-            "native_sample_budget_source": "effective initializer/Mutator settings in config.yaml and component receipts",
-        },
-        "configuration": OmegaConf.to_container(args.initializer, resolve=True),
-        "input_sequences": before,
-        "status": "started",
-    }
-    receipt.write_text(json.dumps(record, indent=2) + "\n")
-    ctx_scope = use_runtime_context(ctx) if runtime_context is not None else nullcontext()
-    try:
-        with ctx_scope:
+        if numeric_sampling:
+            mutable_sites = sum(
+                len(positions)
+                for segments in site_plan.values()
+                for _name, _segment, positions in segments
+            )
+        else:
+            sites = set()
+            for segments in site_plan.values():
+                for name, segment_slice, positions in segments:
+                    sites.update(
+                        (id(ctx.design_state.segments[name]), int(position - segment_slice.start))
+                        for position in positions
+                    )
+            mutable_sites = len(sites)
+        record = {
+            "protocol": "astrolabe.initialization.v1",
+            "kind": mode,
+            "candidate_id": f"{run_id}:initial",
+            "run_id": run_id,
+            "seed": args.seed,
+            "attempt": 0,
+            "candidate_count": 1,
+            "budget": {
+                "initial_candidate_limit": 1,
+                "mutable_site_count": mutable_sites,
+                "search_steps_charged": 0,
+                "search_mutations_charged": 0,
+                "native_sample_budget_source": "effective initializer/Mutator settings in config.yaml and component receipts",
+            },
+            "configuration": OmegaConf.to_container(args.initializer, resolve=True),
+            "input_sequences": before,
+            "status": "started",
+        }
+        receipt.write_text(json.dumps(record, indent=2) + "\n")
+        try:
             if build_initializer_fn is None or build_initializer_fn is build_initializer:
                 initializer = build_initializer(args, mutators=mutators, runtime_context=ctx)
             else:
@@ -918,26 +910,26 @@ def apply_initializer(args, *, mutators=None, runtime_context=None, build_initia
                     result=mode,
                     sequence_count=len(sequences),
                 )
-        record.update(
-            status="completed",
-            sequences=sequences,
-            structure_path=str(result.structure_path) if result.structure_path else None,
-            component_manifest=str(result.manifest_path) if result.manifest_path else None,
-        )
-    except BaseException as error:
-        from astrolabe.design.runtime import outcome_is_unknown
+            record.update(
+                status="completed",
+                sequences=sequences,
+                structure_path=str(result.structure_path) if result.structure_path else None,
+                component_manifest=str(result.manifest_path) if result.manifest_path else None,
+            )
+        except BaseException as error:
+            from astrolabe.design.runtime import outcome_is_unknown
 
-        record.update(
-            status="unknown" if outcome_is_unknown(error) else "failed",
-            error=f"{type(error).__name__}: {error}",
-            partial_sequences={
-                name: proto.sequence for name, proto in ctx.design_state.protomers.items()
-            },
-        )
+            record.update(
+                status="unknown" if outcome_is_unknown(error) else "failed",
+                error=f"{type(error).__name__}: {error}",
+                partial_sequences={
+                    name: proto.sequence for name, proto in ctx.design_state.protomers.items()
+                },
+            )
+            receipt.write_text(json.dumps(record, indent=2) + "\n")
+            raise
         receipt.write_text(json.dumps(record, indent=2) + "\n")
-        raise
-    receipt.write_text(json.dumps(record, indent=2) + "\n")
-    return replace(result, manifest_path=receipt)
+        return replace(result, manifest_path=receipt)
 
 
 def _uses_alphafold3_evaluator(args, stage_manager, *, current_only=False) -> bool:

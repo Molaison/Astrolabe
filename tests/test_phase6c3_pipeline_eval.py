@@ -483,8 +483,14 @@ def test_evaluate_trajectory_proposal_lookahead_and_reuse_under_isolated_context
         supports_candidate_input_preparation = True
         preserves_generated_coordinates = True
 
+        def __init__(self):
+            self.seen_sequences: list[str] = []
+
         def evaluate_core(self, request):
-            return CoreEvaluation(request.request_id, _scores("A", 0.83), (), ())
+            seq = request.inputs["A"].chains[0].sequence
+            self.seen_sequences.append(seq)
+            score = 0.91 if seq == "GGGG" else 0.83
+            return CoreEvaluation(request.request_id, _scores("A", score), (), ())
 
     class FakeSupply:
         def __init__(self):
@@ -550,10 +556,28 @@ def test_evaluate_trajectory_proposal_lookahead_and_reuse_under_isolated_context
             proposal_batch={"count": 2, "dispatch_count": 2}
         ),
     )
+    construct_calls: list[tuple[tuple[str, ...], int, dict | None]] = []
+
+    def _construct_input(oligos, seed, sequence_overrides=None):
+        construct_calls.append((tuple(oligos or ["A"]), seed, sequence_overrides))
+        overrides = sequence_overrides or {}
+        return {
+            name: Input(
+                name=name,
+                chains=[
+                    ProteinChain(
+                        id="A",
+                        sequence=overrides.get(name, "ACDE"),
+                        ptms=[],
+                    )
+                ],
+                rng_seeds=[seed],
+            )
+            for name in (oligos or ["A"])
+        }
+
     hooks = {
-        "construct_standard_input": lambda oligos, seed, sequence_overrides=None: {
-            name: _input(name) for name in (oligos or ["A"])
-        },
+        "construct_standard_input": _construct_input,
         "make_evaluation_runtime_config": lambda step, inputs, rc: {**rc, "step": step},
     }
 
@@ -569,6 +593,11 @@ def test_evaluate_trajectory_proposal_lookahead_and_reuse_under_isolated_context
         hooks=hooks,
     )
     assert res1.overall.metrics["plddt"]["A"] == [0.83]
+    assert evaluator.seen_sequences == ["ACDE"]
+    assert construct_calls == [
+        (("A",), 19, None),
+        (("A",), 19, {"A": "GGGG"}),
+    ]
     assert 2 in supply.evaluations
     assert supply.evaluations[2]["slot_id"] == "slot-2"
     assert ("slot-1", 1) in supply.bound
@@ -592,7 +621,9 @@ def test_evaluate_trajectory_proposal_lookahead_and_reuse_under_isolated_context
         runtime_context=ctx,
         hooks=hooks,
     )
-    assert res2.overall.metrics["plddt"]["A"] == [0.83]
+    assert res2.overall.metrics["plddt"]["A"] == [0.91]
+    assert evaluator.seen_sequences == ["ACDE", "GGGG"]
+    assert len(construct_calls) == 2
     assert 2 not in supply.evaluations
     assert supply.verified == ["slot-1", "slot-2"]
     assert supply.recorded == [("slot-1", "evaluated"), ("slot-2", "evaluated")]

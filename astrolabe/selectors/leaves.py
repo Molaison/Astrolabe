@@ -120,21 +120,23 @@ def sequence(evaluator, motif, *, protomer=None, chain=None, complex=None):
 
 def hotspot(evaluator, alias):
     import numpy as np
+    from astrolabe.selectors.utils import bind_selector_runtime_context
 
     sites = set()
     masks = {}
-    for chain in evaluator.context.chains:
-        if chain.sequence is None:
-            continue
-        if chain.protomer not in masks:
-            protomer = evaluator.context.protomers.get(chain.protomer)
-            if protomer is None:
-                raise ValueError("hotspot() requires Astrolabe segment aliases; use positions() for direct inputs")
-            mask = np.asarray(protomer.select_residues_by_alias(alias))
-            if mask.shape != (len(chain.sequence),):
-                raise ValueError(f"hotspot() mask does not match {chain.key}")
-            masks[chain.protomer] = mask
-        sites.update(chain.site(int(index) + 1) for index in np.flatnonzero(masks[chain.protomer] > 0))
+    with bind_selector_runtime_context(getattr(evaluator.context, "runtime_context", None)):
+        for chain in evaluator.context.chains:
+            if chain.sequence is None:
+                continue
+            if chain.protomer not in masks:
+                protomer = evaluator.context.protomers.get(chain.protomer)
+                if protomer is None:
+                    raise ValueError("hotspot() requires Astrolabe segment aliases; use positions() for direct inputs")
+                mask = np.asarray(protomer.select_residues_by_alias(alias))
+                if mask.shape != (len(chain.sequence),):
+                    raise ValueError(f"hotspot() mask does not match {chain.key}")
+                masks[chain.protomer] = mask
+            sites.update(chain.site(int(index) + 1) for index in np.flatnonzero(masks[chain.protomer] > 0))
     return sites
 
 

@@ -19,8 +19,10 @@ from astrolabe.config import run_config_lifecycle
 from astrolabe.core.nonstandard_residues import build_nonstandard_aliases_and_user_ccd
 from astrolabe.core.protomer_config_parser import MutableTypes, Protomer, SegmentManager
 from astrolabe.core.runtime_context import (
+    _ACTIVE_RUNTIME_CONTEXT,
+    bind_runtime_context,
+    is_isolated_runtime_context,
     resolve_runtime_context,
-    use_runtime_context,
 )
 from astrolabe.evaluators.utils import construct_evaluators
 from astrolabe.losses.base import LossEngine
@@ -54,7 +56,19 @@ _ACTIVE_PIPELINE_HOOKS: ContextVar[Any] = ContextVar(
 def _context_scope(runtime_context):
     if runtime_context is None:
         return nullcontext()
-    return use_runtime_context(resolve_runtime_context(runtime_context))
+    return bind_runtime_context(runtime_context)
+
+
+def _prepared_context_scope(prepared_context, runtime_context=None):
+    if runtime_context is not None:
+        return bind_runtime_context(runtime_context)
+    if (
+        prepared_context is not None
+        and _ACTIVE_RUNTIME_CONTEXT.get() is None
+        and is_isolated_runtime_context(prepared_context)
+    ):
+        return bind_runtime_context(prepared_context)
+    return nullcontext()
 
 
 @contextmanager
@@ -404,20 +418,21 @@ def prepare_pipeline_math(args, prepared, *, runtime_context=None, hooks=None):
         raise ValueError("Deferred pipeline math requires an empty predocker selection")
     active_hooks = _resolve_hooks(hooks)
     ctx = runtime_context if runtime_context is not None else prepared.runtime_context
-    prepared.begin_initialization()
-    try:
-        with _context_scope(ctx), _hooks_scope(active_hooks):
-            loss_computer, stage_manager = _hook(
-                active_hooks, "_initialize_pipeline_math", _initialize_pipeline_math
-            )(args, prepared)
-            inputs = _hook(
-                active_hooks, "_initialize_pipeline_inputs", _initialize_pipeline_inputs
-            )(args, loss_computer, stage_manager, include_predockers=False)
-    except BaseException as error:
-        prepared.finish_initialization(error)
-        raise
-    prepared.finish_initialization()
-    return loss_computer, stage_manager, inputs
+    with _prepared_context_scope(prepared.runtime_context, runtime_context):
+        prepared.begin_initialization()
+        try:
+            with _context_scope(ctx), _hooks_scope(active_hooks):
+                loss_computer, stage_manager = _hook(
+                    active_hooks, "_initialize_pipeline_math", _initialize_pipeline_math
+                )(args, prepared)
+                inputs = _hook(
+                    active_hooks, "_initialize_pipeline_inputs", _initialize_pipeline_inputs
+                )(args, loss_computer, stage_manager, include_predockers=False)
+        except BaseException as error:
+            prepared.finish_initialization(error)
+            raise
+        prepared.finish_initialization()
+        return loss_computer, stage_manager, inputs
 
 
 class LazyEvaluatorMap(Mapping):
@@ -456,7 +471,7 @@ class LazyEvaluatorMap(Mapping):
     def __getitem__(self, alias):
         if alias not in self._aliases:
             raise KeyError(alias)
-        with self._construction_lock:
+        with self._construction_lock, _prepared_context_scope(self._runtime_context):
             self._runtime_context.require_current()
             if alias not in self._instances:
                 from astrolabe.config.evaluator_startup import initialization_options
@@ -541,17 +556,18 @@ def load_pipeline_components(
         raise TypeError("prepared must be a PreparedPipelineState")
     active_hooks = _resolve_hooks(hooks)
     ctx = runtime_context if runtime_context is not None else prepared.runtime_context
-    prepared.begin_initialization()
-    try:
-        with _context_scope(ctx), _hooks_scope(active_hooks):
-            result = _hook(
-                active_hooks, "_load_pipeline_components", _load_pipeline_components
-            )(args, prepared, evaluator_factory=evaluator_factory)
-    except BaseException as error:
-        prepared.finish_initialization(error)
-        raise
-    prepared.finish_initialization()
-    return result
+    with _prepared_context_scope(prepared.runtime_context, runtime_context):
+        prepared.begin_initialization()
+        try:
+            with _context_scope(ctx), _hooks_scope(active_hooks):
+                result = _hook(
+                    active_hooks, "_load_pipeline_components", _load_pipeline_components
+                )(args, prepared, evaluator_factory=evaluator_factory)
+        except BaseException as error:
+            prepared.finish_initialization(error)
+            raise
+        prepared.finish_initialization()
+        return result
 
 
 def _load_pipeline_components(

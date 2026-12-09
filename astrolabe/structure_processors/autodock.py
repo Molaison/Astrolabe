@@ -2294,7 +2294,7 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
             "invocation": directory.name,
             "alias": alias,
             "assembly": str(assembly),
-            "step": _current_step(),
+            "step": _current_step(self._runtime_context),
             "policy": self.docking_failure_policy,
             "input": str(source),
             "status": status,

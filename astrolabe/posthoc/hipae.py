@@ -190,13 +190,16 @@ def _write_mpnn_pdb(prediction, chains, output):
         handle.write("END\n")
 
 
-def _initialize_protomers(row, out, cfg):
+def _initialize_protomers(row, out, cfg, *, runtime_context=None):
     from astrolabe.cli.app import _load_run_module
-    from astrolabe.core.runtime_context import reset_runtime_context, resolve_runtime_context
+    from astrolabe.core.runtime_context import (
+        bind_runtime_context,
+        resolve_runtime_context,
+    )
     from omegaconf import open_dict
 
     run_module = _load_run_module()
-    reset_runtime_context()
+    ctx = resolve_runtime_context(runtime_context)
     with open_dict(cfg):
         cfg.out_dir = str(out)
         cfg.raw_model_results_dir = str(out)
@@ -204,16 +207,16 @@ def _initialize_protomers(row, out, cfg):
                     for c in row["chains"]}
         cfg.types = {c["id"]: "protein" for c in row["chains"]}
         cfg.homologies = {}
-    run_module.initialize_global_config(cfg)
-    run_module.setup_protomers(cfg)
-    runtime_context = resolve_runtime_context()
-    proto = runtime_context.design_state.protomers[row["binder"]]
-    proto.add_locked_positions(set(range(proto.length)) - set(row["mutable_positions"]))
-    if set(np.flatnonzero(proto.mutable_mask)) != set(row["mutable_positions"]):
-        raise ValueError("Effective binder lock mask differs from the start manifest")
-    if runtime_context.design_state.protomers[row["partner"]].mutable_mask.any():
-        raise ValueError("Target mask is mutable")
-    return runtime_context
+    with bind_runtime_context(ctx):
+        run_module.initialize_global_config(cfg)
+        run_module.setup_protomers(cfg)
+        proto = ctx.design_state.protomers[row["binder"]]
+        proto.add_locked_positions(set(range(proto.length)) - set(row["mutable_positions"]))
+        if set(np.flatnonzero(proto.mutable_mask)) != set(row["mutable_positions"]):
+            raise ValueError("Effective binder lock mask differs from the start manifest")
+        if ctx.design_state.protomers[row["partner"]].mutable_mask.any():
+            raise ValueError("Target mask is mutable")
+    return ctx
 
 
 def _sampling_settings(args):
@@ -440,28 +443,33 @@ def propose(args):
                     expression = (f"hipae_interface(binder_chain={binder!r}, "
                                   f"partner_chain={partner!r}, region={region!r}"
                                   + (f", top_k={top_k})" if top_k is not None else ")"))
-                runtime_context = _initialize_protomers(parent_input, case_dir, cfg)
-                allowed = runtime_context.design_state.protomers[binder].mutable_mask
-                selected = set(np.flatnonzero(construct_position_selector(
-                    expression, selection_scores, runtime_context.design_state.protomers,
-                )[binder] & allowed).tolist())
-                if args.round == 1 and arm in ARMS:
-                    expect = set(row["selected_positions" if arm == "hipae" else "mutable_positions"])
-                    if expect != selected:
-                        raise ValueError(f"Actual {arm} mask differs from screened mask for {row['id']}")
-                fallback_cutoff = None
-                if args.fill_refold_budget and not selected and arm != "unrestricted":
-                    for cutoff in (5.0, 8.0, 12.0):
-                        ranked_expression = (f"hipae_interface(binder_chain={binder!r}, "
-                                             f"partner_chain={partner!r}, region={region!r}, "
-                                             f"top_k={top_k or 5}, contact_cutoff={cutoff})")
-                        ranked = construct_position_selector(ranked_expression, selection_scores, runtime_context.design_state.protomers)
-                        selected = set(np.flatnonzero(ranked[binder] & allowed).tolist())
-                        if selected:
-                            fallback_cutoff = cutoff
-                            break
-                    if not selected:
-                        raise ValueError(f"No mutable {arm} interface sites within 12 Å for {row['id']}")
+                from astrolabe.core.runtime_context import isolated_runtime_context
+
+                with isolated_runtime_context() as selection_ctx:
+                    runtime_context = _initialize_protomers(
+                        parent_input, case_dir, cfg, runtime_context=selection_ctx
+                    )
+                    allowed = runtime_context.design_state.protomers[binder].mutable_mask
+                    selected = set(np.flatnonzero(construct_position_selector(
+                        expression, selection_scores, runtime_context.design_state.protomers,
+                    )[binder] & allowed).tolist())
+                    if args.round == 1 and arm in ARMS:
+                        expect = set(row["selected_positions" if arm == "hipae" else "mutable_positions"])
+                        if expect != selected:
+                            raise ValueError(f"Actual {arm} mask differs from screened mask for {row['id']}")
+                    fallback_cutoff = None
+                    if args.fill_refold_budget and not selected and arm != "unrestricted":
+                        for cutoff in (5.0, 8.0, 12.0):
+                            ranked_expression = (f"hipae_interface(binder_chain={binder!r}, "
+                                                 f"partner_chain={partner!r}, region={region!r}, "
+                                                 f"top_k={top_k or 5}, contact_cutoff={cutoff})")
+                            ranked = construct_position_selector(ranked_expression, selection_scores, runtime_context.design_state.protomers)
+                            selected = set(np.flatnonzero(ranked[binder] & allowed).tolist())
+                            if selected:
+                                fallback_cutoff = cutoff
+                                break
+                        if not selected:
+                            raise ValueError(f"No mutable {arm} interface sites within 12 Å for {row['id']}")
                 if args.max_mutations is None:
                     mutation_count = 2 if len(selected) >= 2 else 0
                 else:
@@ -490,60 +498,63 @@ def propose(args):
                             temperature = 0.2
                     if args.temperature is not None:
                         temperature = args.temperature
-                    runtime_context = _initialize_protomers(parent_input, case_dir, cfg)
-                    runtime_context.current_run_state.step = slot
-                    record = {"id": row["id"], "target": row["target"], "arm": arm, "slot": slot,
-                              "round": args.round, "seed": seed, "parent_task": parent.get("task"),
-                              "selected_positions": sorted(i + 1 for i in selected)}
-                    if args.max_mutations is not None:
-                        record.update(max_mutations=args.max_mutations, requested_mutations=mutation_count)
-                    if top_k is not None:
-                        record["lopae_top_k"] = top_k
-                    if args.fill_refold_budget:
-                        record.update(fill_refold_budget=True, draw=draw, temperature=temperature,
-                                      fallback_contact_cutoff_A=fallback_cutoff)
-                    if sampling:
-                        record.update(sampling=sampling, temperature=temperature)
-                    if not mutation_count:
+                    with isolated_runtime_context() as draw_ctx:
+                        runtime_context = _initialize_protomers(
+                            parent_input, case_dir, cfg, runtime_context=draw_ctx
+                        )
+                        runtime_context.current_run_state.step = slot
+                        record = {"id": row["id"], "target": row["target"], "arm": arm, "slot": slot,
+                                  "round": args.round, "seed": seed, "parent_task": parent.get("task"),
+                                  "selected_positions": sorted(i + 1 for i in selected)}
+                        if args.max_mutations is not None:
+                            record.update(max_mutations=args.max_mutations, requested_mutations=mutation_count)
+                        if top_k is not None:
+                            record["lopae_top_k"] = top_k
                         if args.fill_refold_budget:
-                            raise ValueError(f"No eligible {arm} mutations for {row['id']}")
-                        arm_rows.append(dict(record, status="insufficient_sites"))
-                        continue
-                    # Apply the native selector mask measured on the unrounded
-                    # prediction before the ProteinMPNN PDB projection.
-                    runtime_context.current_run_state.mutation_num = mutation_count
-                    if arm != "unrestricted":
-                        runtime_context.design_state.protomers[binder].add_locked_positions(set(row["mutable_positions"]) - selected)
-                    if set(np.flatnonzero(runtime_context.design_state.protomers[binder].mutable_mask)) != selected:
-                        raise ValueError(f"ProteinMPNN mask disagrees for {row['id']} {arm}")
-                    set_random_seeds(seed)
-                    runner.seed = seed
-                    runner.temperature = temperature
-                    try:
-                        mutator.mutate(runtime_context.design_state.protomers, scores, {})
-                        mutator.finalize_pending_mutations()
-                        after = runtime_context.design_state.protomers[binder].mutated_sequence
-                        changes = [i for i, (left, right) in enumerate(zip(before, after, strict=True))
-                                   if left != right]
-                        if len(changes) != mutation_count or not set(changes) <= selected:
-                            raise ValueError("Proposal violated mutation count or mask")
-                        if runtime_context.design_state.protomers[partner].mutated_sequence != prediction.structure.sequence(partner):
-                            raise ValueError("Proposal changed the fixed target")
-                        status = "duplicate" if after in seen else "ok"
-                        seen.add(after)
-                        if args.fill_refold_budget:
-                            if status == "duplicate":
-                                if draw < SLOTS:
-                                    missing.append(slot)
-                                continue
-                            if draw >= SLOTS:
-                                missing.pop(0)
-                        arm_rows.append(dict(record, status=status, sequence=after,
-                                             mutations=[f"{before[i]}{i+1}{after[i]}" for i in changes]))
-                    except (RuntimeError, ValueError) as error:
-                        if args.fill_refold_budget:
-                            raise
-                        arm_rows.append(dict(record, status="failed", error=str(error)))
+                            record.update(fill_refold_budget=True, draw=draw, temperature=temperature,
+                                          fallback_contact_cutoff_A=fallback_cutoff)
+                        if sampling:
+                            record.update(sampling=sampling, temperature=temperature)
+                        if not mutation_count:
+                            if args.fill_refold_budget:
+                                raise ValueError(f"No eligible {arm} mutations for {row['id']}")
+                            arm_rows.append(dict(record, status="insufficient_sites"))
+                            continue
+                        # Apply the native selector mask measured on the unrounded
+                        # prediction before the ProteinMPNN PDB projection.
+                        runtime_context.current_run_state.mutation_num = mutation_count
+                        if arm != "unrestricted":
+                            runtime_context.design_state.protomers[binder].add_locked_positions(set(row["mutable_positions"]) - selected)
+                        if set(np.flatnonzero(runtime_context.design_state.protomers[binder].mutable_mask)) != selected:
+                            raise ValueError(f"ProteinMPNN mask disagrees for {row['id']} {arm}")
+                        set_random_seeds(seed)
+                        runner.seed = seed
+                        runner.temperature = temperature
+                        try:
+                            mutator.mutate(runtime_context.design_state.protomers, scores, {})
+                            mutator.finalize_pending_mutations()
+                            after = runtime_context.design_state.protomers[binder].mutated_sequence
+                            changes = [i for i, (left, right) in enumerate(zip(before, after, strict=True))
+                                       if left != right]
+                            if len(changes) != mutation_count or not set(changes) <= selected:
+                                raise ValueError("Proposal violated mutation count or mask")
+                            if runtime_context.design_state.protomers[partner].mutated_sequence != prediction.structure.sequence(partner):
+                                raise ValueError("Proposal changed the fixed target")
+                            status = "duplicate" if after in seen else "ok"
+                            seen.add(after)
+                            if args.fill_refold_budget:
+                                if status == "duplicate":
+                                    if draw < SLOTS:
+                                        missing.append(slot)
+                                    continue
+                                if draw >= SLOTS:
+                                    missing.pop(0)
+                            arm_rows.append(dict(record, status=status, sequence=after,
+                                                 mutations=[f"{before[i]}{i+1}{after[i]}" for i in changes]))
+                        except (RuntimeError, ValueError) as error:
+                            if args.fill_refold_budget:
+                                raise
+                            arm_rows.append(dict(record, status="failed", error=str(error)))
                 if missing:
                     write_jsonl(case_dir / f"{arm}-shortfall-{draw_limit}.jsonl", arm_rows)
                     raise ValueError(f"{row['id']} {arm} still missing slots {missing} after {draw_limit} draws")

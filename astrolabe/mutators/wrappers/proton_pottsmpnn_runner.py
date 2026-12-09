@@ -45,12 +45,12 @@ def _plain_config(config: Mapping[str, Any] | Any) -> dict[str, Any]:
     return dict(config)
 
 
-def _register_runtime_owner(runner) -> None:
+def _register_runtime_owner(runner, *, runtime_context=None) -> None:
     """Bind lazy Proton resources to the active main run, when present."""
-    from astrolabe.core import global_config
+    from astrolabe.core.runtime_context import resolve_runtime_context
 
     try:
-        owner = global_config.components.resource_owner
+        owner = resolve_runtime_context(runtime_context).components.resource_owner
     except RuntimeError:
         return  # Standalone posthoc callers own and close their runner.
     if owner is not None:

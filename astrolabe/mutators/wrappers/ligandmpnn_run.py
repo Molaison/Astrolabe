@@ -10,6 +10,7 @@ import numpy as np
 import torch
 from omegaconf import OmegaConf
 
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.mutators.runtime_stages import guarded_device, to_device
 
 from astrolabe.mutators.wrappers.ligandmpnn_utils import (
@@ -152,10 +153,26 @@ class LigandMPNN:
             return float(self.temperature) * math.log(value)
         raise ValueError(f"Unsupported LigandMPNN bias_mode: {self.bias_mode!r}")
 
+    @staticmethod
+    def _resolve_user_ccd(user_ccd=None, runtime_context=None):
+        if user_ccd is not None:
+            return user_ccd
+        try:
+            return resolve_runtime_context(
+                runtime_context
+            ).nonstandard_residues.custom_ccd
+        except Exception:
+            return None
+
     def prepare_design(self, *args, **features):
         bound = inspect.signature(self._design_device).bind(*args, **features)
         bound.apply_defaults()
         arguments = dict(bound.arguments)
+        user_ccd = self._resolve_user_ccd(
+            arguments.get("user_ccd"),
+            arguments.get("runtime_context"),
+        )
+        arguments["user_ccd"] = user_ccd
         multi = arguments["pdb_path_multi"]
         if multi:
             with open(multi, "r") as handle:
@@ -169,6 +186,8 @@ class LigandMPNN:
                 chains=arguments["parse_these_chains_only"],
                 parse_all_atoms=self.ligand_mpnn_use_side_chain_context,
                 parse_atoms_with_zero_occupancy=self.parse_atoms_with_zero_occupancy,
+                user_ccd=user_ccd,
+                runtime_context=arguments.get("runtime_context"),
             )
         arguments["_parsed"] = parsed
         return arguments
@@ -265,6 +284,8 @@ class LigandMPNN:
         conditional_context=None,
         proposal_all_samples=False,
         _parsed=None,
+        user_ccd=None,
+        runtime_context=None,
     ):
         """
         Inference function
@@ -385,10 +406,13 @@ class LigandMPNN:
             transmembrane_buried = transmembrane_buried_multi[pdb]
             transmembrane_interface = transmembrane_interface_multi[pdb]
             if _parsed is None:
+                resolved_user_ccd = self._resolve_user_ccd(user_ccd, runtime_context)
                 parsed = parse_PDB(
                     pdb, device=device, chains=parse_these_chains_only,
                     parse_all_atoms=self.ligand_mpnn_use_side_chain_context,
                     parse_atoms_with_zero_occupancy=self.parse_atoms_with_zero_occupancy,
+                    user_ccd=resolved_user_ccd,
+                    runtime_context=runtime_context,
                 )
             else:
                 parsed = _parsed[pdb]

@@ -11,7 +11,10 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from omegaconf import OmegaConf
 
-from astrolabe.core.runtime_context import resolve_runtime_context, use_runtime_context
+from astrolabe.core.runtime_context import (
+    bind_runtime_context,
+    resolve_runtime_context,
+)
 from astrolabe.runtime.runtime_support import ResourceOwner
 from astrolabe.design.operations import OperationOwner
 from astrolabe.utils.log_events import event_span, log_event
@@ -86,15 +89,10 @@ def initialize_predockers(
     runtime_context: Any = None,
 ):
     owner = resource_owner if resource_owner is not None else ResourceOwner()
-    components = resolve_runtime_context(runtime_context).components
-    components.predockers = {}
-    scope = (
-        use_runtime_context(runtime_context)
-        if runtime_context is not None
-        else nullcontext()
-    )
-    try:
-        with scope:
+    with bind_runtime_context(runtime_context) as ctx:
+        components = ctx.components
+        components.predockers = {}
+        try:
             predocker_terms = predocker_args.get("predocker_terms") or {}
             enabled = predocker_args.get("enabled_aliases")
             if enabled is None:
@@ -113,18 +111,20 @@ def initialize_predockers(
                 planned.append((alias, predocker_class, kwargs))
             for alias, predocker_class, kwargs in planned:
                 predocker = predocker_class(**kwargs)
+                if getattr(predocker, "_runtime_context", None) is None:
+                    predocker._runtime_context = ctx
                 owner.add(predocker, f"predockers.{alias}")
                 setattr(predocker, "alias", str(alias))
                 components.predockers[alias] = predocker
-    except BaseException:
-        components.predockers.clear()
-        while True:
-            try:
-                owner.close()
-                break
-            except BaseException:
-                logging.exception("Failed to clean up resources after construction error")
-        raise
+        except BaseException:
+            components.predockers.clear()
+            while True:
+                try:
+                    owner.close()
+                    break
+                except BaseException:
+                    logging.exception("Failed to clean up resources after construction error")
+            raise
 
 
 def run_nested_predocker_on_structures(
@@ -159,17 +159,18 @@ def _transform_structure_chain(predocker_names, structures, *, runtime_context: 
     paths = {assembly: Path(path) for assembly, path in structures.items()}
     if isinstance(predocker_names, str):
         predocker_names = [predocker_names]
-    predockers = resolve_runtime_context(runtime_context).components.predockers
-    records = []
-    for alias in predocker_names:
-        try:
-            result = predockers[alias].transform_result(paths)
-        except Exception as error:
-            error.predocker_records = (*records, *getattr(error, "predocker_records", ()))
-            raise
-        paths = result.verified_paths(input_role="structures")
-        records.extend(result.records)
-    return paths, PredockerResult(tuple(records))
+    with bind_runtime_context(runtime_context) as ctx:
+        predockers = ctx.components.predockers
+        records = []
+        for alias in predocker_names:
+            try:
+                result = predockers[alias].transform_result(paths)
+            except Exception as error:
+                error.predocker_records = (*records, *getattr(error, "predocker_records", ()))
+                raise
+            paths = result.verified_paths(input_role="structures")
+            records.extend(result.records)
+        return paths, PredockerResult(tuple(records))
 
 
 def _current_stage_name(runtime_context: Any = None) -> str | None:
@@ -199,28 +200,29 @@ def run_nested_predocker_on_scores(
     """Compatibility projection; normal processors do not receive score arrays."""
     from astrolabe.mutators.structure_inputs import prepared_predocker_input
 
-    prepared = prepared_predocker_input(predocker_names, evaluation_scores, input_role)
-    if prepared is not None:
-        return prepared
-    scores = evaluation_scores
-    verify_score_structure_inputs(scores, input_role=input_role)
-    if isinstance(predocker_names, str):
-        predocker_names = [predocker_names]
-    predockers = resolve_runtime_context(runtime_context).components.predockers
-    for alias in predocker_names:
-        predocker = predockers[alias]
-        try:
-            from astrolabe.design.native_flow import native_predocker
+    with bind_runtime_context(runtime_context) as ctx:
+        prepared = prepared_predocker_input(predocker_names, evaluation_scores, input_role)
+        if prepared is not None:
+            return prepared
+        scores = evaluation_scores
+        verify_score_structure_inputs(scores, input_role=input_role)
+        if isinstance(predocker_names, str):
+            predocker_names = [predocker_names]
+        predockers = ctx.components.predockers
+        for alias in predocker_names:
+            predocker = predockers[alias]
+            try:
+                from astrolabe.design.native_flow import native_predocker
 
-            scores = native_predocker(predocker, scores, input_role=input_role)
-        except Exception as error:
-            if prior := scores.derived_structures:
-                error.predocker_records = (
-                    *(record for records in prior.values() for record in records),
-                    *getattr(error, "predocker_records", ()),
-                )
-            raise
-    return scores
+                scores = native_predocker(predocker, scores, input_role=input_role)
+            except Exception as error:
+                if prior := scores.derived_structures:
+                    error.predocker_records = (
+                        *(record for records in prior.values() for record in records),
+                        *getattr(error, "predocker_records", ()),
+                    )
+                raise
+        return scores
 
 
 class BaseProcessor(ABC):
@@ -305,8 +307,8 @@ class StructureProcessor(ABC):
             out_dir: Output directory for debug mode
             cache_enabled: Whether to enable caching mechanism
         """
-        self._runtime_context = kwargs.get("runtime_context", None)
-        runtime_resources = resolve_runtime_context(self._runtime_context).runtime_resources
+        self._runtime_context = resolve_runtime_context(kwargs.get("runtime_context", None))
+        runtime_resources = self._runtime_context.runtime_resources
         self.debug = runtime_resources.is_debug
         self.out_dir = runtime_resources.out_dir
         self.cache_enabled = cache_enabled
@@ -419,16 +421,17 @@ class StructureProcessor(ABC):
         return updated
 
     def _publish_transform(self, structures, input_role, transform):
-        invocation = PredockerInvocation(
-            structures, alias=self._event_alias(), input_role=input_role,
-            output_dir=self.debug_dir,
-        )
-        try:
-            transform(invocation)
-        except Exception as error:
-            error.predocker_records = invocation.publish(error).records
-            raise
-        return invocation.publish()
+        with bind_runtime_context(self._runtime_context):
+            invocation = PredockerInvocation(
+                structures, alias=self._event_alias(), input_role=input_role,
+                output_dir=self.debug_dir,
+            )
+            try:
+                transform(invocation)
+            except Exception as error:
+                error.predocker_records = invocation.publish(error).records
+                raise
+            return invocation.publish()
 
     @staticmethod
     def _project_paths(invocation, paths):

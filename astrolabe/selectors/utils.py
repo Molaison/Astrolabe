@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping
+from contextlib import nullcontext
 from copy import copy
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -22,6 +23,7 @@ import numpy as np
 
 from astrolabe.core.runtime_context import (
     ActiveRuntimeContext,
+    bind_runtime_context,
     resolve_runtime_context,
 )
 from astrolabe.selectors.registry import SelectorRegistry
@@ -49,16 +51,18 @@ class SelectorRuntimeContext:
     pore_bottleneck_activation_index: int = 0
     out_dir: str | Path | None = None
     selector_preparation: Any = None
+    runtime_context: Any = field(default=None, repr=False, compare=False)
 
     @classmethod
     def from_runtime_context(cls, runtime_context: Any) -> SelectorRuntimeContext:
         if isinstance(runtime_context, cls):
             return runtime_context
-        source = (
-            runtime_context.runtime_context
+        active = (
+            runtime_context
             if isinstance(runtime_context, ActiveRuntimeContext)
-            else ActiveRuntimeContext.from_runtime_context(runtime_context).runtime_context
+            else ActiveRuntimeContext.from_runtime_context(runtime_context)
         )
+        source = active.runtime_context
         if isinstance(source, cls):
             return source
         design_state = getattr(source, "design_state", None)
@@ -80,13 +84,43 @@ class SelectorRuntimeContext:
         if preparation is None:
             selector_state = getattr(source, "selector_state", None)
             preparation = getattr(selector_state, "preparation", None)
+        backing_context = (
+            active
+            if (
+                design_state is not None
+                or current_run_state is not None
+                or runtime_resources is not None
+                or hasattr(source, "state")
+            )
+            else None
+        )
         return cls(
             protomers=protomers if protomers is not None else {},
             step=int(step or 0),
             pore_bottleneck_activation_index=int(activation or 0),
             out_dir=out_dir,
             selector_preparation=preparation,
+            runtime_context=backing_context,
         )
+
+
+def unwrap_selector_runtime_context(runtime_context: Any) -> ActiveRuntimeContext | None:
+    """Return an ActiveRuntimeContext backing ``runtime_context``, if any."""
+    if runtime_context is None:
+        return None
+    if isinstance(runtime_context, SelectorRuntimeContext):
+        if runtime_context.runtime_context is None:
+            return None
+        return resolve_runtime_context(runtime_context.runtime_context)
+    return resolve_runtime_context(runtime_context)
+
+
+def bind_selector_runtime_context(runtime_context: Any):
+    """Bind the ActiveRuntimeContext backing a selector context, if present."""
+    backing = unwrap_selector_runtime_context(runtime_context)
+    if backing is None:
+        return nullcontext()
+    return bind_runtime_context(backing)
 
 
 def resolve_selector_runtime(
@@ -491,38 +525,40 @@ def select(spec, context: SelectionContext, *, identity=None, ligand_atoms=True)
     parsed = resolve_selector_spec(spec, default_identity=identity)
     if parsed.source is not None and parsed.source != context.source:
         raise ValueError(f"Selector source {parsed.source!r} cannot use {context.source!r} input")
-    evaluator = _SelectionEvaluation(context, parsed.identity, atoms=ligand_atoms)
-    selected = evaluator.resolve(_parse(parsed.expression))
-    return Selection(parsed.identity, frozenset(
-        site for site, target in evaluator.projection.items() if target in selected
-    ))
+    with bind_selector_runtime_context(getattr(context, "runtime_context", None)):
+        evaluator = _SelectionEvaluation(context, parsed.identity, atoms=ligand_atoms)
+        selected = evaluator.resolve(_parse(parsed.expression))
+        return Selection(parsed.identity, frozenset(
+            site for site, target in evaluator.projection.items() if target in selected
+        ))
 
 
 def construct_position_selector(expression, evaluation_result, protomers, *, runtime_context=None):
     """Compatibility entry point returning protomer masks for existing Mutators."""
-    spec = resolve_selector_spec(expression, default_identity="chain", mutation=True)
-    if spec.source is not None:
-        from astrolabe.config.structure_references import resolve_structure_paths
+    with bind_selector_runtime_context(runtime_context):
+        spec = resolve_selector_spec(expression, default_identity="chain", mutation=True)
+        if spec.source is not None:
+            from astrolabe.config.structure_references import resolve_structure_paths
 
-        paths = resolve_structure_paths(evaluation_result, spec.source)
-        evaluation_result = copy(evaluation_result)
-        evaluation_result.complex_paths = paths
-        evaluation_result.complex_poses = None
-    if spec.expression in {"None", "True", "False"}:
-        return {
-            name: np.full(protomer.length, spec.expression != "False", dtype=bool)
-            for name, protomer in protomers.items()
-        }
-    runtime = resolve_selector_runtime(runtime_context)
-    context = SelectionContext.from_evaluation(
-        evaluation_result, protomers, include_unobserved=True,
-        preparation=runtime.selector_preparation,
-        runtime_context=runtime_context,
-    )
-    masks = select(spec.expression, context, identity=spec.identity, ligand_atoms=False).by_design_template(context)
-    for name, protomer in protomers.items():
-        masks.setdefault(name, np.zeros(protomer.length, dtype=bool))
-    return masks
+            paths = resolve_structure_paths(evaluation_result, spec.source)
+            evaluation_result = copy(evaluation_result)
+            evaluation_result.complex_paths = paths
+            evaluation_result.complex_poses = None
+        if spec.expression in {"None", "True", "False"}:
+            return {
+                name: np.full(protomer.length, spec.expression != "False", dtype=bool)
+                for name, protomer in protomers.items()
+            }
+        runtime = resolve_selector_runtime(runtime_context)
+        context = SelectionContext.from_evaluation(
+            evaluation_result, protomers, include_unobserved=True,
+            preparation=runtime.selector_preparation,
+            runtime_context=runtime_context,
+        )
+        masks = select(spec.expression, context, identity=spec.identity, ligand_atoms=False).by_design_template(context)
+        for name, protomer in protomers.items():
+            masks.setdefault(name, np.zeros(protomer.length, dtype=bool))
+        return masks
 
 
 def extract_variables(expr):
