@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from astrolabe.core import global_config
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
 from astrolabe.losses.predocker import _autodock_penalty_metadata_path, autodock_penalty
 
@@ -43,7 +43,7 @@ def main():
 
     def evidence():
         path = archive / "short" / "step_000_ABC_model.pdb"
-        return StandardScores([ASSEMBLY], {ASSEMBLY: [0.8]}, {ASSEMBLY: path})
+        return Scores([ASSEMBLY], {ASSEMBLY: [0.8]}, {ASSEMBLY: path})
 
     unexpected = []
 

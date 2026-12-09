@@ -16,7 +16,7 @@ from astrolabe.design.configured_refinement import (
     _scientific_config_payload,
 )
 from astrolabe.design.configured_sample_confidence import read_configured_sample_confidence
-from astrolabe.design.native_refinement_runtime import _RAW_PREDICTION_CODEC
+from astrolabe.design.native_refinement import _RAW_PREDICTION_CODEC
 from astrolabe.design.native_scores import NATIVE_STRUCTURE_BYTES_CODEC, restore_scores
 from astrolabe.design.runtime import Runtime
 from astrolabe.design.store import ArrayCodec

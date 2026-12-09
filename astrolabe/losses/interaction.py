@@ -8,7 +8,6 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 import numpy as np
-from Bio.PDB import MMCIFParser, PDBParser
 from astrolabe.selectors.measurement import CoordinateSelection, pose_residue_indices, whole_chain_selector
 
 _PYROSETTA_IMPORT_ERROR = None
@@ -44,7 +43,6 @@ from astrolabe.losses.structure_cache import (
     load_readonly_model as _load_cached_readonly_model,
     load_residue_structure as _load_cached_residue_structure,
 )
-from astrolabe.utils.file_parser import parse_mmcif, parse_pdb
 from astrolabe.utils.mmcif_fallback import (
     ensure_centered_pdb_fallback,
     load_pose_with_optional_mmcif_pdb_fallback,

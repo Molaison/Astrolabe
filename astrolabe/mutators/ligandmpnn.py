@@ -35,6 +35,7 @@ from astrolabe.utils.constant import aa_order
 class LigandMPNNMutator(Mutator):
     name = "LigandMPNN"
     multistate = "probability"
+    _internal_init_params = frozenset({"grouped"})
     capabilities = MutatorCapabilities(
         supported_types=PROTEIN_ONLY,
         needs_structure=True,
@@ -92,6 +93,8 @@ class LigandMPNNMutator(Mutator):
             map_sequence_positions_to_pdb_residues
         )
         self.grouped = bool(grouped)
+        if self.grouped and type(self) is not LigandMPNNMutator:
+            raise ValueError(f"{type(self).__name__} does not support grouped execution")
         if self.grouped and self.name == "LigandMPNN":
             self.name = "GroupedLigandMPNN"
         self.aa_order = aa_order[:20]

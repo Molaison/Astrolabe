@@ -13,20 +13,19 @@ import numpy as np
 
 from astrolabe import Astrolabe
 from astrolabe.design import (
-    ArrayCodec, Assignment, Axis, Components, DataStore, Dependency, Domain,
-    Evidence, EvidenceUse, JSONCodec, Measurement, Occurrence, Polymer, Reduction,
-    Runtime, Scored, Subject, TrialOutcome, key_for, make_candidate, make_system,
-    manifest, operation,
+    ArrayCodec, Assignment, Axis, Components, DataStore, Dependency, EditSpace,
+    Evidence, EvidenceUse, JSONCodec, Measurement, Proposal, Reduction,
+    Runtime, Scored, SegmentPlacement, SequenceEntity, Subject, TrialOutcome,
+    key_for, make_candidate, make_system, manifest, operation,
 )
 from astrolabe.design.composition import DesignRun
 from astrolabe.design.measurements import measurement_view
-from astrolabe.design.sampling import independent_distribution, sample_independent
 from astrolabe.design.search import (
     BeamSearchPolicy, PopulationSearchPolicy, TrajectorySearchPolicy,
 )
 from astrolabe.design.types import (
     Assessment, AssessRequest, MeasureRequest, Proposals, ProposeRequest,
-    SampleIndependentRequest, SamplingPolicy,
+    SamplingPolicy,
 )
 
 
@@ -47,13 +46,24 @@ class SequenceTrial:
         self.identity = key_for(("tutorial/trial/v1", system.identity, self.protocol))
 
     def _propose(self, request):
-        distribution = independent_distribution(self.data, alphabet=("A", "G"),
-            sites={"sites": [{"variable": "shared", "position": i, "label": f"shared:{i}"}
-                             for i in (1, 2, 3)]},
-            samples=(request.sample,), values=np.zeros((1, 3, 2)),
-            semantics="logits", conditioning=manifest((Dependency("base", request.working.identity),)))
-        return sample_independent(SampleIndependentRequest(distribution, request, 1),
-                                  self.data, np.random.default_rng(request.sample.seed))
+        rng = np.random.default_rng(request.sample.seed)
+        shared = next(a.value for a in request.working.assignments if a.variable == "shared")
+        tokens = list(shared.tokens)
+        for position in (1, 2, 3):
+            tokens[position] = str(rng.choice(("A", "G")))
+        child = self.system.edit(
+            request.working,
+            (Assignment("shared", SequenceEntity(shared.kind, tuple(tokens), shared.modifications)),),
+        )
+        proposal = Proposal(
+            key_for((self.protocol, request.working.identity, request.sample.seed, child.identity)),
+            tuple(parent.identity for parent in request.parents),
+            request.working.identity,
+            child,
+            tuple(use.evidence.identity for use in request.evidence),
+            self.protocol,
+        )
+        return Proposals((proposal,))
 
     def _measure(self, request):
         shared = next(a.value for a in request.candidate.assignments if a.variable == "shared")
@@ -101,13 +111,13 @@ class SequenceTrial:
 def run_example(output: Path, mode="beam"):
     data = DataStore(output / "data")
     mapping = data.put({"labels": [f"shared:{i}" for i in range(4)]}, JSONCodec())
-    occurrences = tuple(Occurrence(key_for(("occurrence", state)), state, state,
+    placements = tuple(SegmentPlacement(key_for(("occurrence", state)), state, state,
         chain, "shared", "shared", mapping) for state, chain in (("bound", "A"), ("free", "B")))
-    system = make_system(("shared", "fixed_tail"), occurrences,
+    system = make_system(("shared", "fixed_tail"), placements,
         data.put({"bonds": []}, JSONCodec()),
-        (Domain("shared", (0,), (), None), Domain("fixed_tail", (0, 1), (), None)))
-    initial = make_candidate(system, (Assignment("shared", Polymer("protein", tuple("GGGG"), ())),
-                                     Assignment("fixed_tail", Polymer("protein", tuple("GA"), ()))))
+        (EditSpace("shared", (0,), (), None), EditSpace("fixed_tail", (0, 1), (), None)))
+    initial = make_candidate(system, (Assignment("shared", SequenceEntity("protein", tuple("GGGG"), ())),
+                                     Assignment("fixed_tail", SequenceEntity("protein", tuple("GA"), ()))))
     trial = SequenceTrial(system, data)
     policies = {"trajectory": TrajectorySearchPolicy, "beam": BeamSearchPolicy,
                 "population": PopulationSearchPolicy}

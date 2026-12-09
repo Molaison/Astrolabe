@@ -459,6 +459,21 @@ def _fixture_config(out_root: Path, model_dir: Path) -> dict[str, Any]:
     }
 
 
+def _load_cli_compat():
+    try:
+        from scripts.validation import _cli_compat
+
+        return _cli_compat
+    except ModuleNotFoundError:
+        path = Path(__file__).resolve().with_name("_cli_compat.py")
+        spec = importlib.util.spec_from_file_location("_validation_cli_compat", path)
+        if spec is None or spec.loader is None:
+            raise AcceptanceError(f"cannot load CLI compat helper: {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
 def _prepared_commands(
     *,
     repo_root: Path,
@@ -467,9 +482,13 @@ def _prepared_commands(
     config: Path,
 ) -> dict[str, list[str]]:
     script = repo_root / "scripts" / "validation" / "posthoc_gpu_acceptance.py"
+    try:
+        cli_module = _load_cli_compat().resolve_cli_module(repo_root)
+    except FileNotFoundError as error:
+        raise AcceptanceError(str(error)) from error
     public = [
         sys.executable,
-        "-m", "astrolabe.cli.main",
+        "-m", cli_module,
         "posthoc",
         "refold-run",
         "--manifest",

@@ -36,6 +36,9 @@ class Mutator:
     position_selector = None
     see_previous_mutations = None
     capabilities = MutatorCapabilities()
+    _internal_init_params: frozenset[str] = frozenset(
+        {"self", "sequence_model_runner", "runner"}
+    )
 
     def structure_input_assemblies(self, scores, runtime_config):
         """Assemblies consumed by this adapter's structure preparation."""
@@ -361,6 +364,34 @@ def _mcmc_from_config(term_conf, mutator_conf, *, legacy_pore=False):
     return PoreBlockingSubstitutionMutator(**kwargs)
 
 
+def _public_init_options(mutator_cls) -> set[str]:
+    """Return public config option names accepted by a mutator class."""
+    supported: set[str] = set()
+    internal: set[str] = set()
+    for cls in mutator_cls.__mro__:
+        internal.update(getattr(cls, "_internal_init_params", ()))
+    for cls in mutator_cls.__mro__:
+        parameters = inspect.signature(cls.__init__).parameters
+        supported.update(
+            key
+            for key, parameter in parameters.items()
+            if not key.startswith("_")
+            and parameter.kind not in (parameter.VAR_KEYWORD, parameter.VAR_POSITIONAL)
+        )
+        if not any(parameter.kind == parameter.VAR_KEYWORD for parameter in parameters.values()):
+            break
+    supported.difference_update(internal)
+    return supported
+
+
+def _validate_public_mutator_options(mutator_cls, kwargs, *, owner_name: str | None = None) -> None:
+    supported = _public_init_options(mutator_cls)
+    unsupported = kwargs.keys() - supported
+    if unsupported:
+        name = owner_name or mutator_cls.__name__
+        raise ValueError(f"{name} does not support options {sorted(unsupported)}")
+
+
 def _build_mpnn_mutator(
     mutator_cls,
     term_conf,
@@ -385,17 +416,7 @@ def _build_mpnn_mutator(
         mutator_kwargs["entropy_cutoff"] = entropy_cutoff
     if runner_conf.model_type == "global_label_membrane_mpnn":
         mutator_kwargs["global_transmembrane_label"] = runner_conf.global_transmembrane_label
-    supported = set()
-    for cls in mutator_cls.__mro__:
-        parameters = inspect.signature(cls.__init__).parameters
-        supported.update(key for key, parameter in parameters.items()
-                         if parameter.kind not in (parameter.VAR_KEYWORD, parameter.VAR_POSITIONAL))
-        if not any(parameter.kind == parameter.VAR_KEYWORD for parameter in parameters.values()):
-            break
-    supported.difference_update({"self", "sequence_model_runner"})
-    unsupported = mutator_kwargs.keys() - supported
-    if unsupported:
-        raise ValueError(f"{mutator_cls.__name__} does not support options {sorted(unsupported)}")
+    _validate_public_mutator_options(mutator_cls, mutator_kwargs)
     if mutator_cls.multistate == "logits":
         if mutator_kwargs.get("enforce_mutation_num"):
             raise ValueError("MPNN logits does not support exact-count sampling.")
@@ -586,10 +607,14 @@ def _build_proton_pottsmpnn_mutator(
 @register_mutator_factory("dynamicmpnn")
 def _build_dynamicmpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
     from astrolabe.mutators.dynamicmpnn import DynamicMPNNMutator
+    from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
     from astrolabe.mutators.wrappers.dynamicmpnn_run import DynamicMPNNRunner
 
     runner_conf, mutator_kwargs = _merge_runner_conf(
         mutator_conf.DynamicMPNN, term_conf
+    )
+    _validate_public_mutator_options(
+        LigandMPNNMutator, mutator_kwargs, owner_name=DynamicMPNNMutator.__name__
     )
     runner_conf["output_dir"] = str(raw_model_results_dir / "DynamicMPNN")
     return DynamicMPNNMutator(

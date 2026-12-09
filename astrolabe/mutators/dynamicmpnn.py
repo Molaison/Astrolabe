@@ -28,12 +28,15 @@ class DynamicMPNNMutator(Mutator):
     """
 
     name = "DynamicMPNN"
+    _internal_init_params = frozenset({"grouped"})
     capabilities = replace(
         LigandMPNNMutator.capabilities,
         supports_initialization_from_structure=False,
     )
 
     def __init__(self, sequence_model_runner, **kwargs):
+        if "grouped" in kwargs:
+            raise ValueError("DynamicMPNNMutator does not support options ['grouped']")
         self.runner = sequence_model_runner
         self._feature_helper = LigandMPNNMutator(
             sequence_model_runner=_NoSequenceRunner(), **kwargs

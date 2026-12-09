@@ -163,17 +163,42 @@ def _committed_caller(
     }
 
 
+def _load_cli_compat():
+    try:
+        from scripts.validation import _cli_compat
+
+        return _cli_compat
+    except ModuleNotFoundError:
+        path = Path(__file__).resolve().with_name("_cli_compat.py")
+        spec = importlib.util.spec_from_file_location("_validation_cli_compat", path)
+        if spec is None or spec.loader is None:
+            raise ContinuationError(f"cannot load CLI compat helper: {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
+def _resolve_cli_file_or_error(repo_root: Path, *, role: str) -> Path:
+    cli_compat = _load_cli_compat()
+    try:
+        return cli_compat.resolve_cli_file(repo_root)
+    except FileNotFoundError as error:
+        raise ContinuationError(f"{role} has no valid Astrolabe CLI entry: {error}") from error
+
+
 def _patched_cache_command(
     base_command: Sequence[str],
+    *,
+    continuation_root: Path,
 ) -> list[str]:
-    command = list(base_command)
+    cli_compat = _load_cli_compat()
     try:
-        index = command.index("-m")
-    except ValueError as error:
-        raise ContinuationError("public command has no python -m module form") from error
-    if command[index + 1 : index + 2] != ["astrolabe.cli.main"]:
-        raise ContinuationError("public command does not invoke astrolabe.cli.main")
-    return [command[0], "-m", "astrolabe.cli.main", *command[index + 2 :]]
+        return cli_compat.rewrite_cli_module_command(
+            base_command,
+            target_repo_root=continuation_root,
+        )
+    except (ValueError, FileNotFoundError) as error:
+        raise ContinuationError(str(error)) from error
 
 
 def _invoke_patched_cache(
@@ -183,6 +208,7 @@ def _invoke_patched_cache(
     prepared: Mapping[str, Any],
     continuation_root: Path,
     timeout_s: int,
+    command: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     capture_dir = out_root / "evidence" / "requests" / "cache_resume"
     if capture_dir.exists() and any(capture_dir.iterdir()):
@@ -196,9 +222,16 @@ def _invoke_patched_cache(
         stage="cache_resume",
         max_requests=0,
     )
-    command = _patched_cache_command(prepared["commands"]["public_caller"])
+    resolved_command = (
+        list(command)
+        if command is not None
+        else _patched_cache_command(
+            prepared["commands"]["public_caller"],
+            continuation_root=continuation_root,
+        )
+    )
     process = harness._run_process(
-        command,
+        resolved_command,
         environment=environment,
         stdout_path=out_root / "logs" / "cache.stdout.json",
         stderr_path=out_root / "logs" / "cache.stderr.log",
@@ -323,6 +356,16 @@ def run_continuation(
     item = frozen["manifest_item"]
     if Path(prepared["repo_root"]).resolve() != base_root:
         raise ContinuationError("prepared repository root differs from base capsule")
+    # Validate both capsule/bundle CLI paths and the frozen public command
+    # before writing continuation state or launching any baseline work.
+    base_cli_path = _resolve_cli_file_or_error(base_root, role="base capsule")
+    continuation_cli_path = _resolve_cli_file_or_error(
+        continuation_root, role="continuation bundle"
+    )
+    cache_command = _patched_cache_command(
+        prepared["commands"]["public_caller"],
+        continuation_root=continuation_root,
+    )
     original_failure_path = out_root / "failure.json"
     original_failure = _read_json(original_failure_path)
     if original_failure.get("error_type") != "AcceptanceError" or (
@@ -362,8 +405,8 @@ def run_continuation(
                 "path": str(continuation_root),
                 "patch_manifest": str(Path(patch_manifest).resolve()),
                 "patch_manifest_sha256": _sha256(Path(patch_manifest)),
-                "cli_sha256": _sha256(continuation_root / "astrolabe/cli/main.py"),
-                "base_cli_sha256": _sha256(base_root / "astrolabe/cli/main.py"),
+                "cli_sha256": _sha256(continuation_cli_path),
+                "base_cli_sha256": _sha256(base_cli_path),
                 "patch": patch_record,
             },
             "planned_new_requests": {
@@ -407,6 +450,7 @@ def run_continuation(
             prepared=prepared,
             continuation_root=continuation_root,
             timeout_s=timeout_s,
+            command=cache_command,
         )
         caller_after_cache = harness._tree_snapshot(
             out_root / "caller" / "runs"
@@ -457,8 +501,8 @@ def run_continuation(
                 "path": str(continuation_root),
                 "patch_manifest": str(Path(patch_manifest).resolve()),
                 "patch_manifest_sha256": _sha256(Path(patch_manifest)),
-                "cli_sha256": _sha256(continuation_root / "astrolabe/cli/main.py"),
-                "base_cli_sha256": _sha256(base_root / "astrolabe/cli/main.py"),
+                "cli_sha256": _sha256(continuation_cli_path),
+                "base_cli_sha256": _sha256(base_cli_path),
                 "patch": patch_record,
             },
             "scientific": scientific,

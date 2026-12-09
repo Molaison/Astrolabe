@@ -9,7 +9,7 @@ from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
 from astrolabe.losses.predocker import autodock_penalty
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
@@ -125,7 +125,7 @@ def main():
             unexpected.append(label)
 
     def prepare(alias, path, *, confidence=0.8, step=1):
-        scores = StandardScores([ASSEMBLY], {ASSEMBLY: [confidence]}, {ASSEMBLY: path})
+        scores = Scores([ASSEMBLY], {ASSEMBLY: [confidence]}, {ASSEMBLY: path})
         global_config.set_variable("step", step)
         mutator = LigandMPNNMutator(sequence_model_runner=None, predocker=[alias])
         with proposal_condition_scores(scores):
@@ -213,7 +213,7 @@ def main():
     # Use the original live owner: a successful bank precedes the known failure.
     global_config.predockers["Vina"] = vina
     failure = prepare("Vina", failed_input, step=10)
-    scores = StandardScores([ASSEMBLY], {ASSEMBLY: [0.8]}, {ASSEMBLY: failed_input})
+    scores = Scores([ASSEMBLY], {ASSEMBLY: [0.8]}, {ASSEMBLY: failed_input})
     loss_first = autodock_penalty(scores)[ASSEMBLY]
     failure_hit = prepare("Vina", failed_input, step=11)
     loss_hit = autodock_penalty(scores)[ASSEMBLY]
@@ -260,7 +260,7 @@ def main():
 
     write_structure(reference, omit_b13=True)
     ref_failure = prepare("Vina", path_one, step=16)
-    ref_loss = autodock_penalty(StandardScores([ASSEMBLY], {ASSEMBLY: [0.8]}, {ASSEMBLY: path_one}))[ASSEMBLY]
+    ref_loss = autodock_penalty(Scores([ASSEMBLY], {ASSEMBLY: [0.8]}, {ASSEMBLY: path_one}))[ASSEMBLY]
     observe("rewriting only Vina reference invalidates bank", {"fallback": ref_failure, "penalty": ref_loss},
             ref_failure["ligand_coords"] == read_structure(path_one)["ligand_coords"] and ref_loss == 100)
     if unexpected:

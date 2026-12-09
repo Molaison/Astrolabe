@@ -9,11 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-import Bio
 import numpy as np
-from Bio.PDB.DSSP import dssp_dict_from_pdb_file
-from Bio.PDB.Polypeptide import is_aa
-from Bio.PDB import PDBIO, Select, Structure as BioStructure
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 from astrolabe.config.loss_config import parse_tmscore_selector
@@ -34,6 +30,8 @@ def _read_gemmi_structure(resolved: pathlib.Path):
 
 def _load_full_structure(path, structure_id: str):
     """Isolated mutable structure copied from the shared cached parse."""
+    from Bio.PDB import Structure as BioStructure
+
     model = load_biopdb_model_copy(path)
     structure = BioStructure.Structure(structure_id)
     structure.add(model)
@@ -60,6 +58,7 @@ def interface_backbone_rmsd(
     must match. See docs/ph_sensitive_design.md for the paper-method boundary.
     """
     from Bio.PDB import Superimposer
+    from Bio.PDB.Polypeptide import is_aa
     from scipy.spatial import cKDTree
 
     from astrolabe.core.chain_resolution import resolve_selector_chain_ids
@@ -162,22 +161,24 @@ def _protein_only_pdb_for_dssp(file: str) -> tuple[str, Optional[str]]:
     return tmp_path, tmp_path
 
 
-class _ProteinChainSelect(Select):
-    def __init__(self, chain_ids: set[str]):
-        self.chain_ids = set(chain_ids)
-
-    def accept_chain(self, chain):
-        return chain.id in self.chain_ids
-
-    def accept_residue(self, residue):
-        return residue.id[0] == " " and is_aa(residue, standard=True)
-
-
 def _write_protein_chain_subset_pdb(
     structure_path: pathlib.Path,
     chain_ids: list[str],
     output_path: pathlib.Path,
 ) -> None:
+    from Bio.PDB import PDBIO, Select
+    from Bio.PDB.Polypeptide import is_aa
+
+    class _ProteinChainSelect(Select):
+        def __init__(self, selected_chain_ids: set[str]):
+            self.chain_ids = set(selected_chain_ids)
+
+        def accept_chain(self, chain):
+            return chain.id in self.chain_ids
+
+        def accept_residue(self, residue):
+            return residue.id[0] == " " and is_aa(residue, standard=True)
+
     structure = _load_full_structure(structure_path, "protein_subset")
     io = PDBIO()
     io.set_structure(structure)
@@ -383,6 +384,8 @@ def dssp_wrapper(file):
             except Exception:
                 pass
     else:
+        from Bio.PDB.DSSP import dssp_dict_from_pdb_file
+
         dssp_tuple = dssp_dict_from_pdb_file(dssp_input, DSSP=str(dssp_bin))[0]
 
     if tmp_file is not None:
@@ -615,6 +618,8 @@ def _write_legacy_tm_chain(source, output, chain_id):
     # Keep the historical whole-author-chain PDB export, including its
     # treatment of nonpolymer records. Do not reinterpret these old strings
     # as protomer names, Selector expressions, or partial polymer positions.
+    from Bio.PDB import PDBIO, Select
+
     structure = _load_full_structure(source, "tmscore")
     if not any(chain.id == chain_id for chain in structure.get_chains()):
         raise ValueError(f"physical chain {chain_id!r} is absent from {source}")
@@ -1208,6 +1213,8 @@ def min_dssp_fractions(eval_result, EHL_fractions, selector=None):
         # calculate dssp for each pose
         dssp_list = dssp_wrapper(str(path))
         if selector is not None:
+            from Bio.PDB.Polypeptide import is_aa
+
             region = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
             wanted = region.polymer_residues()
             model = load_readonly_model(path)

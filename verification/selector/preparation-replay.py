@@ -20,7 +20,7 @@ from astrolabe.core import global_config
 from astrolabe.core.folding_input import Input, ProteinChain
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.evaluators.evidence import attach_evaluation_records, observe_evaluation_inputs
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
 from astrolabe.mutators.utils import prepare_exclude_sites
 from astrolabe.selectors import interface_energy
@@ -132,13 +132,13 @@ class Replay:
         path = self.published if path is None else path
         # These deterministic fixture values exercise the genuine Loss score
         # axis; they are not pLDDT predictions for the archived coordinates.
-        score = StandardScores(
+        score = Scores(
             names=[STATE], complex_paths={STATE: path},
             plddt={STATE: np.linspace(0.05, 0.95, len(self.axis), dtype=np.float32)},
         )
         score.residue_order = {STATE: self.axis}
         if ambiguous:
-            score.candidate_scores = [StandardScores(names=[STATE], complex_paths={STATE: path}, plddt={})]
+            score.candidate_scores = [Scores(names=[STATE], complex_paths={STATE: path}, plddt={})]
         if recorded:
             attach_evaluation_records(
                 score, self.dispatch, invocation_id=self.invocation, step=self.invocation,

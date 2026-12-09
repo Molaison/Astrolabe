@@ -175,7 +175,7 @@ SampleKey 或 residue 轴；clone/filter/merge 和持久化保留它。结构来
 逐样本 Loss 从 canonical scope 取指标，并核对其原始 artifact 与 sample
 坐标一致；现有选择、等样本归约和接受策略由原 owner 保持。
 
-`utils.StandardScores` 只是弃用别名。旧构造字段/属性仅向 scope 和 artifact
+`utils.StandardScores` 已移除，所有新旧调用方统一使用 `astrolabe.evaluators.scores.Scores`。旧构造字段/属性仅向 scope 和 artifact
 委派，只有旧构造入口保留原有 pLDDT 比例启发式；新 scope 发布必须给单位。
 `snapshot_scores/restore_scores` 继续承接既有 v2 wire envelope，以
 `scoped_score_contract` 的 `astrolabe.scores/scoped-v1` payload 保存当前完整

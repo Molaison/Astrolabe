@@ -259,16 +259,36 @@ def _command(
     return command
 
 
+def _load_cli_compat():
+    try:
+        from scripts.validation import _cli_compat
+
+        return _cli_compat
+    except ModuleNotFoundError:
+        path = Path(__file__).resolve().with_name("_cli_compat.py")
+        spec = importlib.util.spec_from_file_location("_validation_cli_compat", path)
+        if spec is None or spec.loader is None:
+            raise ParallelAcceptanceError(f"cannot load CLI compat helper: {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
 def _public_command(
     *,
     python: Path,
     manifest: Path,
     out_root: Path,
     workers: int,
+    repo_root: Path = REPO_ROOT_DEFAULT,
 ) -> list[str]:
+    try:
+        cli_module = _load_cli_compat().resolve_cli_module(repo_root)
+    except FileNotFoundError as error:
+        raise ParallelAcceptanceError(str(error)) from error
     return [
         str(python),
-        "-m", "astrolabe.cli.main",
+        "-m", cli_module,
         "posthoc",
         "refold-run",
         "--manifest",
@@ -405,18 +425,21 @@ def prepare_acceptance(
                 manifest=manifest,
                 out_root=caller_root,
                 workers=2,
+                repo_root=repo_root,
             ),
             "public_parallel_cache_workers2": _public_command(
                 python=SIF_PYTHON,
                 manifest=manifest,
                 out_root=caller_root,
                 workers=2,
+                repo_root=repo_root,
             ),
             "public_serial_cache_workers1": _public_command(
                 python=SIF_PYTHON,
                 manifest=manifest,
                 out_root=caller_root,
                 workers=1,
+                repo_root=repo_root,
             ),
             "native_baseline": {
                 profile.name: [

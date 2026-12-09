@@ -33,24 +33,72 @@ def verify_native_artifacts(artifacts):
             raise ValueError(f"Native {name} content changed after completion")
 
 
+def _contract_source_paths():
+    source = Path(__file__).resolve().parents[2]
+    beam = Path(__file__).resolve().parent
+    sources = [
+        source.parent / 'run.py',
+        source / 'runtime/pipeline_setup.py',
+        source / 'runtime/pipeline_outputs.py',
+        source / 'runtime/pipeline_init.py',
+        source / 'runtime/pipeline_eval.py',
+        source / 'runtime/pipeline_logging.py',
+        source / 'runtime/pipeline_driver.py',
+        source / 'runtime/process_lifetime.py',
+        source / 'runtime/evaluation.py',
+        source / 'structure_processors/interface.py',
+        beam / 'protein_beam_calibration.py',
+        beam / 'protein_beam.py',
+        beam / 'protein_beam_inputs.py',
+        beam / 'protein_beam_contract.py',
+        beam / 'protein_beam_recovery.py',
+        source / 'losses/interface_holes.py',
+        source / 'losses/interaction.py',
+        beam / 'protein_beam_policy.py',
+        beam / 'protein_beam_geometry.py',
+        beam / 'protein_beam_seeds.py',
+        beam / 'protein_beam_budget.py',
+        source / 'evaluators/inference_pipeline.py',
+        source / 'evaluators/inference_backends.py',
+        source / 'evaluators/af3_lifecycle.py',
+        source / 'evaluators/af3_pool.py',
+        source / 'evaluators/af3_pipeline.py',
+        source / 'evaluators/af3_service.py',
+        source / 'evaluators/inference_service.py',
+        source / 'evaluators/wrappers/alphafold3.py',
+        source / 'evaluators/confidence_sidecar.py',
+        source / 'mutators/ligandmpnn.py',
+        source / 'mutators/utils.py',
+        source / 'mutators/base.py',
+        source / 'mutators/wrappers/ligandmpnn_run.py',
+        source / 'mutators/wrappers/ligandmpnn_utils.py',
+        beam / 'protein_beam_root_parity.py',
+        source / 'cli/app.py',
+        source / 'design/coordinator.py',
+        source / 'design/composition.py',
+        source / 'design/control_journal.py',
+        source / 'design/branch_types.py',
+        source / 'design/branching.py',
+        source / 'design/branch_execution.py',
+        source / 'design/branch_owner.py',
+        source / 'design/quotas.py',
+        source / 'design/io.py',
+        source / 'design/native_sequence.py',
+    ]
+    seen = {}
+    for path in sources:
+        if path.name in seen:
+            raise ValueError(
+                f"Duplicate scientific contract source basename {path.name!r}: "
+                f"{seen[path.name]} and {path}"
+            )
+        seen[path.name] = path
+    return sources
+
+
 def scientific_contract(cfg):
     from omegaconf import OmegaConf
-    source=Path(__file__).resolve().parents[2]
-    beam=Path(__file__).resolve().parent
-    sources=[source.parent/'run.py',source/'structure_processors/interface.py',beam/'protein_beam_calibration.py',beam/'protein_beam.py',beam/'protein_beam_inputs.py',beam/'protein_beam_contract.py',
-             source/'losses/interface_holes.py',source/'losses/interaction.py',
-             beam/'protein_beam_policy.py',beam/'protein_beam_geometry.py',beam/'protein_beam_seeds.py',
-             beam/'protein_beam_budget.py',
-             source/'evaluators/inference_pipeline.py',source/'evaluators/inference_backends.py',
-             source/'evaluators/af3_lifecycle.py',source/'evaluators/af3_pool.py',source/'evaluators/af3_pipeline.py',source/'evaluators/af3_service.py',
-             source/'evaluators/inference_service.py',source/'evaluators/wrappers/alphafold3.py',
-             source/'evaluators/confidence_sidecar.py']
-    sources += [source/'mutators/ligandmpnn.py',source/'mutators/utils.py',source/'mutators/base.py']
-    sources += [source/'mutators/wrappers/ligandmpnn_run.py',source/'mutators/wrappers/ligandmpnn_utils.py',beam/'protein_beam_root_parity.py']
-    sources += [source/'cli/app.py', source/'design/coordinator.py', source/'design/composition.py',
-                source/'design/control_journal.py', source/'design/branch_types.py',
-                source/'design/branching.py', source/'design/branch_execution.py',
-                source/'design/branch_owner.py', source/'design/quotas.py', source/'design/io.py']
+    sources = _contract_source_paths()
     data={}
     for spec in (cfg.get('homologies') or {}).values():
         if isinstance(spec,str):

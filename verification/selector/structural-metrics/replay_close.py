@@ -18,7 +18,8 @@ import pyrosetta
 
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
-from astrolabe.evaluators.utils import ComplexPoses, StandardScores
+from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.losses.base import LossEngine
 from astrolabe.config.startup_dependencies import dalphaball_init_options
 from astrolabe.utils.pyrosetta_init import ensure_pyrosetta_initialized
@@ -140,7 +141,7 @@ def pdb_copy(structure, path, chain_ids):
 
 
 def score(path, name, *, pose=False):
-    data = StandardScores([name], {name: [0.8]}, {name: path}, ptm={name: [0.75]}, iptm={name: [0.7]})
+    data = Scores([name], {name: [0.8]}, {name: path}, ptm={name: [0.75]}, iptm={name: [0.7]})
     if pose:
         data.complex_poses = ComplexPoses({name: pyrosetta.pose_from_file(str(path))})
     return data
@@ -453,7 +454,7 @@ if group == 'extra':
                 whole={'query_chain': None, 'reference_chain': None, 'query_selector': A, 'reference_selector': fixed(A)},
                 roi={'query_chain': None, 'reference_chain': None, 'query_selector': Aroi, 'reference_selector': fixed(Aroi)},
                 negative={'reference_chain': None, 'reference_selector': B})
-    pair = StandardScores(['AB', 'AC'], {'AB': [0.8], 'AC': [0.8]}, {'AB': moved_path, 'AC': ppi})
+    pair = Scores(['AB', 'AC'], {'AB': [0.8], 'AC': [0.8]}, {'AB': moved_path, 'AC': ppi})
     measurement('binder_pair_tmscore', pair, {'oligo_a': 'AB', 'oligo_b': 'AC', 'binder_chain': 'A'},
                 whole={'binder_chain': None, 'query_selector': A, 'reference_selector': A},
                 roi={'binder_chain': None, 'query_selector': Aroi, 'reference_selector': Aroi},

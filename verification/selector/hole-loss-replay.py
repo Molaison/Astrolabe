@@ -11,7 +11,7 @@ import numpy as np
 
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
 from astrolabe.losses.channel_hole import load_channel_scan_summary
 from astrolabe.selectors.selection import SelectionContext
@@ -78,7 +78,7 @@ def main():
     # Use a gradient solely to make changes in the real selected sites
     # observable; this is not an archived confidence observation.
     confidence = np.arange(1, len(sequence) + 1, dtype=float) / len(sequence)
-    scores = StandardScores([ASSEMBLY], {ASSEMBLY: [confidence]}, {ASSEMBLY: current})
+    scores = Scores([ASSEMBLY], {ASSEMBLY: [confidence]}, {ASSEMBLY: current})
     scores.residue_order = {ASSEMBLY: tuple(("A", pos) for pos in range(1, len(sequence) + 1))}
     runtime = global_config.build_runtime_context()
     selection = SelectionContext.from_evaluation(

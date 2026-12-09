@@ -13,7 +13,8 @@ from omegaconf import OmegaConf
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.core.protomer_config_parser import ParsedFile
-from astrolabe.evaluators.utils import ComplexPoses, StandardScores
+from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 from astrolabe.mutators.proteinmpnn import MultistateProteinMPNNMutator
 from astrolabe.mutators.random_substitution import RandomSubstitutionMutator
@@ -46,7 +47,7 @@ def multistate_intake(protomers, source):
     names = ["AB", "AC", "BA", "AD"]
     paths = {name: source for name in names}
     paths["AC"] = reference_ac
-    scores = StandardScores(names, {name: [0.9] for name in names}, paths)
+    scores = Scores(names, {name: [0.9] for name in names}, paths)
     runtime = {"oligo": ["AB", "AC", "BA"], "ignored_complexes": ["BA"],
                "negative_design_complexes": ["AC"]}
     mutator = MultistateProteinMPNNMutator(
@@ -67,7 +68,7 @@ def multistate_intake(protomers, source):
                     or feature["_multistate_beta"] != (-1.0 if name == "AC" else 1.0)):
                 raise RuntimeError(f"{name}: consumed an unprepared or incorrectly signed state")
             pose = ComplexPoses.construct_complex_poses(
-                StandardScores(names=[name], plddt={}, complex_paths={name: path})
+                Scores(names=[name], plddt={}, complex_paths={name: path})
             ).poses[name]
             if set(pose.sequence()) != {"A"}:
                 raise RuntimeError(f"{name}: delivered coordinate is not AllAlanine")
@@ -95,7 +96,7 @@ def serialize_exclusions(value):
 
 
 def surface_intake(protomers, source):
-    scores = StandardScores(["AB"], {"AB": [0.9]}, {"AB": source})
+    scores = Scores(["AB"], {"AB": [0.9]}, {"AB": source})
     scores.complex_poses = ComplexPoses.construct_complex_poses(scores)
     original_poses = scores.complex_poses
     mutator = RandomSubstitutionMutator(
@@ -127,7 +128,7 @@ def surface_intake(protomers, source):
                   "observed_exclusions": serialize_exclusions(observed),
                   "rebuilt_exclusions": serialize_exclusions(expected), "native_model_calls": 0}
     # A selected subset must not reintroduce the original poses during merge.
-    mixed = StandardScores(["AB", "BA"], {"AB": [0.9], "BA": [0.9]}, {"AB": source, "BA": source})
+    mixed = Scores(["AB", "BA"], {"AB": [0.9], "BA": [0.9]}, {"AB": source, "BA": source})
     mixed.complex_poses = ComplexPoses.construct_complex_poses(mixed)
     mixed_poses = mixed.complex_poses
     with mutation_structure_input(mutator, mixed, {"ignored_complexes": ["BA"]}) as prepared:
@@ -183,7 +184,7 @@ def main():
         return
     mutator = LigandMPNNMutator(sequence_model_runner=None, predocker=["Prepare"])
     names = ["AB", "BA", "AC"]
-    scores = StandardScores(names, {name: [0.9] for name in names}, {name: source for name in names})
+    scores = Scores(names, {name: [0.9] for name in names}, {name: source for name in names})
     runtime = {"ignored_complexes": ["BA"], "negative_design_complexes": ["AC"]}
     with mutation_structure_input(mutator, scores, runtime) as prepared:
         features = mutator.prepare_mutation_input(protomers, prepared, runtime)

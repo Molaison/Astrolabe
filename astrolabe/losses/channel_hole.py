@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
 import numpy as np
-from Bio.PDB import PDBIO, Structure as BioStructure
 
 from astrolabe.core.repeat_symmetry import (
     apply_transform,
@@ -73,6 +72,8 @@ def _load_structure(path_like: str | pathlib.Path):
     caller receives its own copy and the cached template can never be poisoned
     by a concurrent loss thread.
     """
+    from Bio.PDB import Structure as BioStructure
+
     path = _as_path(path_like)
     model = load_biopdb_model_copy(path)
     structure = BioStructure.Structure(path.stem)
@@ -164,6 +165,8 @@ def _write_aligned_structure_as_pdb(
         coord = np.asarray(atom.coord, dtype=float)
         atom.coord = apply_transform(coord[None, :], rotation, translation)[0]
 
+    from Bio.PDB import PDBIO
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     io = PDBIO()
     io.set_structure(structure)
@@ -176,6 +179,8 @@ def _write_structure_as_pdb(
     structure_path: pathlib.Path,
     output_path: pathlib.Path,
 ) -> pathlib.Path:
+    from Bio.PDB import PDBIO
+
     structure = _load_structure(structure_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     io = PDBIO()
