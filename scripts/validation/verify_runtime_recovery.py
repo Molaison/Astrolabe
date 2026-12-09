@@ -126,10 +126,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, default=os.environ.get("TLA2TOOLS_JAR"))
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--self-test", action="store_true",
-                        help="Also require broken models and real code variants to fail.")
-    parser.add_argument("--behavior-only", action="store_true",
-                        help="Run real code tests without the source-sync gate during diagnosis.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--self-test", action="store_true",
+                      help="Also require broken models and real code variants to fail.")
+    mode.add_argument("--behavior-only", action="store_true",
+                      help="Run real code tests without the source-sync gate during diagnosis.")
     args = parser.parse_args()
     output = args.output or Path(tempfile.mkdtemp(prefix="astrolabe-recovery-"))
     output = output.resolve()
