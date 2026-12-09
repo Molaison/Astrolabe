@@ -12,7 +12,8 @@ from typing import Generic, TypeVar
 
 from .types import (
     Capability, ComponentDescriptor, Dependency, InputManifest, Key, Requirement,
-    SamplingPolicy, SelectedOptionsSchema, key_for, manifest, _Prepared,
+    SamplingPolicy, SelectedOptionsSchema, key_for, manifest, serialized_type_tag,
+    _Prepared,
 )
 
 I = TypeVar("I")
@@ -132,8 +133,8 @@ def _describe_operation(
         raise TypeError("implementation entries must be callables or classes")
     if any(not isinstance(error, type) or not issubclass(error, Exception) for error in terminal_errors):
         raise TypeError("terminal_errors must contain explicit Exception classes")
-    request_codec = request_codec or DataclassCodec(request_type, f"{request_type.__module__}.{request_type.__qualname__}/v1")
-    result_codec = result_codec or DataclassCodec(result_type, f"{result_type.__module__}.{result_type.__qualname__}/v1")
+    request_codec = request_codec or DataclassCodec(request_type, f"{serialized_type_tag(request_type)}/v1")
+    result_codec = result_codec or DataclassCodec(result_type, f"{serialized_type_tag(result_type)}/v1")
     options = dict(options or {})
     schema = schema or {"type": "object", "properties": {}, "additionalProperties": False}
     # Validate selected options before registration/model construction.

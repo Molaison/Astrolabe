@@ -174,15 +174,17 @@ class DataclassCodec(Generic[T]):
         self.identity = identity
         self._sealed = False
         registered: dict[str, type[Any]] = {}
+        decode_registered: dict[str, type[Any]] = {}
         for dataclass_type in _design_dataclass_types():
-            registered[_type_tag(dataclass_type)] = dataclass_type
+            _register_dataclass_type(registered, decode_registered, dataclass_type)
         if value_type is not object:
-            registered[_type_tag(value_type)] = value_type
+            _register_dataclass_type(registered, decode_registered, value_type)
         for nested_type in nested_types:
             if not isinstance(nested_type, type) or not is_dataclass(nested_type):
                 raise TypeError("nested_types entries must be dataclass types")
-            registered[_type_tag(nested_type)] = nested_type
+            _register_dataclass_type(registered, decode_registered, nested_type)
         self._types = registered
+        self._decode_types = decode_registered
         self._field_cache: dict[
             type[Any],
             tuple[
@@ -229,12 +231,14 @@ class DataclassCodec(Generic[T]):
 
         if self._sealed:
             raise RuntimeError("cannot register types after codec use")
-        additions: dict[str, type[Any]] = {}
+        additions: dict[str, type[Any]] = dict(self._types)
+        decode_additions: dict[str, type[Any]] = dict(self._decode_types)
         for value_type in value_types:
             if not isinstance(value_type, type) or not is_dataclass(value_type):
                 raise TypeError("registered types must be dataclasses")
-            additions[_type_tag(value_type)] = value_type
-        self._types.update(additions)
+            _register_dataclass_type(additions, decode_additions, value_type)
+        self._types = additions
+        self._decode_types = decode_additions
 
     @property
     def _used(self) -> bool:
@@ -522,7 +526,7 @@ class DataclassCodec(Generic[T]):
             encoded_fields = value["fields"]
             if type(tag) is not str or type(encoded_fields) is not dict:
                 raise ValueError("invalid dataclass envelope")
-            value_type = self._types.get(tag)
+            value_type = self._decode_types.get(tag)
             if value_type is None:
                 raise TypeError(f"unregistered dataclass type {tag!r}")
             _, _, expected_fields, required_fields, _ = self._type_info(value_type)
@@ -761,7 +765,7 @@ class DataclassCodec(Generic[T]):
             encoded_fields = value["fields"]
             if not isinstance(tag, str) or not isinstance(encoded_fields, dict):
                 raise ValueError(f"invalid dataclass envelope at {path}")
-            value_type = self._types.get(tag)
+            value_type = self._decode_types.get(tag)
             if value_type is None:
                 raise TypeError(f"unregistered dataclass type {tag!r}")
             expected_fields = {field.name for field in fields(value_type)}
@@ -833,6 +837,27 @@ class DataclassCodec(Generic[T]):
 
 def _type_tag(value_type: type[Any]) -> str:
     return design_types.serialized_type_tag(value_type)
+
+
+def _type_aliases(value_type: type[Any]) -> tuple[str, ...]:
+    return design_types.serialized_type_aliases(value_type)
+
+
+def _register_dataclass_type(
+    canonical_map: dict[str, type[Any]],
+    decode_map: dict[str, type[Any]],
+    value_type: type[Any],
+) -> None:
+    canonical = _type_tag(value_type)
+    existing = canonical_map.get(canonical)
+    if existing is not None and existing is not value_type:
+        raise ValueError(f"conflicting dataclass registration for {canonical!r}")
+    canonical_map[canonical] = value_type
+    for alias in _type_aliases(value_type):
+        existing_alias = decode_map.get(alias)
+        if existing_alias is not None and existing_alias is not value_type:
+            raise ValueError(f"conflicting dataclass decode alias {alias!r}")
+        decode_map[alias] = value_type
 
 
 def _design_dataclass_types() -> tuple[type[Any], ...]:
@@ -946,10 +971,11 @@ class DataStore:
         reuse_durable_closures: bool = False,
         memory_budget_bytes: int | None = _DEFAULT_MEMORY_BUDGET_BYTES,
     ) -> None:
-        # Freeze the absolute root at construction. A later ``os.chdir`` must
-        # not move durable bytes or invalidate ``_persisted`` for this store.
+        # Freeze the absolute root at construction without dereferencing
+        # symlinks, so a later ``os.chdir`` cannot move durable bytes while
+        # mixed-layout detection and symlink compaction guards see the real path.
         self.root = checkpoint_blobs._logical_root(
-            None if root is None else Path(root).resolve()
+            None if root is None else Path(os.path.abspath(root))
         )
         self._checkpoint_db = checkpoint_blobs.checkpoint_db(self.root)
         # Guards ``_memory``/``_persisted`` and the validated-children LRU. Disk
@@ -1270,6 +1296,9 @@ class DataStore:
             pending.extend(children)
         return closure
 
+    def _validate_compaction_target(self) -> None:
+        checkpoint_blobs.validate_not_symlink(self.root, self._checkpoint_db)
+
     def compact(self, keep_references: tuple[Blob, ...]) -> dict[str, int]:
         """Remove objects outside the complete live closure.
 
@@ -1277,7 +1306,12 @@ class DataStore:
         traversal follows only canonical object names and never symlinks or
         decoded codec paths. Durable closure proofs expire after collection.
         """
+        self._validate_compaction_target()
         closure = self.collect_closure(tuple(keep_references))
+        return self._compact_closure(closure)
+
+    def _compact_closure(self, closure: set[Blob]) -> dict[str, int]:
+        self._validate_compaction_target()
         if self.root is None:
             with self._lock:
                 before = sum(len(value) for value in self._memory.values())

@@ -25,6 +25,25 @@ def _logical_root(root):
     return root
 
 
+def validate_not_symlink(root, checkpoint_db=None):
+    """Reject symlinked checkpoint roots, databases, or framework directories."""
+    if root is not None:
+        logical = _logical_root(root)
+        if root.is_symlink() or (logical is not None and logical.is_symlink()):
+            raise ValueError(f"cannot compact a symlink object root: {root}")
+        if _is_checkpoint_root(root) and root.parent.is_symlink():
+            raise ValueError(f"cannot compact a symlink framework directory: {root.parent}")
+        if logical is not None and _is_checkpoint_root(logical) and logical.parent.is_symlink():
+            raise ValueError(f"cannot compact a symlink framework directory: {logical.parent}")
+    if checkpoint_db is not None:
+        if checkpoint_db.is_symlink():
+            raise ValueError(f"cannot compact a symlink object store: {checkpoint_db}")
+        if _is_checkpoint_root(checkpoint_db) and checkpoint_db.parent.is_symlink():
+            raise ValueError(
+                f"cannot compact a symlink framework directory: {checkpoint_db.parent}"
+            )
+
+
 def _published_layout(root):
     root = _logical_root(root)
     database = root.with_suffix(".sqlite")
@@ -192,11 +211,14 @@ def prune(path, keep_references):
             raise TypeError("keep_references must contain Blob values")
         keep.add((reference.codec, reference.identity.digest))
 
+    raw_path = path
     path = _logical_root(path)
     if path is None:
         return {"kept": 0, "removed": 0, "bytes_before": 0, "bytes_after": 0}
+    validate_not_symlink(raw_path)
     if path.name == "data":
         path = path.with_suffix(".sqlite")
+    validate_not_symlink(None, path)
     before = path.stat().st_size if path.is_file() else 0
     if not path.is_file():
         return {"kept": 0, "removed": 0, "bytes_before": before, "bytes_after": before}

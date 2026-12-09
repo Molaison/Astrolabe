@@ -19,6 +19,8 @@ from pathlib import Path, PurePath
 import re
 from typing import TYPE_CHECKING, Any, Literal
 
+from astrolabe.utils.atomic_io import publish_bytes_exclusive
+
 from .reference_codecs import (
     UnsupportedLegacyState,
     _FILE_BYTES_CODEC,
@@ -949,40 +951,15 @@ def snapshot_scores(
 
 
 def _write_exact(path: Path, content: bytes, *, sync: bool = True) -> None:
-    if path.exists():
-        if not path.is_file() or path.read_bytes() != content:
-            raise FileExistsError(
-                f"restore destination already contains different data: {path}"
-            )
-        return
-    descriptor = None
-    created = False
-    try:
-        descriptor = os.open(
-            path,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-            0o600,
-        )
-        created = True
-        with os.fdopen(descriptor, "wb") as handle:
-            descriptor = None
-            handle.write(content)
-            handle.flush()
-            if sync:
-                os.fsync(handle.fileno())
-    except FileExistsError:
-        if path.is_file() and path.read_bytes() == content:
-            return
-        raise
-    except BaseException:
-        if descriptor is not None:
-            os.close(descriptor)
-        if created:
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-        raise
+    publish_bytes_exclusive(
+        path,
+        content,
+        allow_identical=True,
+        mode=0o600,
+        sync=sync,
+        sync_parent=False,
+        conflict_message=f"restore destination already contains different data: {path}",
+    )
 
 
 def _restore_structures(

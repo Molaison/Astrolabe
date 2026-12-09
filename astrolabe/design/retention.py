@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 from typing import Mapping
 
+from astrolabe.utils.atomic_io import publish_bytes_exclusive
+
 
 RETENTION_MODES = ("normal", "resume", "durable")
 RETENTION_ENV = "ASTROLABE_RETENTION_MODE"
@@ -154,44 +156,13 @@ def materialize_structure(
     digest = hashlib.sha256(content).hexdigest()
     target = root / f"{digest}{suffix}"
     root.mkdir(parents=True, exist_ok=True)
-    try:
-        descriptor = os.open(
-            target,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-            0o600,
-        )
-    except FileExistsError:
-        try:
-            existing = target.read_bytes()
-        except FileNotFoundError:
-            raise
-        if existing != content:
-            raise FileExistsError(
-                f"content-addressed structure collision at {target}"
-            )
-        return target, digest
-
-    try:
-        view = memoryview(content)
-        written = 0
-        while written < len(view):
-            written += os.write(descriptor, view[written:])
-        if sync:
-            os.fsync(descriptor)
-    except BaseException:
-        os.close(descriptor)
-        try:
-            target.unlink()
-        except FileNotFoundError:
-            pass
-        raise
-    else:
-        os.close(descriptor)
-
-    if sync:
-        parent_descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(parent_descriptor)
-        finally:
-            os.close(parent_descriptor)
+    publish_bytes_exclusive(
+        target,
+        content,
+        allow_identical=True,
+        mode=0o600,
+        sync=sync,
+        sync_parent=sync,
+        conflict_message=f"content-addressed structure collision at {target}",
+    )
     return target, digest

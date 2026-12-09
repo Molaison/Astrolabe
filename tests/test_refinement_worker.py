@@ -22,7 +22,7 @@ from astrolabe.design.legacy import LegacyContext
 from astrolabe.design.native_scores import restore_scores
 from astrolabe.design.native_refinement import _SCORE_RECEIPT_CODEC
 from astrolabe.design.runtime import ContractConflict, OutcomeUnknown
-from astrolabe.design.store import DataStore, design_codec
+from astrolabe.design.store import BlobUnavailable, DataStore, design_codec
 from astrolabe.design.types import Assignment, Blob, Key, SequenceEntity
 from astrolabe.evaluators.registry import EvaluatorRegistry
 from astrolabe.evaluators.base import Evaluator
@@ -188,52 +188,92 @@ def import_source(session, tmp_path):
 
 
 @pytest.mark.parametrize("damage", [
-    "candidate", "seed", "child", "missing_blob", "corrupt_blob", "missing_sidecar",
-    "corrupt_sidecar", "unfinished", "missing_rng",
+    "candidate",
+    "seed",
+    "child",
+    "missing_blob",
+    "corrupt_blob",
+    "missing_sidecar",
+    "corrupt_sidecar",
+    "unfinished",
+    "missing_rng",
+    "missing_rng_blob",
+    "corrupted_digest",
 ])
 def test_root_import_rejects_invalid_evidence_before_prediction(import_source, tmp_path, damage):
     owner, calls, _args, task, raw, path = import_source
     source_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
     task = {**task, "_request_hash": "new-root"}
+    expected_exc: type[Exception] = ContractConflict
+    expected_cause: type[Exception] | None = None
+    expected_match: str | None = None
     if damage == "candidate":
         task["candidate_identity"] = "f" * 64
+        expected_match = "candidate_identity"
     elif damage == "seed":
         task["seed"] += 1
+        expected_match = "seed"
     elif damage == "child":
         task["parent_id"] = 2
-    elif damage in {"missing_blob", "corrupt_blob"}:
-        blob = worker._blob(raw["raw_scores"])
+        expected_match = "root"
+    elif damage in {"missing_blob", "corrupt_blob", "missing_rng_blob"}:
+        blob = worker._blob(
+            raw["prediction_after_rng"] if damage == "missing_rng_blob" else raw["raw_scores"]
+        )
         if owner.data._checkpoint_db is not None:
             import sqlite3
 
             with sqlite3.connect(owner.data._checkpoint_db) as conn:
-                if damage == "missing_blob":
-                    conn.execute(
+                if damage in {"missing_blob", "missing_rng_blob"}:
+                    cursor = conn.execute(
                         "DELETE FROM objects WHERE codec=? AND digest=?",
                         (blob.codec, blob.identity.digest),
                     )
                 else:
-                    conn.execute(
+                    cursor = conn.execute(
                         "UPDATE objects SET payload=? WHERE codec=? AND digest=?",
                         (b"corrupt", blob.codec, blob.identity.digest),
                     )
+                assert cursor.rowcount == 1
                 conn.commit()
         else:
             blob_path = owner.data._path_for(blob)
-            blob_path.unlink() if damage == "missing_blob" else blob_path.write_bytes(b"corrupt")
+            assert blob_path.is_file()
+            blob_path.unlink() if damage != "corrupt_blob" else blob_path.write_bytes(b"corrupt")
+        expected_exc = OutcomeUnknown
+        expected_cause = ValueError if damage == "corrupt_blob" else BlobUnavailable
     elif damage in {"missing_sidecar", "corrupt_sidecar"}:
         sidecar = Path(raw["sidecars"][0]["path"])
         sidecar.unlink() if damage == "missing_sidecar" else sidecar.write_bytes(b"corrupt")
+        expected_exc = OutcomeUnknown
     elif damage == "unfinished":
         path = path.with_suffix(".issued.json")
+        expected_match = "completed raw receipt"
     elif damage == "missing_rng":
-        del raw["prediction_after_rng"]
-        path.write_text(json.dumps(raw))
-    with pytest.raises((ContractConflict, OutcomeUnknown, KeyError)):
+        damaged = dict(raw)
+        del damaged["prediction_after_rng"]
+        path.write_text(json.dumps(damaged), encoding="utf-8")
+        # Recompute preflight digest so this case tests missing RNG rather than digest drift.
+        source_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        expected_exc = OutcomeUnknown
+        expected_cause = KeyError
+    elif damage == "corrupted_digest":
+        source_sha256 = "0" * 64
+        expected_exc = ContractConflict
+        expected_match = "source root receipt changed after preflight"
+    with pytest.raises(expected_exc) as exc_info:
         worker.import_root_prediction(
             path, source_sha256=source_sha256, task=task,
             data=DataStore(tmp_path / "target-data"), output_root=tmp_path / "target",
         )
+    if expected_cause is not None:
+        assert isinstance(exc_info.value.__cause__, expected_cause)
+        if damage == "missing_rng":
+            assert exc_info.value.__cause__.args == ("prediction_after_rng",)
+        elif damage == "corrupt_blob":
+            assert "digest" in str(exc_info.value.__cause__).lower()
+    if expected_match is not None:
+        assert expected_match in str(exc_info.value)
     assert calls == []
     assert not (tmp_path / "target" / "receipts").exists()
 

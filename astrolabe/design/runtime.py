@@ -235,7 +235,7 @@ class Runtime:
                  scientific_contract: Key | None = None, on_checkpoint=None,
                  require_existing=False, retention: str = "normal"):
         self.retention_mode = parse_retention_mode(retention)
-        self.root = Path(root).resolve() if root is not None else None
+        self.root = Path(os.path.abspath(root)) if root is not None else None
         self.data = data if data is not None else DataStore(self.root / "data" if self.root else None)
         self.data.register(design_codec)
         self._json = JSONCodec()
@@ -439,6 +439,49 @@ class Runtime:
         except (BlobUnavailable, FileNotFoundError) as error:
             raise RecoveryDataUnavailable(f"checkpoint {name}", error) from error
 
+    _RECOVERY_RESULT_CODECS = frozenset({
+        "astrolabe.design.native_support.ModelReady/v1",
+    })
+
+    def _attempt_requires_result_for_recovery(self, record: dict) -> bool:
+        if record.get("status") != "completed":
+            return False
+        result_record = record.get("result")
+        if not (
+            isinstance(result_record, dict)
+            and "identity" in result_record
+            and "codec" in result_record
+        ):
+            return False
+        if result_record.get("codec") in self._RECOVERY_RESULT_CODECS:
+            return True
+        operation = self.operations.get(record.get("component"))
+        return (
+            operation is not None
+            and getattr(operation, "on_result", None) is not None
+            and not getattr(operation, "paid_boundary", "")
+        )
+
+    @staticmethod
+    def _pruned_attempt_slots(
+        attempts: dict[str, dict], selected: set[str] | None, closure: set[Blob],
+    ) -> list[str]:
+        if selected is None:
+            return []
+        pruned: list[str] = []
+        for slot, record in attempts.items():
+            if record.get("status") not in ("completed", "failed"):
+                continue
+            result_record = record.get("result")
+            if (
+                isinstance(result_record, dict)
+                and "identity" in result_record
+                and "codec" in result_record
+                and _blob(result_record) not in closure
+            ):
+                pruned.append(slot)
+        return sorted(pruned)
+
     def compact_storage(
         self, *, keep_checkpoints: Iterable[str] | None = None,
         extra_blobs: Iterable[Blob] = (),
@@ -447,14 +490,16 @@ class Runtime:
 
         Retention metadata is operational and never changes the scientific
         contract. Explicit checkpoint selection permits removal of terminal
-        request/result history; RNG receipts and all non-terminal references
-        remain authoritative regardless of that selection.
+        request/result history; RNG receipts, CallKey metadata, recovery-required
+        initialization results, and all non-terminal references remain
+        authoritative regardless of that selection.
         """
         with self._journal_lock:
             if self._closed:
                 raise RuntimeError("Runtime is closed")
             selected = None if keep_checkpoints is None else set(keep_checkpoints)
             checkpoints = self._records("checkpoint")
+            attempts = self._records("attempt")
             removed_names = [name for name in checkpoints
                              if selected is not None and name not in selected]
             keep_blobs = list(extra_blobs)
@@ -477,27 +522,59 @@ class Runtime:
                 collect_records(record.get("payload"))
                 # bind() restores this entry RNG independently of its payload.
                 collect_records(record.get("rng"))
-            for record in self._records("attempt").values():
+            for record in attempts.values():
                 if selected is None or record.get("status") not in ("completed", "failed"):
                     collect_records(record)
                 else:
                     collect_records(record.get("before"))
                     collect_records(record.get("rng"))
+                    key_record = record.get("key")
+                    if (
+                        isinstance(key_record, dict)
+                        and "identity" in key_record
+                        and "codec" in key_record
+                    ):
+                        key_blob = _blob(key_record)
+                        try:
+                            key_value = self.data.get(key_blob, design_codec)
+                        except (BlobUnavailable, FileNotFoundError, KeyError, TypeError, ValueError):
+                            key_value = None
+                        if isinstance(key_value, CallKey):
+                            keep_blobs.append(key_blob)
+                    if self._attempt_requires_result_for_recovery(record):
+                        collect_records(record.get("result"))
+
+            # Validate compaction target and reference closure BEFORE mutating
+            # either store; then commit journal.sqlite FIRST so data.sqlite/file
+            # pruning never deletes blobs still referenced by a committed journal.
+            if self.root is not None and self.root.is_symlink():
+                raise ValueError(f"cannot compact a symlink runtime root: {self.root}")
+            self.data._validate_compaction_target()
+            closure = self.data.collect_closure(tuple(keep_blobs))
+            pruned_slots = self._pruned_attempt_slots(attempts, selected, closure)
 
             if self._connection is None:
-                stats = self.data.compact(tuple(keep_blobs))
                 for name in removed_names:
                     del self._memory["checkpoint", name]
+                for slot in pruned_slots:
+                    self._memory["attempt_pruned", slot] = {"pruned": True}
+                stats = self.data._compact_closure(closure)
             else:
-                # A failed closure validation must not publish checkpoint loss.
                 with self._connection:
-                    self._connection.executemany(
-                        "DELETE FROM records WHERE kind='checkpoint' AND name=?",
-                        ((name,) for name in removed_names),
-                    )
-                    stats = self.data.compact(tuple(keep_blobs))
+                    if removed_names:
+                        self._connection.executemany(
+                            "DELETE FROM records WHERE kind='checkpoint' AND name=?",
+                            ((name,) for name in removed_names),
+                        )
+                    if pruned_slots:
+                        self._connection.executemany(
+                            "INSERT OR REPLACE INTO records (kind, name, value) "
+                            "VALUES ('attempt_pruned', ?, ?)",
+                            ((slot, '{"pruned":true}') for slot in pruned_slots),
+                        )
                 if removed_names:
                     self._connection.execute("VACUUM")
+                stats = self.data._compact_closure(closure)
             return stats
 
     def _capture_rng(self):
@@ -799,8 +876,14 @@ class Runtime:
                 try:
                     result = self.data.get(_blob(previous["result"]), descriptor.result_codec)
                 except (BlobUnavailable, FileNotFoundError) as error:
+                    pruned = self._read("attempt_pruned", slot) is not None
+                    detail = (
+                        f"attempt {slot} ({call_work_id}/{named_round}) "
+                        "(pruned by storage compaction)"
+                        if pruned else f"attempt {slot} ({call_work_id}/{named_round})"
+                    )
                     raise RecoveryDataUnavailable(
-                        f"attempt {slot} ({call_work_id}/{named_round})", error,
+                        detail, error,
                         attempt=slot, result_missing=True,
                     ) from error
                 self._validate_result(operation, prepared, result)

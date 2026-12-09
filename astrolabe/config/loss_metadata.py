@@ -70,6 +70,30 @@ def pyrosetta_loss_types() -> frozenset[str]:
     return PYROSETTA_LOSS_TYPES
 
 
+# Single-source pair-matrix retention metadata for built-in losses. Keep these
+# audited against every loss in astrolabe/losses/ that reads residue-pair PAE,
+# PDE, or contact_probs matrices so normal/resume retention never strips a
+# required matrix before scoring.
+PAE_MATRIX_LOSSES = frozenset({
+    "contact_pae",
+    "halludesign_af3_ipae",
+    "interchain_pae",
+    "interchain_pae_block_min",
+    "ipae",
+    "ipae_max",
+    "ipae_mean",
+    "ipae_min",
+    "ipae_minimal",
+    "ipsae",
+    "ipsae_min",
+    "pae",
+    "pae_min",
+    "scaled_pae_min",
+})
+PDE_MATRIX_LOSSES = frozenset({"pde"})
+CONTACT_PROBS_LOSSES = frozenset({"contact_probs"})
+
+
 @dataclass(frozen=True)
 class LossSpec:
     required_params: tuple[str, ...]

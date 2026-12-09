@@ -27,7 +27,13 @@ from pathlib import Path
 from typing import Any
 
 from astrolabe.config.configuration import SearchAlgorithm, validate_execution_selection
+from astrolabe.config.loss_metadata import (
+    CONTACT_PROBS_LOSSES,
+    PAE_MATRIX_LOSSES,
+    PDE_MATRIX_LOSSES,
+)
 from astrolabe.design.refinement_execution import refinement_model_sharing
+from astrolabe.design.refinement_worker import delivered_root_raw_receipt_blobs
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.owner import SCIENTIFIC_OWNER
 from astrolabe.design.retention import PersistenceLayout, resolve_retention_policy
@@ -40,26 +46,6 @@ from astrolabe.profiling.stages import stage_span
 
 
 LOGGER = logging.getLogger(__name__)
-
-_PAE_MATRIX_LOSSES = frozenset(
-    {
-        "pae",
-        "contact_pae",
-        "interchain_pae",
-        "ipsae",
-        "ipsae_min",
-        "pae_min",
-        "scaled_pae_min",
-        "ipae",
-        "ipae_mean",
-        "ipae_min",
-        "ipae_minimal",
-        "ipae_max",
-        "halludesign_af3_ipae",
-    }
-)
-_PDE_MATRIX_LOSSES = frozenset({"pde"})
-_CONTACT_PROBS_LOSSES = frozenset({"contact_probs"})
 
 
 _SEARCH_KEYS = frozenset(
@@ -1304,11 +1290,11 @@ def _required_pair_metrics(
             source, _ = resolve_confidence_selectors(spec_name, configured)
             configured_sample = source == SAMPLE
         planned_contact = frozen and spec_name == "contact_pae"
-        if spec_name in _PAE_MATRIX_LOSSES and not (planned_contact or configured_sample):
+        if spec_name in PAE_MATRIX_LOSSES and not (planned_contact or configured_sample):
             required.update(CONFIDENCE_ALIASES["pae"])
-        if spec_name in _PDE_MATRIX_LOSSES and not configured_sample:
+        if spec_name in PDE_MATRIX_LOSSES and not configured_sample:
             required.update(CONFIDENCE_ALIASES["pde"])
-        if spec_name in _CONTACT_PROBS_LOSSES or name == "contact_probs":
+        if spec_name in CONTACT_PROBS_LOSSES or name == "contact_probs":
             required.add("contact_probs")
 
     if run_module._selects_hipae(cfg):
@@ -3421,6 +3407,9 @@ def _run_configured_refinement_locked(
                         reference = runtime.load(checkpoint_name)
                         if isinstance(reference, Blob):
                             extra_blobs.append(reference)
+                    extra_blobs.extend(
+                        delivered_root_raw_receipt_blobs(layout.worker_root)
+                    )
                     runtime.compact_storage(
                         keep_checkpoints=keep_checkpoints,
                         extra_blobs=extra_blobs,

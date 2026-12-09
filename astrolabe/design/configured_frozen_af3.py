@@ -52,7 +52,9 @@ from .native_region_ipsae2 import (
     REGION_IPSAE2_CODEC, FrozenRegionIPSAE2, NamedProteinRegionIPSAE2,
     freeze_region_ipsae2, normalize_region_plan, validate_region_folds, validate_region_ipsae2,
 )
-from .native_scores import NATIVE_STRUCTURE_BYTES_CODEC, _write_exact
+from astrolabe.utils.atomic_io import publish_bytes_exclusive
+
+from .native_scores import NATIVE_STRUCTURE_BYTES_CODEC
 from .portable_native_state import _plain_config
 from .store import DataStore, DataclassCodec, JSONCodec
 from .types import Blob, Key, key_for
@@ -472,7 +474,15 @@ def _legacy_projection(
         filename = (f"{content.identity.digest}{suffix}" if deduplicate_structures
                     else f"state-{index}-model.cif")
         path = directory / filename
-        _write_exact(path, data.get(content, NATIVE_STRUCTURE_BYTES_CODEC), sync=sync_files)
+        publish_bytes_exclusive(
+            path,
+            data.get(content, NATIVE_STRUCTURE_BYTES_CODEC),
+            allow_identical=True,
+            mode=0o600,
+            sync=sync_files,
+            sync_parent=False,
+            conflict_message=f"restore destination already contains different data: {path}",
+        )
         paths[name] = path
     overall_metrics: dict[str, dict[str, list[Any]]] = {}
     overall_units: dict[str, str] = {}

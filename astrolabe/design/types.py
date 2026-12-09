@@ -1283,18 +1283,81 @@ def _read_allowed_tokens(reference: Blob, data: Any) -> dict[int, frozenset[str]
     return result
 
 
+# Canonical f4266c20 wire tags for persisted dataclasses whose defining module
+# moved during package reorganization. Both canonical encoding / protocol IDs
+# and decode compatibility are anchored here rather than to cls.__module__.
+_HISTORICAL_WIRE_TAGS: dict[tuple[str, str], str] = {
+    ("astrolabe.design.native_refinement", "DurableProposalRequest"): (
+        "astrolabe.design.native_refinement_runtime.DurableProposalRequest"
+    ),
+    ("astrolabe.design.native_refinement", "DurablePredictionRequest"): (
+        "astrolabe.design.native_refinement_runtime.DurablePredictionRequest"
+    ),
+    ("astrolabe.design.native_refinement", "RawPredictionReceipt"): (
+        "astrolabe.design.native_refinement_runtime.RawPredictionReceipt"
+    ),
+    ("astrolabe.design.native_refinement", "ScoreReceipt"): (
+        "astrolabe.design.native_refinement_runtime.ScoreReceipt"
+    ),
+    ("astrolabe.design.native_refinement", "DurableMeasurementRequest"): (
+        "astrolabe.design.native_refinement_runtime.DurableMeasurementRequest"
+    ),
+    ("astrolabe.design.native_refinement", "BufferedTerminal"): (
+        "astrolabe.design.native_refinement_runtime.BufferedTerminal"
+    ),
+    ("astrolabe.design.native_refinement", "TerminalBuffer"): (
+        "astrolabe.design.native_refinement_runtime.TerminalBuffer"
+    ),
+    ("astrolabe.design.beam.rna_prepared", "RNAProvenance"): (
+        "astrolabe.rna_prepared.RNAProvenance"
+    ),
+    ("astrolabe.design.beam.rna_prepared", "RNAPreparedCheckpoint"): (
+        "astrolabe.rna_prepared.RNAPreparedCheckpoint"
+    ),
+    ("astrolabe.design.beam.rna_beam", "_RNAPreparedCheckpoint"): (
+        "astrolabe.rna_beam._RNAPreparedCheckpoint"
+    ),
+    ("astrolabe.design.beam.rna_beam", "_BivalentRawOutput"): (
+        "astrolabe.rna_beam._BivalentRawOutput"
+    ),
+}
+
+
 def serialized_type_tag(value_type: type) -> str:
     """One v1 translation for both content identities and durable decoding.
 
-    These are wire names, not additional runtime types. Renaming a scientific
-    class must not silently rename a paid request or invalidate its receipts.
+    These are wire names, not additional runtime types. Renaming or moving a
+    persisted class must not silently rename a paid request or invalidate its
+    receipts.
     """
     wire_names = {
         SequenceEntity: "Polymer",
         SegmentPlacement: "Occurrence",
         EditSpace: "Domain",
     }
-    return f"{value_type.__module__}.{wire_names.get(value_type, value_type.__qualname__)}"
+    if value_type in wire_names:
+        return f"{value_type.__module__}.{wire_names[value_type]}"
+    historical = _HISTORICAL_WIRE_TAGS.get(
+        (value_type.__module__, value_type.__qualname__)
+    )
+    if historical is not None:
+        return historical
+    return f"{value_type.__module__}.{value_type.__qualname__}"
+
+
+def serialized_type_aliases(value_type: type) -> tuple[str, ...]:
+    """Return all wire tags accepted when decoding ``value_type``.
+
+    The first entry is always the canonical tag emitted by
+    ``serialized_type_tag(value_type)``. For moved persisted dataclasses, the
+    transitional post-move module tag is also accepted on decode so artifacts
+    written under either layout remain readable.
+    """
+    canonical = serialized_type_tag(value_type)
+    current = f"{value_type.__module__}.{value_type.__qualname__}"
+    if (value_type.__module__, value_type.__qualname__) in _HISTORICAL_WIRE_TAGS and current != canonical:
+        return (canonical, current)
+    return (canonical,)
 
 
 _CANONICAL_PRIMITIVE_TYPES = frozenset((int, str, bool, type(None)))
@@ -1515,4 +1578,6 @@ __all__ = [
     "make_candidate",
     "make_system",
     "manifest",
+    "serialized_type_aliases",
+    "serialized_type_tag",
 ]

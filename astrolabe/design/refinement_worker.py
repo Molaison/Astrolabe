@@ -28,6 +28,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from astrolabe.profiling import profiled
+from astrolabe.utils.atomic_io import publish_bytes_exclusive
 
 from .legacy import LegacyContext
 from .native_refinement import REFINEMENT_REFERENCE_CODECS, ScoreReceipt, _SCORE_RECEIPT_CODEC
@@ -260,8 +261,15 @@ def import_root_prediction(path, *, source_sha256, task, data, output_root):
         raise ContractConflict("imported sidecars differ from original completed evidence")
     proof = root / "imports" / (source_sha256 + ".json")
     proof.parent.mkdir(parents=True, exist_ok=True)
-    from .native_scores import _write_exact
-    _write_exact(proof, original)
+    publish_bytes_exclusive(
+        proof,
+        original,
+        allow_identical=True,
+        mode=0o600,
+        sync=True,
+        sync_parent=False,
+        conflict_message=f"restore destination already contains different data: {proof}",
+    )
     imported = {
         **receipt, **task, "request": task, "job_raw_dir": str(raw), "sidecars": sidecars,
         "root_prediction_import": {
@@ -273,6 +281,51 @@ def import_root_prediction(path, *, source_sha256, task, data, output_root):
     complete.parent.mkdir(parents=True, exist_ok=True)
     _complete(complete, imported)
     return imported
+
+
+def delivered_root_raw_receipt_blobs(worker_root: Path | str) -> tuple[Blob, ...]:
+    """Collect DataStore roots referenced by delivered root raw worker receipts.
+
+    Preserves the Candidate, raw_scores, and prediction_after_rng closures so
+    ``root_prediction_receipt`` reuse remains valid after default compaction.
+    """
+    receipts_dir = Path(worker_root) / "receipts"
+    if not receipts_dir.is_dir():
+        return ()
+    blobs: list[Blob] = []
+    for path in sorted(receipts_dir.iterdir()):
+        if not path.is_file() or path.suffix != ".json":
+            continue
+        if path.name.endswith((".issued.json", ".score.json", ".score.lock")):
+            continue
+        try:
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(receipt, dict) or receipt.get("schema") != _SCHEMA:
+            continue
+        if "score_receipt" in receipt or "root_prediction_import" in receipt:
+            continue
+        task = receipt.get("request")
+        if not isinstance(task, dict):
+            continue
+        try:
+            _require_root(task)
+        except ContractConflict:
+            continue
+        if path.name != f"{task.get('_request_hash')}.json":
+            continue
+        for field_value in (
+            task.get("candidate_blob"),
+            receipt.get("raw_scores"),
+            receipt.get("prediction_after_rng"),
+        ):
+            if isinstance(field_value, dict):
+                try:
+                    blobs.append(_blob(field_value))
+                except (KeyError, TypeError, ValueError):
+                    continue
+    return tuple(dict.fromkeys(blobs))
 
 
 class _Worker:
@@ -730,14 +783,16 @@ class _Worker:
                     raise ContractConflict("issued worker request identity changed")
                 raise OutcomeUnknown(str(issued))
             try:
-                descriptor = os.open(issued, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                publish_bytes_exclusive(
+                    issued,
+                    _json({"request": task, "worker_pid": self.pid}).encode("utf-8"),
+                    allow_identical=False,
+                    mode=0o600,
+                    sync=True,
+                    sync_parent=True,
+                )
             except FileExistsError as error:
                 raise OutcomeUnknown(str(issued)) from error
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(_json({"request": task, "worker_pid": self.pid}))
-                handle.flush()
-                os.fsync(handle.fileno())
-            _fsync_dir(self.receipts)
             try:
                 with self.context.activate(candidate, translation=self.translation, data=self.data):
                     with self._output(self.root / "requests" / request_hash, task["seed"]) as raw:

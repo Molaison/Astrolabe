@@ -39,7 +39,7 @@ from .refinement_worker import _Worker, _blob as _worker_blob
 from .retention import PersistenceLayout
 from .runtime import ContractConflict, OutcomeUnknown, _blob
 from .store import ArrayCodec, DataStore, DataclassCodec, JSONCodec, design_codec
-from .types import Key, key_for
+from .types import Key, key_for, serialized_type_tag
 
 
 def _sha256(path):
@@ -56,7 +56,7 @@ def _data(root):
         *_REFERENCE_CODECS, design_codec, ArrayCodec(), JSONCodec(),
         _CHECKPOINT, _PREPARED_CHECKPOINT_CODEC, _RECEIPT,
         *(branch_codec(cls) for cls in (BranchAction, BranchEvent, BranchJob, BranchingState)),
-        *(DataclassCodec(cls, f"{cls.__module__}.{cls.__qualname__}/v1")
+        *(DataclassCodec(cls, f"{serialized_type_tag(cls)}/v1")
           for cls in (ModelInitializationRequest, ModelReady)),
     ):
         data.register(codec)
