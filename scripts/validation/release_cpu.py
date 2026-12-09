@@ -8,7 +8,9 @@ import subprocess
 import sys
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+_DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = _DEFAULT_REPO_ROOT
+RATCHET_SCRIPT = Path("scripts/validation/architecture_ratchet.py")
 RELEASE_CPU_TESTS = (
     'tests/test_distribution.py',
     'tests/test_release_cli.py',
@@ -86,6 +88,10 @@ RELEASE_CPU_TESTS = (
     'tests/test_proton_state_patterns.py',
     'tests/test_proton_state_scoring.py',
     'tests/test_interface_motif_rmsd.py',
+    'tests/test_retention_and_storage.py',
+    'tests/test_native_scores_retention.py',
+    'tests/test_design_history_scaling.py',
+    'tests/test_systemic_ratchet_and_guards.py',
 )
 
 
@@ -113,11 +119,31 @@ EXECUTION_CPU_TESTS = RELEASE_CPU_TESTS + (
 )
 
 
+def _run_architecture_ratchet() -> int:
+    ratchet_path = REPO_ROOT / RATCHET_SCRIPT
+    if not ratchet_path.is_file():
+        if REPO_ROOT == _DEFAULT_REPO_ROOT:
+            print(
+                f"ERROR: missing architecture ratchet script: {ratchet_path}",
+                file=sys.stderr,
+            )
+            return 2
+        return 0
+    return subprocess.run(
+        [sys.executable, str(ratchet_path)],
+        cwd=REPO_ROOT,
+        check=False,
+    ).returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--suite", choices=("release", "execution"), default="release")
     options, arguments = parser.parse_known_args(arguments)
+    ratchet_rc = _run_architecture_ratchet()
+    if ratchet_rc != 0:
+        return ratchet_rc
     selected = EXECUTION_CPU_TESTS if options.suite == "execution" else RELEASE_CPU_TESTS
     return subprocess.run(
         [sys.executable, "-m", "pytest", *selected, *arguments],

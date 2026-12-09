@@ -49,6 +49,8 @@ jobs:
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Execute a native workflow from the installed package
         run: python scripts/validation/sif_native_cpu_smoketest.py --installed
+      - name: Architecture debt ratchet
+        run: python scripts/validation/architecture_ratchet.py --details
       - name: CPU workflows and numerical regressions
         run: python scripts/validation/release_cpu.py -q --junitxml="$RUNNER_TEMP/release-cpu.xml"
       - name: Upload release CPU evidence

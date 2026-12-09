@@ -419,10 +419,22 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
             if not isinstance(output, str) or not output.strip():
                 fail("search.resume", "requires out_dir to be the original run root")
             elif resolve_environment and not raw.get("dry_run"):
+                from astrolabe.design.retention import PersistenceLayout
+
                 root = Path(output).expanduser()
-                required = (".framework/journal.sqlite", ".framework/assets.json",
-                            "config.yaml", "provenance.json", "01_evaluations.jsonl")
-                missing = [name for name in required if not (root / name).is_file()]
+                layout = PersistenceLayout.for_output(root)
+                required = (
+                    layout.journal_path,
+                    layout.assets_manifest_path,
+                    root / "config.yaml",
+                    root / "provenance.json",
+                    root / "01_evaluations.jsonl",
+                )
+                missing = [
+                    path.relative_to(root).as_posix()
+                    for path in required
+                    if not path.is_file()
+                ]
                 if missing:
                     fail("search.resume", f"missing durable run files under {root}: {', '.join(missing)}")
             if read("repeats") not in (_MISSING, 1):

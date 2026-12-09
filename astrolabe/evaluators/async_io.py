@@ -290,6 +290,17 @@ class AsyncArtifactWriter:
             )
         return self._executor
 
+    def _record_terminal_error_locked(
+        self,
+        done: Future[Any],
+        error: BaseException,
+        norm_paths: Sequence[str],
+    ) -> None:
+        self._failed += 1
+        self._unraised_errors.append((done, error))
+        for norm in norm_paths:
+            self._path_errors[norm] = error
+
     def _pop_error_locked(
         self,
         preferred_future: Future[Any] | None = None,
@@ -374,19 +385,17 @@ class AsyncArtifactWriter:
                     if self._pending_by_path.get(norm) is done:
                         del self._pending_by_path[norm]
                 if done.cancelled():
-                    self._failed += 1
-                    terminal: BaseException = CancelledError(
-                        "Async artifact write was cancelled before it ran"
+                    self._record_terminal_error_locked(
+                        done,
+                        CancelledError(
+                            "Async artifact write was cancelled before it ran"
+                        ),
+                        norm_paths,
                     )
-                    for norm in norm_paths:
-                        self._path_errors[norm] = terminal
                 else:
                     exc = done.exception()
                     if exc is not None:
-                        self._failed += 1
-                        self._unraised_errors.append((done, exc))
-                        for norm in norm_paths:
-                            self._path_errors[norm] = exc
+                        self._record_terminal_error_locked(done, exc, norm_paths)
                     else:
                         # A newer successful write supersedes the path's
                         # previous terminal error.

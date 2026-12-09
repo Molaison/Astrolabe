@@ -204,6 +204,41 @@ def _flush_exit_barrier() -> None:
 
 
 
+def _validate_proposal_buffer_request(
+    *,
+    buffer_state: _ProposalBufferState | None,
+    batch_configured: bool,
+) -> None:
+    """Fail closed when ASTROLABE_PROPOSAL_BUFFER_SIZE requests an unwired buffer."""
+    raw = os.environ.get("ASTROLABE_PROPOSAL_BUFFER_SIZE", "").strip()
+    if not raw:
+        return
+    try:
+        size = int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"ASTROLABE_PROPOSAL_BUFFER_SIZE must be a positive integer, got {raw!r}"
+        ) from exc
+    if size < 1:
+        raise ValueError(
+            f"ASTROLABE_PROPOSAL_BUFFER_SIZE must be a positive integer, got {raw!r}"
+        )
+    if size == 1:
+        return
+    if batch_configured:
+        raise ValueError(
+            "ASTROLABE_PROPOSAL_BUFFER_SIZE > 1 cannot be combined with "
+            "mutator.proposal_batch; configure mutator.proposal_batch.prefetch instead"
+        )
+    if buffer_state is None:
+        raise ValueError(
+            "ASTROLABE_PROPOSAL_BUFFER_SIZE > 1 requested same-parent proposal "
+            "buffering without an active configured proposal buffer owner "
+            "(call configure_proposal_buffer(...) before running, or unset "
+            "ASTROLABE_PROPOSAL_BUFFER_SIZE)"
+        )
+
+
 def proposal_buffer_requested(args=None) -> bool:
     """True when the ordinary trajectory asks for same-parent proposal buffering.
 
@@ -477,10 +512,22 @@ class NativeFlow:
                 raise ValueError("variable length does not support recovery")
         # Acquire trajectory ownership last so a construction error cannot leak
         # the reference-counted proposal buffer.
+        batch_configured = (
+            getattr(getattr(args, "mutator", None), "proposal_batch", None) is not None
+        )
+        proposal_buffer = _capture_proposal_buffer()
+        try:
+            _validate_proposal_buffer_request(
+                buffer_state=proposal_buffer,
+                batch_configured=batch_configured,
+            )
+        except BaseException:
+            _release_proposal_buffer(proposal_buffer)
+            raise
         self.scientific_context = NativeScientificContext(
             args, loss_computer, stage_manager, runtime_config,
             self._owned_evaluation(evaluate), self._owned_evaluation(evaluate_proposal),
-            proposal_buffer=_capture_proposal_buffer(),
+            proposal_buffer=proposal_buffer,
         )
 
     def _invoke(self, request):
@@ -1025,11 +1072,21 @@ def _advance_optimization_body(
     execute_mutation,
     finalize_mutation_stack,
 ) -> NativeStepResult:
+    """Advance one mutation, evaluation, decision and stage-entry step."""
     context = request.context
     args, loss_computer, stage_manager = context.args, context.loss, context.stages
     runtime_config = context.runtime_config
     evaluation_result, decisions, step = request.scores, request.decisions, request.step
-    """Advance one mutation, evaluation, decision and stage-entry step."""
+    batch_configured = getattr(getattr(args, "mutator", None), "proposal_batch", None) is not None
+    buffer_state = context.proposal_buffer
+    if buffer_state is None:
+        # Contexts built by legacy bridge callers do not own a trajectory.
+        with _PROPOSAL_BUFFER_LOCK:
+            buffer_state = _PROPOSAL_BUFFER
+    _validate_proposal_buffer_request(
+        buffer_state=buffer_state,
+        batch_configured=batch_configured,
+    )
     clear_transition_gate_runtime(runtime_config)
     runtime_config.pop("reference_gate_result", None)
     logging.info(
@@ -1049,12 +1106,6 @@ def _advance_optimization_body(
     # Mutation phase
     is_accepted = False
     supply = None
-    batch_configured = getattr(getattr(args, "mutator", None), "proposal_batch", None) is not None
-    buffer_state = context.proposal_buffer
-    if buffer_state is None:
-        # Contexts built by legacy bridge callers do not own a trajectory.
-        with _PROPOSAL_BUFFER_LOCK:
-            buffer_state = _PROPOSAL_BUFFER
     buffered = buffer_state is not None and not batch_configured
     if buffered:
         _invalidate_proposal_input_if_changed(

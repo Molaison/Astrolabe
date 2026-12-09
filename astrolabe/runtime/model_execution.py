@@ -2175,17 +2175,25 @@ class NativeModelClient:
             per_worker_vram_mb=per_worker_vram_mb,
         )
 
-        # (b) The resident registry maps one identity to exactly one socket.
-        # Multi-slot would attach every child to the same endpoint, silently
-        # bypassing resident-model ownership unless multi-endpoint support is
-        # explicitly configured.
-        if (os.environ.get("ASTROLABE_RESIDENT_MODEL_REGISTRY") is not None
-                and not _resident_registry_multi_endpoint_enabled()):
+        # (b) The resident registry schema maps one identity to one socket and
+        # does not implement multi-endpoint per-slot attachment. Fail closed
+        # before spawning any child rather than silently bypassing the registry
+        # with private poolable=False owners (even if
+        # ASTROLABE_RESIDENT_MODEL_MULTI_ENDPOINT is set).
+        if os.environ.get("ASTROLABE_RESIDENT_MODEL_REGISTRY") is not None:
+            if _resident_registry_multi_endpoint_enabled():
+                raise ValueError(
+                    "workers_per_gpu > 1 is incompatible with "
+                    "ASTROLABE_RESIDENT_MODEL_REGISTRY: multi-endpoint resident "
+                    f"registry attachment ({_MULTI_ENDPOINT_REGISTRY_ENV}) is not "
+                    "implemented; unset ASTROLABE_RESIDENT_MODEL_REGISTRY to use "
+                    "private per-slot owners or set workers_per_gpu=1"
+                )
             raise ValueError(
                 "workers_per_gpu > 1 is incompatible with "
-                "ASTROLABE_RESIDENT_MODEL_REGISTRY; configure "
-                f"{_MULTI_ENDPOINT_REGISTRY_ENV}=1 only for a broker that exposes "
-                "distinct per-slot endpoints"
+                "ASTROLABE_RESIDENT_MODEL_REGISTRY; unset "
+                "ASTROLABE_RESIDENT_MODEL_REGISTRY to use private per-slot owners "
+                "or set workers_per_gpu=1"
             )
 
         children: list[NativeModelClient] = []
