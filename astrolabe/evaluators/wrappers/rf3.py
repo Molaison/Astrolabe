@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,6 +205,7 @@ class RF3RunnerService:
         self._pool: GpuEvaluatorPool | None = None
         self._pool_lock = threading.Lock()
         self._pool_cleanup_errors: list[BaseException] = []
+        self._failed_pool_workers: list[Any] = []
         if self.python_bin is not None:
             atexit.register(self.shutdown)
 
@@ -215,8 +217,11 @@ class RF3RunnerService:
         return clone
 
     def _get_pool(self) -> GpuEvaluatorPool:
-        with self._pool_lock:
-            if self._pool is None:
+        pool_lock = getattr(self, "_pool_lock", None)
+        with pool_lock if pool_lock is not None else nullcontext():
+            if getattr(self, "_cleanup_pending", False):
+                raise RuntimeError("RF3 daemon cleanup is unresolved")
+            if getattr(self, "_pool", None) is None:
                 self._pool = GpuEvaluatorPool(
                     worker_factory=lambda _index, _device: self._clone(),
                     workers_per_gpu=self.workers_per_gpu,
@@ -231,8 +236,97 @@ class RF3RunnerService:
         try:
             worker.shutdown()
         except BaseException as error:
-            self._pool_cleanup_errors.append(error)
+            pool_lock = getattr(self, "_pool_lock", None)
+            with pool_lock if pool_lock is not None else nullcontext():
+                self._cleanup_pending = True
+                errors = getattr(self, "_pool_cleanup_errors", None)
+                if errors is None:
+                    errors = []
+                    self._pool_cleanup_errors = errors
+                errors.append(error)
+                failed_workers = getattr(self, "_failed_pool_workers", None)
+                if failed_workers is None:
+                    failed_workers = []
+                    self._failed_pool_workers = failed_workers
+                if all(existing is not worker for existing in failed_workers):
+                    failed_workers.append(worker)
             raise
+
+    def _has_unresolved_pool_cleanup(self) -> bool:
+        pool_lock = getattr(self, "_pool_lock", None)
+        with pool_lock if pool_lock is not None else nullcontext():
+            return (
+                bool(getattr(self, "_failed_pool_workers", None))
+                or bool(getattr(self, "_pool_cleanup_errors", None))
+            )
+
+    def _shutdown_pool(self) -> tuple[list[BaseException], list[BaseException], bool]:
+        pool_close_errors: list[BaseException] = []
+        pool_worker_errors: list[BaseException] = []
+        pool_lock = getattr(self, "_pool_lock", None)
+
+        with pool_lock if pool_lock is not None else nullcontext():
+            pool = getattr(self, "_pool", None)
+            failed_workers = list(getattr(self, "_failed_pool_workers", None) or ())
+            if hasattr(self, "_failed_pool_workers"):
+                self._failed_pool_workers = []
+            prior_errors = list(getattr(self, "_pool_cleanup_errors", None) or ())
+            if hasattr(self, "_pool_cleanup_errors"):
+                self._pool_cleanup_errors = []
+            untracked_prior_errors = [] if failed_workers else prior_errors
+            if pool is not None or failed_workers or untracked_prior_errors:
+                self._cleanup_pending = True
+
+        if pool is not None:
+            try:
+                pool.close(wait=True)
+            except BaseException as error:
+                pool_close_errors.append(error)
+            else:
+                with pool_lock if pool_lock is not None else nullcontext():
+                    if getattr(self, "_pool", None) is pool:
+                        self._pool = None
+            with pool_lock if pool_lock is not None else nullcontext():
+                new_worker_errors = list(getattr(self, "_pool_cleanup_errors", None) or ())
+                if hasattr(self, "_pool_cleanup_errors"):
+                    self._pool_cleanup_errors = []
+            for error in new_worker_errors:
+                if all(error is not existing for existing in pool_close_errors):
+                    pool_worker_errors.append(error)
+
+        if untracked_prior_errors:
+            pool_worker_errors.extend(untracked_prior_errors)
+            with pool_lock if pool_lock is not None else nullcontext():
+                existing_errors = getattr(self, "_pool_cleanup_errors", None)
+                if existing_errors is None:
+                    self._pool_cleanup_errors = list(untracked_prior_errors)
+                else:
+                    existing_errors.extend(untracked_prior_errors)
+
+        still_failed_workers: list[Any] = []
+        for worker in failed_workers:
+            try:
+                worker.shutdown()
+            except BaseException as error:
+                still_failed_workers.append(worker)
+                pool_worker_errors.append(error)
+        if still_failed_workers:
+            with pool_lock if pool_lock is not None else nullcontext():
+                existing_failed = getattr(self, "_failed_pool_workers", None)
+                if existing_failed is None:
+                    existing_failed = []
+                    self._failed_pool_workers = existing_failed
+                for worker in still_failed_workers:
+                    if all(item is not worker for item in existing_failed):
+                        existing_failed.append(worker)
+
+        with pool_lock if pool_lock is not None else nullcontext():
+            pool_unresolved = (
+                getattr(self, "_pool", None) is not None
+                or bool(getattr(self, "_failed_pool_workers", None))
+                or bool(getattr(self, "_pool_cleanup_errors", None))
+            )
+        return pool_close_errors, pool_worker_errors, pool_unresolved
 
     def _unknown_outcome(self) -> RequestOutcomeUnknown | None:
         lock = getattr(self, "_unknown_lock", None)
@@ -441,38 +535,42 @@ class RF3RunnerService:
             raise self._remember_unknown(unknown) from error
 
     def _stop_daemon(self) -> None:
-        proc = self._proc
+        proc = getattr(self, "_proc", None)
         if proc is None:
             return
         self._cleanup_pending = True
         stop_owned_stdio_process(proc)
         self._proc = None
-        self._cleanup_pending = False
+        if not self._has_unresolved_pool_cleanup():
+            self._cleanup_pending = False
 
     def shutdown(self) -> None:
-        errors: list[BaseException] = []
-        pool = getattr(self, "_pool", None)
-        if pool is not None:
-            try:
-                pool.close(wait=True)
-            except BaseException as error:
-                errors.append(error)
-            errors.extend(getattr(self, "_pool_cleanup_errors", ()))
+        pool_close_errors, pool_worker_errors, pool_unresolved = self._shutdown_pool()
+        daemon_errors: list[BaseException] = []
+        lock = getattr(self, "_lock", None)
         try:
-            with self._lock:
+            with lock if lock is not None else nullcontext():
                 self._stop_daemon()
         except BaseException as error:
-            errors.append(error)
-        if errors:
-            details = "; ".join(f"{type(error).__name__}: {error}" for error in errors)
-            raise RuntimeError(f"RF3 runner cleanup failed: {details}") from errors[0]
+            daemon_errors.append(error)
+        self._cleanup_pending = (
+            pool_unresolved
+            or bool(daemon_errors)
+            or getattr(self, "_proc", None) is not None
+        )
+        all_errors = [*pool_close_errors, *pool_worker_errors, *daemon_errors]
+        if all_errors:
+            if len(all_errors) == 1 and not pool_worker_errors:
+                raise all_errors[0]
+            details = "; ".join(f"{type(error).__name__}: {error}" for error in all_errors)
+            raise RuntimeError(f"RF3 runner cleanup failed: {details}") from all_errors[0]
 
     def submit(self, request: RF3RunnerRequest) -> RF3RunnerResponse:
         """Submit one request, using isolated multi-slot workers when enabled."""
         unknown = self._unknown_outcome()
         if unknown is not None:
             raise unknown
-        if self.workers_per_gpu > 1:
+        if getattr(self, "workers_per_gpu", 1) > 1:
             try:
                 return self._get_pool().evaluate(request)
             except RequestOutcomeUnknown as error:

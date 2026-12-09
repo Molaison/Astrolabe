@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Mapping
@@ -330,6 +331,14 @@ class OpenDDERunner:
     _pool_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False
     )
+    _pool_cleanup_errors: list[BaseException] = field(
+        default_factory=list, init=False, repr=False
+    )
+    _failed_pool_workers: list[Any] = field(
+        default_factory=list, init=False, repr=False
+    )
+    _cleanup_pending: bool = field(default=False, init=False, repr=False)
+    _cleanup_running: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         # Opt-in single-GPU multi-slot execution (env only; default 1).
@@ -346,8 +355,11 @@ class OpenDDERunner:
         return clone
 
     def _get_pool(self) -> GpuEvaluatorPool:
-        with self._pool_lock:
-            if self._pool is None:
+        pool_lock = getattr(self, "_pool_lock", None)
+        with pool_lock if pool_lock is not None else nullcontext():
+            if getattr(self, "_cleanup_pending", False):
+                raise RuntimeError("OpenDDE daemon cleanup is unresolved")
+            if getattr(self, "_pool", None) is None:
                 self._pool = GpuEvaluatorPool(
                     worker_factory=lambda _index, _device: self._clone(),
                     workers_per_gpu=self._workers_per_gpu,
@@ -356,9 +368,97 @@ class OpenDDERunner:
                     invoke=lambda worker, request: worker.run_inference(
                         input_json=request[0], out_dir=request[1],
                     ),
-                    worker_closer=lambda worker: worker.shutdown(),
+                    worker_closer=self._close_pool_worker,
                 )
             return self._pool
+
+    def _close_pool_worker(self, worker: Any) -> None:
+        try:
+            worker.shutdown()
+        except BaseException as error:
+            pool_lock = getattr(self, "_pool_lock", None)
+            with pool_lock if pool_lock is not None else nullcontext():
+                self._cleanup_pending = True
+                errors = getattr(self, "_pool_cleanup_errors", None)
+                if errors is None:
+                    errors = []
+                    self._pool_cleanup_errors = errors
+                errors.append(error)
+                failed_workers = getattr(self, "_failed_pool_workers", None)
+                if failed_workers is None:
+                    failed_workers = []
+                    self._failed_pool_workers = failed_workers
+                if all(existing is not worker for existing in failed_workers):
+                    failed_workers.append(worker)
+            raise
+
+    def _shutdown_pool(self) -> tuple[list[BaseException], list[BaseException], bool]:
+        pool_close_errors: list[BaseException] = []
+        pool_worker_errors: list[BaseException] = []
+        pool_lock = getattr(self, "_pool_lock", None)
+
+        with pool_lock if pool_lock is not None else nullcontext():
+            pool = getattr(self, "_pool", None)
+            failed_workers = list(getattr(self, "_failed_pool_workers", None) or ())
+            if hasattr(self, "_failed_pool_workers"):
+                self._failed_pool_workers = []
+            prior_errors = list(getattr(self, "_pool_cleanup_errors", None) or ())
+            if hasattr(self, "_pool_cleanup_errors"):
+                self._pool_cleanup_errors = []
+            untracked_prior_errors = [] if failed_workers else prior_errors
+            if pool is not None or failed_workers or untracked_prior_errors:
+                self._cleanup_pending = True
+
+        if pool is not None:
+            try:
+                pool.close(wait=True)
+            except BaseException as error:
+                pool_close_errors.append(error)
+            else:
+                with pool_lock if pool_lock is not None else nullcontext():
+                    if getattr(self, "_pool", None) is pool:
+                        self._pool = None
+            with pool_lock if pool_lock is not None else nullcontext():
+                new_worker_errors = list(getattr(self, "_pool_cleanup_errors", None) or ())
+                if hasattr(self, "_pool_cleanup_errors"):
+                    self._pool_cleanup_errors = []
+            for error in new_worker_errors:
+                if all(error is not existing for existing in pool_close_errors):
+                    pool_worker_errors.append(error)
+
+        if untracked_prior_errors:
+            pool_worker_errors.extend(untracked_prior_errors)
+            with pool_lock if pool_lock is not None else nullcontext():
+                existing_errors = getattr(self, "_pool_cleanup_errors", None)
+                if existing_errors is None:
+                    self._pool_cleanup_errors = list(untracked_prior_errors)
+                else:
+                    existing_errors.extend(untracked_prior_errors)
+
+        still_failed_workers: list[Any] = []
+        for worker in failed_workers:
+            try:
+                worker.shutdown()
+            except BaseException as error:
+                still_failed_workers.append(worker)
+                pool_worker_errors.append(error)
+        if still_failed_workers:
+            with pool_lock if pool_lock is not None else nullcontext():
+                existing_failed = getattr(self, "_failed_pool_workers", None)
+                if existing_failed is None:
+                    existing_failed = []
+                    self._failed_pool_workers = existing_failed
+                for worker in still_failed_workers:
+                    if all(item is not worker for item in existing_failed):
+                        existing_failed.append(worker)
+
+        with pool_lock if pool_lock is not None else nullcontext():
+            pool_unresolved = (
+                getattr(self, "_pool", None) is not None
+                or bool(getattr(self, "_failed_pool_workers", None))
+                or bool(getattr(self, "_pool_cleanup_errors", None))
+            )
+        return pool_close_errors, pool_worker_errors, pool_unresolved
 
     @classmethod
     def from_config(cls, conf: Any) -> "OpenDDERunner":
@@ -640,27 +740,54 @@ class OpenDDERunner:
         )
 
     def shutdown(self) -> None:
-        with self._pool_lock:
-            pool, self._pool = self._pool, None
-        if pool is not None:
-            pool.close(wait=True)
-        with self._daemon_lock:
-            daemon = self._owned_daemon
-            if daemon is None:
-                return
-            if getattr(self, "_cleanup_running", False):
-                raise RuntimeError("OpenDDE daemon cleanup is already in progress")
-            self._cleanup_pending = self._cleanup_running = True
-        try:
-            daemon.shutdown()
-        except BaseException:
-            with self._daemon_lock:
-                self._cleanup_running = False
-            raise
-        with self._daemon_lock:
-            self._owned_daemon = None
-            self._owned_settings = None
-            self._cleanup_pending = self._cleanup_running = False
+        pool_close_errors, pool_worker_errors, pool_unresolved = self._shutdown_pool()
+        daemon_errors: list[BaseException] = []
+        in_progress_error: RuntimeError | None = None
+        daemon_lock = getattr(self, "_daemon_lock", None)
+        daemon = None
+        acquired_cleanup = False
+        with daemon_lock if daemon_lock is not None else nullcontext():
+            daemon = getattr(self, "_owned_daemon", None)
+            if daemon is not None:
+                if getattr(self, "_cleanup_running", False):
+                    in_progress_error = RuntimeError(
+                        "OpenDDE daemon cleanup is already in progress"
+                    )
+                else:
+                    self._cleanup_pending = self._cleanup_running = True
+                    acquired_cleanup = True
+        if acquired_cleanup and daemon is not None:
+            try:
+                daemon.shutdown()
+            except BaseException as error:
+                daemon_errors.append(error)
+            else:
+                with daemon_lock if daemon_lock is not None else nullcontext():
+                    self._owned_daemon = None
+                    self._owned_settings = None
+            finally:
+                with daemon_lock if daemon_lock is not None else nullcontext():
+                    self._cleanup_running = False
+        with daemon_lock if daemon_lock is not None else nullcontext():
+            if in_progress_error is None:
+                self._cleanup_pending = (
+                    pool_unresolved
+                    or bool(daemon_errors)
+                    or getattr(self, "_owned_daemon", None) is not None
+                )
+            elif pool_unresolved:
+                self._cleanup_pending = True
+        all_errors = [
+            *pool_close_errors,
+            *pool_worker_errors,
+            *daemon_errors,
+            *([in_progress_error] if in_progress_error is not None else ()),
+        ]
+        if all_errors:
+            if len(all_errors) == 1 and not pool_worker_errors:
+                raise all_errors[0]
+            details = "; ".join(f"{type(error).__name__}: {error}" for error in all_errors)
+            raise RuntimeError(f"OpenDDE runner cleanup failed: {details}") from all_errors[0]
 
 
 def write_opendde_input(
