@@ -135,7 +135,8 @@ def _input_specifications(fold):
     return tuple(specifications), tuple(conditions)
 
 
-def _ccd_components(text):
+def ccd_components(text):
+    """Read declared component atoms, leaving flags and internal bonds without inference."""
     import gemmi
 
     components = {}
@@ -168,7 +169,7 @@ def _ccd_components(text):
 def _read_coordinates(path, specifications, user_ccd):
     import gemmi
 
-    components = _ccd_components(user_ccd)
+    components = ccd_components(user_ccd)
     structure = gemmi.read_structure(str(path), merge_chain_parts=False)
     if len(structure) != 1:
         raise ValueError("Declared topology requires exactly one coordinate model")

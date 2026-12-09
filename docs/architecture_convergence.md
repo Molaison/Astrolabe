@@ -1,5 +1,105 @@
 # Architecture convergence implementation ledger
 
+## TMP15-RF3Pocket.v1 · ZBV CPU preflight (2026-12-09)
+
+**Result:** the tmp15 CCD input reaches the configured Foundry constructor and native
+CPU input parser. The frozen search is **not runnable** with its original loss.
+Baseline: `b34890956e5bb9731f93506f3d9fec74037efd52`; historical reference:
+`269234b3:run.py::_validate_nonstandard_backend_compat` (ligand-only override gate).
+No old scorer, daemon loop, inference defaults or scheduling code was imported.
+
+**Contract.** Runtime aliases become `Input.user_ccd` and a single CCD ligand.
+RF3 accepts a matching `fixed_ligands.<physical chain>` mmCIF override: the
+non-polymer definition and supplied heavy-atom conformer must agree. This
+bounded route requires neutral atoms, explicit internal bonds/leaving flags and
+no heavy leaving group. It is not RF3 PTM or general CCD-code lookup support.
+`evaluate_core` projects the required CovalentBond. Both RF3 transports already
+consume the same prepared JSON path: its ligand component now contains the
+request's CCD tables plus the verified atom sites, not just a residue code.
+The selected native CIF must contain the ligand atoms and the declared single
+bond before publication; keep its `_struct_conn`, rather than round-tripping
+the atoms through a structure-only writer.
+
+### Measured receipts
+
+- Frozen CLI dry-run: **exit 2**, retired `LigandMPNN` spelling and
+  `unknown loss 'ligand_sample_weighted_score'`. The startup-only diagnostic
+  changes the spelling to `mpnn/backend: ligandmpnn` and uses `iptm` solely to
+  reach the evaluator; it never evaluates proposals or an acceptance rule.
+- Before the patch, that diagnostic reached `prepare_pipeline_math` and failed
+  with `nonstandard_residues ... RF3=rf3` (exit 1).
+- After the patch, keeping the unused legacy `sample_scoring` field reached the
+  **real** Foundry constructor, then failed (exit 1):
+  `BaseInferenceEngine.__init__() got an unexpected keyword argument 'sample_scoring'`.
+  Only the isolated positive probe omits that field. Neither change is a
+  scientific substitute for the old five-sample score.
+- Positive probe: **exit 0**. The configured sequence, seed, checkpoint path,
+  protein-template setting, ZBV source and Cys13 SG–CAB declaration were not
+  changed. Real production stage validator, folding-input builder, evaluator
+  projection, stdio transport, daemon parser/cache and Foundry constructor.
+  The harness substitutes inspection/replay **instead of** loading the checkpoint
+  or calling model inference. The worker compared named heavy atoms and all 46
+  internal bonds including aromatic order, not just atom/bond counts.
+
+Worker receipt (parameters in order: recycles, diffusion steps, samples):
+```json
+{"ccd_leaving_atom":"HLNK","native_heavy_atoms":43,"internal_bonds":46,"interchain_bonds":[[["A/CYS/13/SG","B/ZBV/1/CAB"],1]],"sampling":[10,50,5],"seed":20274993,"native_json":"step_000_AB","add_missing_atoms":false}
+```
+
+AtomWorks warned that ZBV is absent from its built-in CCD and it cannot use that
+dictionary to infer leaving groups/charges. The path component retained the
+declared leaving hydrogen HLNK; the observed atom array contained the 43
+explicit heavy atoms, not HLNK. This is **not** a validation of downstream
+reference features, protonation or arbitrary ligand chemistry.
+
+| Actual negative input | Refusal observed |
+|---|---|
+| Override CCD ID `BAD`, alias ZBV | startup validator: `RF3=rf3` unsupported |
+| Same ID, different internal bond order | `differs from USER_CCD in _chem_comp_bond.` |
+| Unknown SG or CAB atom name (separate inputs) | `Missing RF3 protein bond endpoint A/CYS/13/BAD_SG`; `Missing RF3 ligand bond endpoint B/ZBV/1/BAD_CAB` |
+| Retained CIF with the CAB connection changed only in a scratch copy | `Missing RF3 output covalent bond or endpoint` |
+
+The unaltered historical step-146, seed-20274993, sample-2 CIF passed output
+parsing; its complete native `_struct_conn` was retained in the canonical CIF.
+This tests a file format, **not** sequence correspondence to the canary.
+Zero new predictions, scores for design decisions, GPU jobs or SLURM jobs.
+
+### Reproduce on f102 (CPU only)
+
+Run from the specified Astrolabe worktree. Foundry source checkout at validation:
+`3a6be09795f805a999dbb5ef1fe2c4d8a44a24f7`; daemon interpreter and checkpoint
+are taken from the canary. No changes to that checkout or to the project inputs.
+
+```bash
+W="$PWD"
+P=/xcf26/zpzeng/project_run_log/zewu_task/004_optimize_tmregion_and_pocket
+R=002_tmp15_pocket_optimization/02_rf3_covalent_loop_temp03/02_rf3-perf-and-fixed-backbone-mutators
+cfg="$P/config/$R/01_TMP15-RF3Pocket.v1-canary.json"
+model="$P/runs/biliverdin-closed-loop-20261119/posthoc/interim-20261119-205928/review-zbv/structures/tmp15-a-zbv_step_146_AB_seed-20274993_sample-2_model.cif"
+s=$(rtk proxy mktemp -d /tmp/zpzeng/rf3-ccd-cpu.XXXXXX)
+gh=/xcf26/zpzeng/.gh_container
+deps="$gh/envs/astrolabe-startup-deps-20261106"
+host() { rtk proxy env CUDA_VISIBLE_DEVICES= TMPDIR="$s" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$W:$deps" /xcf26/zpzeng/miniconda/envs/alphafold3/bin/python "$@"; }
+probe() { rtk proxy env APPTAINERENV_CUDA_VISIBLE_DEVICES= APPTAINERENV_TMPDIR="$s" APPTAINERENV_PYTHONDONTWRITEBYTECODE=1 APPTAINERENV_PYTHONPATH="$W:$deps" "$gh/envs/_gh_apptainer/bin/apptainer" exec --bind /xcf26,/xcfhome,/tmp/zpzeng "$gh/images/Astrolabe_a13_schema_runtime_20261118.sif" /alphafold3_venv/bin/python scripts/validation/01_rf3_ccd_preflight.py "$1" "$model" "$2"; }
+
+host -m astrolabe run --standalone "$cfg" --profile --dry-run    # expected 2
+rtk proxy jq --arg o "$s/out" '.mutator.mutator_terms.Pocket |= (._type="mpnn" | .backend="ligandmpnn" | del(.model_type)) | .loss.loss_terms.comp={"_type":"iptm"} | .out_dir=$o | .raw_model_results_dir=($o+"/raw")' "$cfg" > "$s/probe.json"
+host -m astrolabe run --standalone "$s/probe.json" --profile --dry-run > "$s/resolved.yaml"
+probe "$s/resolved.yaml" "$s/scoring-field"                     # expected 1
+rtk proxy jq 'del(.evaluator.rf3.sample_scoring)' "$s/probe.json" > "$s/ccd-only.json"
+host -m astrolabe run --standalone "$s/ccd-only.json" --profile --dry-run > "$s/ccd-only.yaml"
+probe "$s/ccd-only.yaml" "$s/acceptance"                        # expected 0
+host scripts/validation/architecture_ratchet.py                 # expected 0
+```
+
+**Gate status for this scope.** A1/A2, B1/B4, C6, D6, E1/E5, F1–F5,
+G1–G4/G6: PASS at the CPU boundaries above (including expected refusals).
+`python3 scripts/validation/architecture_ratchet.py`: exit 0; repeated under
+the host Python 3.11 for full AST checking, exit 0 with zero regressions.
+Unchanged scheduling, cache speed, GPU inference, model numerics and scientific
+search outcomes: N/A to this CPU-only change; none measured. Original scoring
+chain: BLOCKED outside the CCD scope. No merge or deployment.
+
 ## 2026-12-06 · Native protein installation on Huahui
 
 **Status: native installation and strict doctor passed; the original GPU

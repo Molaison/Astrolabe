@@ -85,6 +85,10 @@ coordinates. An allowed bounded-length reconstruction retains its Segment
 name and changes its interval mapping; it does not create a new molecular
 copy. A Chemical is a leaf graph, not an assembly level. Its placement has one
 logical molecular site; the letters in a CCD ID or SMILES are not residues.
+For RF3, the [validated ZBV path](architecture_convergence.md#tmp15-rf3pocketv1--zbv-cpu-preflight-2026-12-09)
+binds the folding input's CCD tables to a matching fixed-ligand conformer.
+The worker reads that CIF component and explicit bond endpoints; the output
+adapter checks the native connection without rewriting the ligand identity.
 A Protomer is one concrete molecular copy. A Complex is a stable ordered
 assembly of those copies. A System is a collection of Complexes (a single
 complex is the one-element case). `System.complexes` is derived from the sole

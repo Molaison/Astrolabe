@@ -73,6 +73,16 @@ def _validate_nonstandard_backend_compat(
             typ = str(conf.get("_type") or "").strip().lower()
         except Exception:
             typ = str(getattr(conf, "_type", "") or "").strip().lower()
+        if ligand_only and typ == "rf3":
+            from astrolabe.config.component_config import merge_component_config
+
+            settings = merge_component_config(args.evaluator, typ, conf, family="evaluator", resolve=False)
+            fixed = settings.get("fixed_ligands") or {}
+            overrides = {entry.get("ccd_id") for entry in fixed.values()
+                         if entry.get("source") == "override" and entry.get("path")}
+            ids = {entry.get("ccd_id") for entry in aliases.values()}
+            if len(ids) == 1 and ids <= overrides and ctx.nonstandard_residues.custom_ccd:
+                continue
         # The archive reader validates single-CCD ligand identity against the
         # supplied coordinates; it does not ask a non-AF3 model to encode CCD.
         if typ != "alphafold3" and not (ligand_only and typ == "generated_structure"):
@@ -81,7 +91,7 @@ def _validate_nonstandard_backend_compat(
         raise ValueError(
             "nonstandard_residues is not supported by these stage evaluators: "
             + ", ".join(unsupported)
-            + ". Use AlphaFold3 for native input, or generated_structure for ligand-only coordinate replay."
+            + ". Use AlphaFold3 for native input, RF3 with a matching single-ligand CCD override, or generated_structure for ligand-only coordinate replay."
         )
 
 

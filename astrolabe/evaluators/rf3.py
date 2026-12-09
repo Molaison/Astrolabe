@@ -1399,7 +1399,7 @@ class RoseTTAFold3Evaluator(Evaluator):
         frozenset({
             CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA, CoreInputField.CCD,
             CoreInputField.UNPAIRED_MSA, CoreInputField.TEMPLATES,
-            CoreInputField.LEGACY_BONDS,
+            CoreInputField.USER_CCD, CoreInputField.LEGACY_BONDS,
         }),
     )
 
@@ -1571,6 +1571,14 @@ class RoseTTAFold3Evaluator(Evaluator):
             template_selection_override = _as_selection_list(template_override, explicit_empty=explicit_empty)
             conformer_selection_override = _as_selection_list(conformer_override, explicit_empty=explicit_empty)
             replace_selections: list[str] = []
+            bonds = _build_bonds(input_obj, fixed_ligands=fixed_ligands, core=archive is not None)
+            custom_chain = None
+            if input_obj.user_ccd:
+                from astrolabe.evaluators.rf3_ccd import stage_custom_ligand
+
+                custom_chain, custom_component = stage_custom_ligand(
+                    input_obj, fixed_ligands, bonds, output_dir, self._artifact_cache,
+                )
             for chain in input_obj.chains:
                 if isinstance(chain, Ligand):
                     if chain.id in replace_conformers:
@@ -1587,14 +1595,18 @@ class RoseTTAFold3Evaluator(Evaluator):
                         replace_selections.append(f"{chain.id}/{ccd_id}/1/*")
                         has_path_backed_ligand = True
                         continue
-                    component, selection = _ligand_component_and_selection(
-                        chain,
-                        jobname=jobname,
-                        output_dir=output_dir,
-                        fixed_ligands=fixed_ligands,
-                        artifact_cache=self._artifact_cache,
-                        conformer_cif_cache=self._conformer_cif_cache,
-                    )
+                    if chain.id == custom_chain:
+                        component = custom_component
+                        selection = f"{chain.id}/{_ligand_residue_name(chain)}/1/*"
+                    else:
+                        component, selection = _ligand_component_and_selection(
+                            chain,
+                            jobname=jobname,
+                            output_dir=output_dir,
+                            fixed_ligands=fixed_ligands,
+                            artifact_cache=self._artifact_cache,
+                            conformer_cif_cache=self._conformer_cif_cache,
+                        )
                     components.append(component)
                     has_path_backed_ligand = has_path_backed_ligand or ("path" in component)
                     derived_template_selections.append(selection)
@@ -1629,7 +1641,7 @@ class RoseTTAFold3Evaluator(Evaluator):
             payload = {
                 "name": jobname,
                 "components": components,
-                "bonds": _build_bonds(input_obj, fixed_ligands=fixed_ligands, core=archive is not None),
+                "bonds": bonds,
                 "template_selection": template_selection,
                 "ground_truth_conformer_selection": conformer_selection,
             }
@@ -1691,6 +1703,14 @@ class RoseTTAFold3Evaluator(Evaluator):
                 raise FileNotFoundError(f"RF3 output for {oligo_name!r} does not include a predicted structure path.")
 
             native_structure = Path(response.predicted_structure_path)
+            fold = inputs[oligo_name]
+            if fold.user_ccd:
+                from astrolabe.evaluators.rf3_ccd import validate_custom_prediction
+
+                # The native CIF is already canonical. Rewriting it through Bio.PDB
+                # discards struct_conn, even when no ligand atoms were trimmed.
+                bonds = _build_bonds(fold, fixed_ligands=fixed_ligands, core=archive is not None)
+                validate_custom_prediction(fold, native_structure, bonds)
             canonical_path = structures_dir / f"{response.request_id}_model{native_structure.suffix}"
             scored_structure = native_structure
             if archive is not None:
@@ -1698,8 +1718,8 @@ class RoseTTAFold3Evaluator(Evaluator):
                     _copy_file_and_wait(native_structure, canonical_path)
                 scored_structure = canonical_path
 
-            for chain in inputs[oligo_name].chains:
-                if not isinstance(chain, Ligand):
+            for chain in fold.chains:
+                if fold.user_ccd or not isinstance(chain, Ligand):
                     continue
                 allowed_atom_names = _allowed_atom_names_for_fixed_ligand(
                     chain=chain,
