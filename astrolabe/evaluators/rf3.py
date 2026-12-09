@@ -1638,6 +1638,11 @@ class RoseTTAFold3Evaluator(Evaluator):
                 if conformer_selection_override is not None
                 else _dedupe_selections(derived_conformer_selections)
             )
+            if custom_chain is not None:
+                ligand, = input_obj.ligands
+                required = f"{custom_chain}/{_ligand_residue_name(ligand)}/1/*"
+                if required not in conformer_selection:
+                    raise ValueError(f"RF3 USER_CCD ground_truth_conformer_selection must include {required}")
             payload = {
                 "name": jobname,
                 "components": components,

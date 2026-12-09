@@ -52,6 +52,12 @@ def _check_atom_sites(block, chain, component, expected, *, ligand_only):
 
 def stage_custom_ligand(fold, fixed, bonds, directory, cache):
     chain, component, atoms = _custom_ligand(fold)
+    protein_ids = {protein.id for protein in fold.protein_chains}
+    if len(bonds) != 1 or not any(
+        first.split("/")[0] in protein_ids and second.startswith(f"{chain}/{component}/1/")
+        for first, second in (bonds[0], bonds[0][::-1])
+    ):
+        raise ValueError(f"RF3 USER_CCD covalent topology requires one protein–{chain}/{component} bond")
     cfg = fixed.get(chain) or {}
     if (cfg.get("source") != "override" or cfg.get("ccd_id") != component
             or cfg.get("output_resname", component) != component or not cfg.get("path")):

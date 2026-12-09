@@ -588,3 +588,67 @@ def test_rf3_prepare_output_trims_component_cif_and_renames_for_rosetta(
     assert _ligand_atom_names(canonical_path, chain_id="B", resname="R13") == ["C1", "C15"]
     assert _ligand_atom_names(canonical_path, chain_id="B", resname="R13SB") == []
     assert scores.complex_paths["AB"] == canonical_path
+
+
+@pytest.mark.parametrize(("override", "bonded", "error"), [
+    (None, True, None),
+    (["B/ZBV/1/*"], True, None),
+    (["A"], True, "ground_truth_conformer_selection"),
+    (None, False, "covalent topology"),
+])
+def test_rf3_prepare_custom_ccd(tmp_path, override, bonded, error):
+    global_config.reset()
+    global_config.runtime_resources.out_dir = tmp_path
+    definition = """data_ZBV
+_chem_comp.id ZBV
+_chem_comp.type NON-POLYMER
+loop_
+_chem_comp_atom.comp_id
+_chem_comp_atom.atom_id
+_chem_comp_atom.type_symbol
+_chem_comp_atom.pdbx_leaving_atom_flag
+_chem_comp_atom.charge
+ZBV CAB C N 0
+ZBV O1 O N 0
+loop_
+_chem_comp_bond.comp_id
+_chem_comp_bond.atom_id_1
+_chem_comp_bond.atom_id_2
+_chem_comp_bond.value_order
+ZBV CAB O1 SING
+"""
+    conformer = tmp_path / "ZBV_conformer.cif"
+    conformer.write_text(definition + """loop_
+_atom_site.label_asym_id
+_atom_site.label_comp_id
+_atom_site.label_seq_id
+_atom_site.label_atom_id
+_atom_site.type_symbol
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+B ZBV 1 CAB C 0 0 0
+B ZBV 1 O1 O 1.4 0 0
+""")
+    config = {"fixed_ligands": {"B": {"source": "override", "ccd_id": "ZBV", "path": str(conformer)}}}
+    if override is not None:
+        config["ground_truth_conformer_selection"] = override
+    evaluator = RoseTTAFold3Evaluator(model_runner=object(), output_dir=tmp_path / "rf3",
+                                      rf3_conf=OmegaConf.create(config))
+    fold = Input(name="AB", chains=[_protein_chain(sequence="A" * 12 + "C"),
+                                    Ligand(id="B", ccd_ids=["ZBV"])],
+                 rng_seeds=[7], user_ccd=definition,
+                 bonded_atom_pairs=[(("A", 13, "SG"), ("B", 1, "CAB"))] if bonded else [])
+    if error:
+        with pytest.raises(ValueError, match=error):
+            evaluator.prepare_input({"AB": fold}, runtime_config={"step": 0})
+        return
+    request = evaluator.prepare_input({"AB": fold}, runtime_config={"step": 0})["AB"]
+    assert isinstance(request, RF3RunnerRequest)
+    assert request.prepared_input_path.name.endswith("__input.json")
+    payload = json.loads(request.prepared_input_path.read_text())
+    assert payload["bonds"] == [["A/CYS/13/SG", "B/ZBV/1/CAB"]]
+    assert "B/ZBV/1/*" in payload["ground_truth_conformer_selection"]
+    assert request.ground_truth_conformer_selection == payload["ground_truth_conformer_selection"]
+    assert "sample_scoring" not in payload
+    assert "sample_scoring" not in request.rf3_overrides
