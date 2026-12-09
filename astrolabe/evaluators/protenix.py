@@ -16,6 +16,12 @@ import torch
 
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.cyclization import flatten_cyclic_relative_patches
+from astrolabe.evaluators.async_io import get_default_writer, parallel_map_ordered, wait_for_path
+from astrolabe.evaluators.preparation_cache import (
+    PreparationCache,
+    StaticFileArtifactCache,
+    preparation_reuse_enabled,
+)
 from astrolabe.core.evaluation_conditions import (
     AtomRef, BackendConstraint, CoreFeature, CovalentBond, CyclicBond, CyclicEncoding, DistanceConstraint, FocusSites,
     LigandConformers,
@@ -37,12 +43,16 @@ from astrolabe.evaluators.scores import (
     ScoreArtifacts,
     Scores,
 )
+from astrolabe.evaluators.worker_pool import resolve_workers_per_gpu
 from astrolabe.evaluators.wrappers.protenix import (
     DataDumper, ProtenixRunner, protenix_from_dict_to_feature,
     from_af3_to_protenix,
+    protenix_static_artifact_scope,
     update_inference_configs,
 )
 from astrolabe.profiling import event, profiled
+from astrolabe.profiling.deep import deep_profile_scope
+from astrolabe.profiling.stages import stage_span
 
 _LOG = logging.getLogger(__name__)
 
@@ -269,7 +279,9 @@ class ProtenixEvaluator(Evaluator):
         self.use_constraints = bool(use_constraints)
         self._evaluation_lock = RLock()
         self._msa_encodings = ProtenixMSAEncodingCache()
-        self._prediction_kernel = None
+        self._artifact_cache = StaticFileArtifactCache(env_var="ASTROLABE_PROTENIX_PREP_REUSE")
+        self._prep_cache = PreparationCache(max_entries=512, max_bytes=32 * 1024 * 1024)
+        self._prep_topology = None
         dump_dir = getattr(model_runner.configs, "dump_dir", None)
         self.output_dir = Path(dump_dir) if dump_dir is not None else None
         from astrolabe.evaluators.native_daemons import NativeProtenixRunner
@@ -282,12 +294,61 @@ class ProtenixEvaluator(Evaluator):
             execution = CoreExecution.MIXED
         self.core_contract = replace(self.core_contract, execution=execution)
 
+    def preparation_cache_stats(self) -> dict:
+        return {
+            "enabled": preparation_reuse_enabled(),
+            "artifacts": self._artifact_cache.stats(),
+            "preparation": self._prep_cache.stats(),
+            "msa_encodings": {"entries": len(self._msa_encodings._entries)},
+        }
+
+    def _workers_per_gpu(self) -> int:
+        return resolve_workers_per_gpu(getattr(self.model_runner.configs, "workers_per_gpu", None))
+
+    def _topology_signature(self, inputs) -> tuple:
+        chains = []
+        for oligo_name, cplx_input in inputs.items():
+            for chain in cplx_input.chains:
+                chains.append(
+                    (
+                        oligo_name,
+                        str(getattr(chain, "id", "")),
+                        type(chain).__name__,
+                        len(getattr(chain, "sequence", "") or ""),
+                        tuple(getattr(chain, "ccd_ids", ()) or ()),
+                        getattr(chain, "smiles", None),
+                        tuple(getattr(chain, "ptms", ()) or ()),
+                    )
+                )
+            chains.append(
+                (
+                    oligo_name,
+                    "topology",
+                    tuple(getattr(cplx_input, "bonded_atom_pairs", ()) or ()),
+                    tuple(getattr(cplx_input, "cyclic_chain_ids", ()) or ()),
+                    tuple(getattr(cplx_input, "cyclic_relative_patches", ()) or ()),
+                    repr(getattr(cplx_input, "constraint_ir", None)),
+                )
+            )
+        configs = getattr(self.model_runner, "configs", None)
+        config_key = (
+            getattr(configs, "use_template", None),
+            getattr(configs, "use_msa", None),
+            getattr(configs, "msa_pair_as_unpair", None),
+            getattr(configs, "use_rna_msa", None),
+        )
+        return (tuple(chains), config_key)
+
+    def _prepare_reuse_scope(self, inputs) -> None:
+        signature = self._topology_signature(inputs)
+        if signature != self._prep_topology:
+            self._artifact_cache.clear()
+            self._prep_cache.clear()
+            self._prep_topology = signature
+
     def shutdown(self) -> None:
         with self._evaluation_lock:
             self._msa_encodings.clear()
-            if self._prediction_kernel is not None:
-                self._prediction_kernel.close()
-                self._prediction_kernel = None
             shutdown_model_handles(self.model_runner)
 
     def evaluate(self, inputs=None, runtime_config=None, *, observe_output=None):
@@ -363,6 +424,13 @@ class ProtenixEvaluator(Evaluator):
 
     @profiled("evaluator.protenix.prepare_input")
     def prepare_input(self, inputs, runtime_config, *, core=False):
+        self._prepare_reuse_scope(inputs)
+        step = int(resolve_runtime_context().current_run_state.step or 0)
+        with stage_span("evaluator", "prepare", alias="protenix", step=step):
+            with protenix_static_artifact_scope(self._artifact_cache):
+                return self._prepare_input_impl(inputs, runtime_config, core=core)
+
+    def _prepare_input_impl(self, inputs, runtime_config, *, core=False):
         result = {}
         for oligo_name, cplx_input in inputs.items():
             template_proofs = {} if core else None
@@ -560,71 +628,105 @@ class ProtenixEvaluator(Evaluator):
 
     def run_function(self, input_feat):
         with self._evaluation_lock:
-            return self._run_predictions(input_feat)
+            with deep_profile_scope("evaluator.infer", mode=None):
+                return self._run_predictions(input_feat)
+
+    def _prepare_prediction_item(self, oligo_name, cplx_input, dataset_name):
+        data, atom_array, data_error_message = cplx_input
+        data = dict(data)
+        physical_entities = data.pop("_astrolabe_physical_entities", None)
+        sample_axes = None
+        if physical_entities:
+            try:
+                sample_axes = ProtenixSampleAxes.from_features(data, atom_array, physical_entities)
+            except (AttributeError, KeyError, ValueError) as error:
+                _LOG.warning("Protenix %s physical sample axes unavailable: %s", oligo_name, error)
+        new_configs = update_inference_configs(
+            self.model_runner.configs, data["N_token"].item()
+        )
+        if self.output_dir is not None:
+            new_configs.dump_dir = str(self.output_dir)
+        return {
+            "oligo_name": oligo_name,
+            "data": data,
+            "atom_array": atom_array,
+            "sample_axes": sample_axes,
+            "atom_to_residue": data["input_feature_dict"]["atom_to_token_idx"],
+            "configs": new_configs,
+            "dataset_name": dataset_name,
+        }
+
+    def _predict_prepared(self, item):
+        oligo_name = item["oligo_name"]
+        data = item["data"]
+        atom_array = item["atom_array"]
+        dataset_name = item["dataset_name"]
+        new_configs = item["configs"]
+        predict_with_configs = getattr(self.model_runner, "predict_with_configs", None)
+        if not callable(predict_with_configs):
+            raise TypeError(
+                "Protenix runner must expose the staged predict_with_configs entry point"
+            )
+        return predict_with_configs(
+            new_configs, data, atom_array=atom_array,
+            dataset_name=dataset_name, pdb_id=oligo_name,
+            seed=self.model_runner.configs.seed,
+            entity_poly_type=data["entity_poly_type"],
+            atom_to_residue=item["atom_to_residue"],
+            _astrolabe_sample_axes=item["sample_axes"],
+        )
 
     def _run_predictions(self, input_feat):
-        result = {}
         step = int(resolve_runtime_context().current_run_state.step or 0)
         dataset_name = f"step_{step:03d}"
-        for oligo_name, cplx_input in input_feat.items():
-            data, atom_array, data_error_message = cplx_input
-            data = dict(data)
-            physical_entities = data.pop("_astrolabe_physical_entities", None)
-            sample_axes = None
-            if physical_entities:
-                try:
-                    sample_axes = ProtenixSampleAxes.from_features(data, atom_array, physical_entities)
-                except (AttributeError, KeyError, ValueError) as error:
-                    _LOG.warning("Protenix %s physical sample axes unavailable: %s", oligo_name, error)
-            atom_to_residue = data["input_feature_dict"]["atom_to_token_idx"]
-            new_configs = update_inference_configs(
-                self.model_runner.configs, data["N_token"].item()
-            )
-            if self.output_dir is not None:
-                new_configs.dump_dir = str(self.output_dir)
-            if hasattr(self.model_runner, "predict_and_dump"):
-                self.model_runner.update_model_configs(new_configs)
-                prediction = self.model_runner.predict_and_dump(
-                    data,
-                    atom_array=atom_array,
-                    dataset_name=dataset_name,
-                    pdb_id=oligo_name,
-                    seed=self.model_runner.configs.seed,
-                    entity_poly_type=data["entity_poly_type"],
-                )
-            else:
-                if self._prediction_kernel is None:
-                    from astrolabe.evaluators.protenix_stages import evaluator_stages
-                    from astrolabe.evaluators.runtime_stages import DirectKernel
-
-                    metadata = {
-                        "backend": "protenix", "residency": "resident_model",
-                        "precision": str(self.model_runner.configs.dtype),
-                        "device": str(self.model_runner.device), "weights_loaded": True,
-                    }
-                    self._prediction_kernel = DirectKernel(
-                        {}, lambda _: (evaluator_stages(self.model_runner), metadata),
-                        torch_device=str(self.model_runner.device), lifecycle=metadata,
+        items = [
+            self._prepare_prediction_item(oligo_name, cplx_input, dataset_name)
+            for oligo_name, cplx_input in input_feat.items()
+        ]
+        workers = self._workers_per_gpu()
+        use_pool = (
+            workers > 1
+            and len(items) > 1
+            and callable(getattr(self.model_runner, "run_requests", None))
+            and callable(getattr(self.model_runner, "predict_with_configs", None))
+        )
+        predictions = None
+        with stage_span("evaluator", "queue_wait", alias="protenix", step=step):
+            if use_pool:
+                requests = [
+                    (
+                        "predict_with_configs",
+                        (item["configs"], item["data"]),
+                        {
+                            "atom_array": item["atom_array"],
+                            "dataset_name": item["dataset_name"],
+                            "pdb_id": item["oligo_name"],
+                            "seed": self.model_runner.configs.seed,
+                            "entity_poly_type": item["data"]["entity_poly_type"],
+                            "atom_to_residue": item["atom_to_residue"],
+                            "_astrolabe_sample_axes": item["sample_axes"],
+                        },
                     )
-                prediction = self._prediction_kernel(dict(
-                    configs=new_configs,
-                    data=data,
-                    dataset_name=dataset_name,
-                    pdb_id=oligo_name,
-                    seed=self.model_runner.configs.seed,
-                    atom_array=atom_array,
-                    entity_poly_type=data["entity_poly_type"],
-                ))
-            prediction["atom_to_residue"] = atom_to_residue
-            if sample_axes is not None:
-                prediction["_astrolabe_sample_axes"] = sample_axes
-            result[oligo_name] = prediction
-
-        return result
+                    for item in items
+                ]
+                predictions = self.model_runner.run_requests(
+                    requests, workers_per_gpu=workers,
+                )
+        with stage_span("evaluator", "infer", alias="protenix", step=step):
+            if predictions is None:
+                predictions = [self._predict_prepared(item) for item in items]
+        return {
+            item["oligo_name"]: prediction
+            for item, prediction in zip(items, predictions, strict=True)
+        }
 
     def prepare_output(self, output, inputs, runtime_config):
         """"""
+        step = int(resolve_runtime_context().current_run_state.step or 0)
+        with stage_span("evaluator", "postprocess", alias="protenix", step=step):
+            return self._prepare_output_impl(output, inputs, runtime_config)
 
+    def _prepare_output_impl(self, output, inputs, runtime_config):
         pae = {}
         pde = {}
         ptm = {}
@@ -654,6 +756,7 @@ class ProtenixEvaluator(Evaluator):
             }
         )
         sample_indices_by_oligo: dict[str, set[int]] = {}
+        writer = get_default_writer()
 
         def sample_metrics(prediction: dict, sample_idx: int):
             full_data = prediction.get("full_data") or []
@@ -722,8 +825,11 @@ class ProtenixEvaluator(Evaluator):
                     f"Protenix prediction CIF missing for {dataset_name}/{oligo_name}, "
                     f"seed {seed}, sample 0 under {dump_dir}"
                 )
-            shutil.copy(str(raw_cif), str(out_cif))
-            project_structure(out_cif, out_dir, getattr(self, "alias", None))
+            with stage_span("evaluator", "write_io", alias="protenix", step=step):
+                writer.copy_file(raw_cif, out_cif)
+                # project_structure and the caller read this CIF immediately.
+                wait_for_path(out_cif)
+                project_structure(out_cif, out_dir, getattr(self, "alias", None))
             complex_paths[oligo_name] = out_cif
 
             metrics0 = sample_metrics(prediction, 0)
@@ -769,10 +875,10 @@ class ProtenixEvaluator(Evaluator):
             sample_count = len(prediction.get("full_data") or [])
             summary = prediction.get("summary_confidence") or []
             sample_count = max(sample_count, len(summary))
-            for sample_idx in range(sample_count):
+            def process_sample(sample_idx: int):
                 metrics = sample_metrics(prediction, sample_idx)
                 if metrics is None:
-                    continue
+                    return None
                 raw_sample_cif = self._find_raw_prediction_cif(
                     dump_dir=dump_dir,
                     dataset_name=dataset_name,
@@ -781,10 +887,23 @@ class ProtenixEvaluator(Evaluator):
                     sample_idx=sample_idx,
                 )
                 if raw_sample_cif is None:
-                    continue
+                    return None
                 sample_jobname = f"{jobname}_candidate_{sample_idx:03d}"
                 sample_path = structures_dir / f"{sample_jobname}_model.cif"
-                shutil.copy(str(raw_sample_cif), str(sample_path))
+                writer.copy_file(raw_sample_cif, sample_path)
+                return sample_idx, metrics, sample_path
+
+            # Metrics and copies are independent per candidate; parallel_map_ordered
+            # preserves candidate order and raises the lowest failing index first.
+            records = [
+                record
+                for record in parallel_map_ordered(process_sample, range(sample_count))
+                if record is not None
+            ]
+            with stage_span("evaluator", "write_io", alias="protenix", step=step):
+                for _, _, sample_path in records:
+                    wait_for_path(sample_path)
+            for sample_idx, metrics, sample_path in records:
                 project_structure(sample_path, out_dir, getattr(self, "alias", None))
                 (
                     sample_ptm,

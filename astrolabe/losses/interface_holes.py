@@ -90,6 +90,8 @@ def native_interface_holes_details(pose, chains_a, chains_b, distance=10.0, *, s
     description="Native full-pose HolesFilter score over both sides of a protein interface; lower is better",
     required_params=["protomer_a", "protomer_b"],
     optional_params=["interface_distance", "left", "right"], supports_oligomer_specific=True,
+    # Detail collection writes the shared eval_result._interface_holes_details map.
+    thread_safe=False,
 )
 def interface_holes(eval_result, protomer_a, protomer_b, interface_distance=10.0, left=None, right=None):
     from astrolabe.losses.interaction import _resolve_contact_chain_groups, validate_load_poses

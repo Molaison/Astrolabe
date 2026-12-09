@@ -204,6 +204,9 @@ def _histidine_pattern_counts(pose, binder, target, phase, core, max_energy):
     supports_oligomer_specific=True,
     result_scope="object",
     unit="dimensionless",
+    # Both pH states are built with PackRotamersMover, which draws from the
+    # process-global Rosetta RNG.
+    thread_safe=False,
 )
 def ph_score(eval_result, binder_chain: str, target_chain: str, hbond_max_energy: float = 0.0):
     if not math.isfinite(hbond_max_energy) or hbond_max_energy > 0:
@@ -235,6 +238,8 @@ def ph_score(eval_result, binder_chain: str, target_chain: str, hbond_max_energy
     supports_oligomer_specific=True,
     result_scope="object",
     unit="count",
+    # Reads the pH states built with PackRotamersMover (process-global RNG).
+    thread_safe=False,
 )
 def ph_histidine_cation_acceptors(
     eval_result, binder_chain: str, target_chain: str, hbond_max_energy: float = 0.0,
@@ -266,6 +271,8 @@ def ph_histidine_cation_acceptors(
     supports_oligomer_specific=True,
     result_scope="object",
     unit="count",
+    # Reads the pH states built with PackRotamersMover (process-global RNG).
+    thread_safe=False,
 )
 def ph_positive_charge_count(eval_result, chain: str, phase: str = "high"):
     if phase not in {"low", "high"}:
@@ -334,6 +341,8 @@ def _electrostatic_binding_energy(pose, binder, target, pack_separated=False):
     optional_params=["pack_separated"],
     supports_oligomer_specific=True,
     result_scope="object",
+    # Uses the repacked pH states (and optionally packs separated partners).
+    thread_safe=False,
 )
 def ph_dddg_elec(eval_result, binder_chain: str, target_chain: str, pack_separated: bool = False):
     scores = {}

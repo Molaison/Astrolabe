@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import functools
 import math
 import pathlib
 from typing import Iterable
@@ -10,6 +9,7 @@ import numpy as np
 from astrolabe.core.binding_site import BindingSiteSpec, ChainPositions, parse_binding_site
 from astrolabe.core.chain_resolution import chain_ids_for_oligo, resolve_selector_chain_ids
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
+from astrolabe.losses.structure_cache import load_readonly_model
 from astrolabe.selectors.measurement import CoordinateSelection
 from astrolabe.selectors.selection import AtomName
 
@@ -24,27 +24,9 @@ def _as_path(path_like) -> pathlib.Path:
     return pathlib.Path(str(path_like))
 
 
-@functools.lru_cache(maxsize=8)
-def _load_biopython_structure_cached(path_str: str, mtime_ns: int, size: int):
-    from Bio.PDB import MMCIFParser, PDBParser  # type: ignore
-
-    path = pathlib.Path(path_str)
-    if path.suffix.lower() == ".cif":
-        parser = MMCIFParser(QUIET=True)
-    else:
-        parser = PDBParser(QUIET=True)
-    return parser.get_structure("complex", str(path))
-
-
 def _load_biopython_structure(path: pathlib.Path):
-    try:
-        st = path.stat()
-        mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
-        size = int(st.st_size)
-    except OSError:
-        mtime_ns = -1
-        size = -1
-    return _load_biopython_structure_cached(str(path), mtime_ns, size)
+    """Return the shared read-only model; callers never mutate coordinates."""
+    return load_readonly_model(path)
 
 
 def _iter_residues_for_positions(chain, positions: Iterable[int]):
@@ -113,7 +95,7 @@ def _min_distance_between_residue_sets(
     right_scope=None,
 ) -> float:
     structure = _load_biopython_structure(structure_path)
-    model = next(structure.get_models())
+    model = structure
     try:
         left_chain = model[left.chain]
         right_chain = model[right.chain]
@@ -269,7 +251,7 @@ def _chain_heavy_atom_coordinates(
     atom_mode_l = _normalize_distance_atom_mode(atom_mode)
     wanted = set(str(chain_id) for chain_id in chain_ids)
     structure = _load_biopython_structure(structure_path)
-    model = next(structure.get_models())
+    model = structure
     coords: list[np.ndarray] = []
     for chain in model:
         if str(chain.id) not in wanted:
@@ -309,7 +291,7 @@ def _expand_chain_positions_if_empty(
         return chain_positions
 
     structure = _load_biopython_structure(structure_path)
-    model = next(structure.get_models())
+    model = structure
     try:
         chain = model[chain_positions.chain]
     except Exception:
@@ -578,7 +560,7 @@ def binding_site_framework_min_dist(eval_result, atom_mode: str | None = None, u
                 for target in targets
             ]
             structure = _load_biopython_structure(path)
-            model = next(structure.get_models())
+            model = structure
             allowed = set(int(p) for p in spec.binder.positions)
             framework_sets: list[ChainPositions] = []
             for binder in binders:

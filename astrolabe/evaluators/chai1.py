@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import os
 import shutil
@@ -27,6 +29,13 @@ from astrolabe.evaluators.contract import (
     Axis, CoordinateLabel, CoreExecution, CoreInputField, EvaluatorContract, Metric, SampleKey,
     SamplePrediction, StatePrediction, UnsupportedCondition,
 )
+from astrolabe.evaluators.async_io import get_default_writer, parallel_map_ordered, wait_for_path
+from astrolabe.evaluators.preparation_cache import (
+    PreparationCache,
+    StaticFileArtifactCache,
+    preparation_reuse_enabled,
+    sha256_bytes,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import shutdown_model_handles
 from astrolabe.evaluators.scores import (
@@ -36,6 +45,9 @@ from astrolabe.evaluators.scores import (
     ScoreArtifacts,
     Scores,
 )
+from astrolabe.evaluators.worker_pool import GpuEvaluatorPool, resolve_workers_per_gpu
+from astrolabe.profiling.deep import deep_profile_scope
+from astrolabe.profiling.stages import stage_span
 from astrolabe.evaluators.x_masking import (
     patch_chai1_get_esm_embedding_context,
     preserve_unknown_residue_sequence,
@@ -183,6 +195,8 @@ def _maybe_write_aligned_pqt(
     paired_a3m: str | None,
     max_unpaired_rows: int | None = None,
     max_paired_rows: int | None = None,
+    prep_cache: PreparationCache | None = None,
+    artifact_cache: StaticFileArtifactCache | None = None,
 ) -> Path | None:
     """Materialize Chai MSAs for a protein sequence when MSA strings exist.
 
@@ -248,7 +262,19 @@ def _maybe_write_aligned_pqt(
 
     msas_dir.mkdir(parents=True, exist_ok=True)
     out_path = msas_dir / _expected_basename(query_sequence)
+    cache_key = (
+        "chai1.aligned_pqt",
+        _expected_basename(query_sequence),
+        sha256_bytes((unpaired_a3m or "").encode("utf-8")),
+        sha256_bytes((paired_a3m or "").encode("utf-8")),
+        max_unpaired_rows,
+        max_paired_rows,
+    )
     if out_path.exists() and out_path.stat().st_size > 0:
+        if prep_cache is not None and preparation_reuse_enabled():
+            # Same query hash and MSA bytes: reuse the staged Parquet file
+            # without re-encoding rows on every optimization step.
+            return prep_cache.get_or_compute(cache_key, lambda: out_path)
         return out_path
 
     if not unpaired_a3m:
@@ -283,7 +309,16 @@ def _maybe_write_aligned_pqt(
     aligned_df = pd.DataFrame.from_records(out_rows)
     tmp_out = out_path.with_suffix(out_path.suffix + f".{os.getpid()}.tmp")
     aligned_df.to_parquet(tmp_out, index=False)
-    os.replace(str(tmp_out), str(out_path))
+    if artifact_cache is not None and preparation_reuse_enabled():
+        artifact_cache.stage_bytes(out_path, tmp_out.read_bytes())
+        try:
+            tmp_out.unlink()
+        except OSError:
+            pass
+    else:
+        os.replace(str(tmp_out), str(out_path))
+    if prep_cache is not None and preparation_reuse_enabled():
+        prep_cache.put(cache_key, out_path)
     return out_path
 
 
@@ -475,6 +510,41 @@ def run_chai_inference(module, *, capture_samples=False, **options):
     return ChaiCoreOutput(candidates, samples)
 
 
+def dispatch_chai_requests(
+    requests,
+    invoke,
+    *,
+    workers_per_gpu: int = 1,
+    worker_factory=None,
+    device: str = "cuda:0",
+):
+    """Dispatch independent Chai requests across opt-in single-GPU slots.
+
+    ``workers_per_gpu=1`` keeps the historical sequential path with no pool
+    overhead. Results always keep exact input order and the lowest-index error
+    propagates first (``GpuEvaluatorPool.map`` semantics).
+    """
+    requests = list(requests)
+    workers = resolve_workers_per_gpu(workers_per_gpu)
+    if workers <= 1 or len(requests) <= 1:
+        return [invoke(request) for request in requests]
+    if worker_factory is None:
+        raise ValueError(
+            "Chai1 multi-slot dispatch requires isolated slot workers"
+        )
+    pool = GpuEvaluatorPool(
+        worker_factory=worker_factory,
+        workers_per_gpu=workers,
+        device=device,
+        lazy_init=True,
+        worker_closer=lambda worker: getattr(worker, "close", lambda: None)(),
+    )
+    try:
+        return pool.map(requests)
+    finally:
+        pool.close()
+
+
 def _chai_core_samples(prepared, candidates, *, seed, written_samples=()):
     """StructureCandidates owns the joint ordering of paths, ranking and confidence."""
     paths = candidates.cif_paths
@@ -490,7 +560,9 @@ def _chai_core_samples(prepared, candidates, *, seed, written_samples=()):
         raise ValueError("Chai1 native sample coordinate paths are duplicated")
     if written_samples and (len(written) != len(written_samples) or written.keys() != set(resolved_paths)):
         raise ValueError("Chai1 writer receipt does not match the native sample paths")
-    for index, (path, ranking) in enumerate(zip(resolved_paths, candidates.ranking_data, strict=True)):
+    def build_sample(index: int) -> SamplePrediction:
+        path = resolved_paths[index]
+        ranking = candidates.ranking_data[index]
         native_id = path.relative_to(root).as_posix()
         observed = written.get(path)
         if observed is not None and (not path.is_file() or path.read_bytes() != observed.coordinates):
@@ -511,8 +583,11 @@ def _chai_core_samples(prepared, candidates, *, seed, written_samples=()):
             Metric("chain_ptm", chain_ptm.reshape(chain_ptm.shape[-1:]), "fraction", (chain_axis,)),
             Metric("chain_pair_iptm", pair_iptm.reshape(pair_iptm.shape[-2:]), "fraction", (chain_axis, chain_axis)),
         )
-        samples.append(SamplePrediction(SampleKey(native_id, sample_seed), path if path.is_file() else None, metrics))
-    return tuple(samples)
+        return SamplePrediction(SampleKey(native_id, sample_seed), path if path.is_file() else None, metrics)
+
+    # Independent candidate files; deterministic input ordering and the lowest
+    # failing candidate index propagate exactly as in the sequential loop.
+    return tuple(parallel_map_ordered(build_sample, range(len(resolved_paths))))
 
 
 class Chai1Evaluator(Evaluator):
@@ -713,6 +788,9 @@ class Chai1Evaluator(Evaluator):
         self.output_dir = output_dir
         self.model_config = model_config
         self.model_runner = model_runner
+        self._artifact_cache = StaticFileArtifactCache(env_var="ASTROLABE_CHAI1_PREP_REUSE")
+        self._prep_cache = PreparationCache(max_entries=512, max_bytes=32 * 1024 * 1024)
+        self._prep_topology = None
         from astrolabe.evaluators.native_daemons import NativeChai1Runner
 
         if model_runner is None:
@@ -722,6 +800,89 @@ class Chai1Evaluator(Evaluator):
         else:
             execution = CoreExecution.MIXED
         self.core_contract = replace(self.core_contract, execution=execution)
+
+    def preparation_cache_stats(self) -> dict:
+        return {
+            "enabled": preparation_reuse_enabled(),
+            "artifacts": self._artifact_cache.stats(),
+            "preparation": self._prep_cache.stats(),
+        }
+
+    def _workers_per_gpu(self) -> int:
+        raw = (
+            self.model_config.get("workers_per_gpu")
+            if isinstance(self.model_config, Mapping)
+            else getattr(self.model_config, "workers_per_gpu", None)
+        )
+        return resolve_workers_per_gpu(raw)
+
+    def _topology_signature(self, inputs) -> tuple:
+        chains = []
+        for oligo_name, inp in inputs.items():
+            for chain in inp.chains:
+                chains.append(
+                    (
+                        oligo_name,
+                        str(getattr(chain, "id", "")),
+                        type(chain).__name__,
+                        len(getattr(chain, "sequence", "") or ""),
+                        tuple(getattr(chain, "ccd_ids", ()) or ()),
+                        getattr(chain, "smiles", None),
+                        tuple(getattr(chain, "ptms", ()) or ()),
+                    )
+                )
+            chains.append(
+                (
+                    oligo_name,
+                    "topology",
+                    tuple(getattr(inp, "bonded_atom_pairs", ()) or ()),
+                    tuple(getattr(inp, "cyclic_chain_ids", ()) or ()),
+                    repr(getattr(inp, "constraint_ir", None)),
+                )
+            )
+        return tuple(chains)
+
+    def _prepare_reuse_scope(self, inputs) -> None:
+        signature = self._topology_signature(inputs)
+        if signature != self._prep_topology:
+            self._artifact_cache.clear()
+            self._prep_cache.clear()
+            self._prep_topology = signature
+
+    def _infer_one(self, cplx_input, core, model_kwargs, chai1):
+        if self.model_runner is not None:
+            supports_constraints = getattr(self.model_runner, "supports_constraints", None)
+            if (
+                cplx_input.get("constraint_path") is not None
+                and supports_constraints is not True
+            ):
+                raise TypeError(
+                    "The configured Chai1 model owner does not support `constraint_path`."
+                )
+            run_inference = (
+                getattr(self.model_runner, "run_core_inference", self.model_runner.run_inference)
+                if core else self.model_runner.run_inference
+            )
+            return run_inference(**cplx_input, **model_kwargs)
+        if cplx_input.get("constraint_path") is not None and _CHAI1_SUPPORTS_CONSTRAINTS is not True:
+            raise TypeError(
+                "This chai_lab installation does not support `constraint_path` "
+                f"(chai1={_CHAI1_MODULE_PATH}). Use the vendored version under "
+                f"{Path(__file__).resolve().parents[2] / 'vendor' / 'chai_lab'}."
+            )
+        return run_chai_inference(
+            chai1, capture_samples=core, **cplx_input, **model_kwargs,
+        )
+
+    def _spawn_inference_slot(self, index: int, device: str):
+        """Create one opt-in single-GPU slot worker.
+
+        Only model owners with an isolated slot contract may run concurrently.
+        """
+        spawn = getattr(self.model_runner, "spawn_slot_worker", None)
+        if callable(spawn):
+            return spawn(index, device)
+        return self._inference_worker
 
     def shutdown(self) -> None:
         shutdown_model_handles(self.model_runner)
@@ -733,39 +894,43 @@ class Chai1Evaluator(Evaluator):
         import torch
 
         model_kwargs = dict(self.model_config)
+        model_kwargs.pop("workers_per_gpu", None)
         if model_kwargs.get("device") is None:
             model_kwargs["device"] = "cuda:0" if torch.cuda.is_available() else "cpu"
-        if self.model_runner is not None:
-            supports_constraints = getattr(self.model_runner, "supports_constraints", None)
-            run_inference = (
-                getattr(self.model_runner, "run_core_inference", self.model_runner.run_inference)
-                if core else self.model_runner.run_inference
+        workers = self._workers_per_gpu()
+        if workers > 1 and not callable(getattr(self.model_runner, "spawn_slot_worker", None)):
+            raise ValueError(
+                "Chai1 multi-slot inference requires an isolated model_runner.spawn_slot_worker contract"
             )
-            for oligo_name, cplx_input in input_feat.items():
-                if (
-                    cplx_input.get("constraint_path") is not None
-                    and supports_constraints is not True
-                ):
-                    raise TypeError(
-                        "The configured Chai1 model owner does not support `constraint_path`."
-                    )
-                output[oligo_name] = run_inference(
-                    **cplx_input,
-                    **model_kwargs,
-                )
-            return output
+        if self.model_runner is None:
+            chai1 = _load_chai1_module()
+        else:
+            chai1 = None
 
-        chai1 = _load_chai1_module()
-        for oligo_name, cplx_input in input_feat.items():
-            if cplx_input.get("constraint_path") is not None and _CHAI1_SUPPORTS_CONSTRAINTS is not True:
-                raise TypeError(
-                    "This chai_lab installation does not support `constraint_path` "
-                    f"(chai1={_CHAI1_MODULE_PATH}). Use the vendored version under "
-                    f"{Path(__file__).resolve().parents[2] / 'vendor' / 'chai_lab'}."
-                )
-            output[oligo_name] = run_chai_inference(
-                chai1, capture_samples=core, **cplx_input, **model_kwargs,
-            )
+        items = list(input_feat.items())
+
+        def _inference_worker(request):
+            cplx_input, request_core = request
+            return self._infer_one(cplx_input, request_core, model_kwargs, chai1)
+
+        self._inference_worker = _inference_worker
+        requests = [(cplx_input, core) for _, cplx_input in items]
+        results = None
+        with deep_profile_scope("evaluator.infer", mode=None):
+            with stage_span("evaluator", "queue_wait", alias="chai1"):
+                if workers > 1 and len(requests) > 1:
+                    results = dispatch_chai_requests(
+                        requests,
+                        _inference_worker,
+                        workers_per_gpu=workers,
+                        worker_factory=self._spawn_inference_slot,
+                        device=str(model_kwargs.get("device") or "cuda:0"),
+                    )
+            with stage_span("evaluator", "infer", alias="chai1"):
+                if results is None:
+                    results = [_inference_worker(request) for request in requests]
+        for (oligo_name, _), result in zip(items, results, strict=True):
+            output[oligo_name] = result
         end = time.time()
         logging.info(f"Chai1 inference took {end - start:.2f} seconds")
         return output
@@ -773,8 +938,16 @@ class Chai1Evaluator(Evaluator):
     def prepare_input(self, inputs, runtime_config, *, core=False):
         runtime_ctx = resolve_runtime_context()
         step = runtime_ctx.current_run_state.step
+        self._prepare_reuse_scope(inputs)
+        with stage_span("evaluator", "prepare", alias="chai1", step=step):
+            return self._prepare_input_impl(inputs, runtime_config, core=core)
+
+    def _prepare_input_impl(self, inputs, runtime_config, *, core=False):
+        runtime_ctx = resolve_runtime_context()
+        step = runtime_ctx.current_run_state.step
         out_dir = runtime_ctx.runtime_resources.out_dir
         result = {}
+        writer = get_default_writer()
         from astrolabe.core.binding_site import parse_binding_site
 
         for oligo_name, inp in inputs.items():
@@ -826,9 +999,11 @@ class Chai1Evaluator(Evaluator):
                         f"Chai1Evaluator only supports ProteinChain and Ligand, got {type(chain)}"
                     )
 
-            tmp_path = fasta_file.with_suffix(fasta_file.suffix + f".{os.getpid()}.tmp")
-            tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            os.replace(str(tmp_path), str(fasta_file))
+            fasta_text = "\n".join(lines) + "\n"
+            with stage_span("evaluator", "write_io", alias="chai1", step=step):
+                writer.write_text(fasta_file, fasta_text)
+                # The native writer opens this FASTA during inference.
+                wait_for_path(fasta_file)
 
             seq_by_chain = {}
             for fallback_chain_id, chain in zip(inp.name, inp.chains):
@@ -897,7 +1072,6 @@ class Chai1Evaluator(Evaluator):
                     / f"step_{step:03d}_{oligo_name}.restraints"
                 )
                 constraint_path.parent.mkdir(parents=True, exist_ok=True)
-                import csv
 
                 header = [
                     "chainA",
@@ -911,15 +1085,15 @@ class Chai1Evaluator(Evaluator):
                     "comment",
                     "restraint_id",
                 ]
-                tmp = constraint_path.with_suffix(
-                    constraint_path.suffix + f".{os.getpid()}.tmp"
-                )
-                with tmp.open("w", encoding="utf-8", newline="") as f:
-                    w = csv.DictWriter(f, fieldnames=header)
-                    w.writeheader()
-                    for row in rows:
-                        w.writerow(row)
-                os.replace(str(tmp), str(constraint_path))
+                buffer = io.StringIO(newline="")
+                csv_writer = csv.DictWriter(buffer, fieldnames=header)
+                csv_writer.writeheader()
+                for row in rows:
+                    csv_writer.writerow(row)
+                with stage_span("evaluator", "write_io", alias="chai1", step=step):
+                    writer.write_text(constraint_path, buffer.getvalue())
+                    # Chai reads the restraint table during inference.
+                    wait_for_path(constraint_path)
 
             msa_directory: Path | None = None
             if not use_msa_server:
@@ -943,6 +1117,8 @@ class Chai1Evaluator(Evaluator):
                         query_sequence=query_sequence,
                         unpaired_a3m=unpaired,
                         paired_a3m=paired,
+                        prep_cache=self._prep_cache,
+                        artifact_cache=self._artifact_cache,
                     )
                     wrote_any = wrote_any or (out is not None)
                 if wrote_any:
@@ -993,61 +1169,67 @@ class Chai1Evaluator(Evaluator):
         plddt_per_complex = {}
         chain_pair_scores = {}
         complex_paths = {}
-        for oligo_name, input in inputs.items():
-            res_idx = 0
-            this_score = output[oligo_name]
-            sample_plddt = np.asarray(this_score.plddt)
-            for chain_id, chain in zip(input.name, input.chains):
-                if isinstance(chain, ProteinChain):
-                    per_chain_plddt[chain_id] = [
-                        plddt
-                        for plddt in sample_plddt[
-                            :, res_idx : res_idx + len(chain.sequence)
+        runtime_ctx = resolve_runtime_context()
+        step = runtime_ctx.current_run_state.step
+        out_dir = runtime_ctx.runtime_resources.out_dir
+        with stage_span("evaluator", "postprocess", alias="chai1", step=step):
+            for oligo_name, input in inputs.items():
+                res_idx = 0
+                this_score = output[oligo_name]
+                sample_plddt = np.asarray(this_score.plddt)
+                for chain_id, chain in zip(input.name, input.chains):
+                    if isinstance(chain, ProteinChain):
+                        per_chain_plddt[chain_id] = [
+                            plddt
+                            for plddt in sample_plddt[
+                                :, res_idx : res_idx + len(chain.sequence)
+                            ]
+                            * 100
                         ]
-                        * 100
-                    ]
-                    res_idx += len(chain.sequence)
+                        res_idx += len(chain.sequence)
 
-            plddt_per_complex[oligo_name] = Scores._maybe_scale_unit_interval_list(
-                [np.mean(sample_plddt)]
-            )
-            ptm[oligo_name] = [
-                np.asarray(score.ptm_scores.complex_ptm).item()
-                for score in this_score.ranking_data
-            ]
-            iptm[oligo_name] = [
-                np.asarray(score.ptm_scores.interface_ptm).item()
-                for score in this_score.ranking_data
-            ]
-            chain_pair_scores[oligo_name] = {
-                "chain_ptm": [
-                    np.asarray(score.ptm_scores.per_chain_ptm, dtype=float)
+                plddt_per_complex[oligo_name] = Scores._maybe_scale_unit_interval_list(
+                    [np.mean(sample_plddt)]
+                )
+                ptm[oligo_name] = [
+                    np.asarray(score.ptm_scores.complex_ptm).item()
                     for score in this_score.ranking_data
-                ],
-                "chain_pair_iptm": [
-                    np.asarray(score.ptm_scores.per_chain_pair_iptm, dtype=float)
+                ]
+                iptm[oligo_name] = [
+                    np.asarray(score.ptm_scores.interface_ptm).item()
                     for score in this_score.ranking_data
-                ],
-                "chain_plddt": [
-                    np.asarray(score.plddt_scores.per_chain_plddt, dtype=float)
-                    for score in this_score.ranking_data
-                ],
-            }
-            # Native arrays carry an explicit candidate batch dimension. Keep
-            # the evaluation series unbound to SampleKey, and keep each matrix
-            # in residue_pair instead of treating batch as another site axis.
-            pde[oligo_name] = [np.asarray(matrix) for matrix in this_score.pde]
-            pae[oligo_name] = [np.asarray(matrix) for matrix in this_score.pae]
-            ranking = [score.aggregate_score for score in this_score.ranking_data]
-            which_best = np.argmax(ranking)
-            runtime_ctx = resolve_runtime_context()
-            out_dir = runtime_ctx.runtime_resources.out_dir
-            complex_paths[oligo_name] = (
-                structure_directory(out_dir, getattr(self, "alias", None))
-                / f"step_{runtime_ctx.current_run_state.step:03d}_{oligo_name}_model.cif"
-            )
-            shutil.copy(this_score.cif_paths[which_best], complex_paths[oligo_name])
-            project_structure(complex_paths[oligo_name], out_dir, getattr(self, "alias", None))
+                ]
+                chain_pair_scores[oligo_name] = {
+                    "chain_ptm": [
+                        np.asarray(score.ptm_scores.per_chain_ptm, dtype=float)
+                        for score in this_score.ranking_data
+                    ],
+                    "chain_pair_iptm": [
+                        np.asarray(score.ptm_scores.per_chain_pair_iptm, dtype=float)
+                        for score in this_score.ranking_data
+                    ],
+                    "chain_plddt": [
+                        np.asarray(score.plddt_scores.per_chain_plddt, dtype=float)
+                        for score in this_score.ranking_data
+                    ],
+                }
+                # Native arrays carry an explicit candidate batch dimension. Keep
+                # the evaluation series unbound to SampleKey, and keep each matrix
+                # in residue_pair instead of treating batch as another site axis.
+                pde[oligo_name] = [np.asarray(matrix) for matrix in this_score.pde]
+                pae[oligo_name] = [np.asarray(matrix) for matrix in this_score.pae]
+                ranking = [score.aggregate_score for score in this_score.ranking_data]
+                which_best = np.argmax(ranking)
+                complex_paths[oligo_name] = (
+                    structure_directory(out_dir, getattr(self, "alias", None))
+                    / f"step_{step:03d}_{oligo_name}_model.cif"
+                )
+                with stage_span("evaluator", "write_io", alias="chai1", step=step):
+                    writer = get_default_writer()
+                    writer.copy_file(this_score.cif_paths[which_best], complex_paths[oligo_name])
+                    # project_structure reads the copied CIF immediately.
+                    wait_for_path(complex_paths[oligo_name])
+                    project_structure(complex_paths[oligo_name], out_dir, getattr(self, "alias", None))
 
         protomer_plddt = {
             proto: Scores._maybe_scale_unit_interval_list(values)

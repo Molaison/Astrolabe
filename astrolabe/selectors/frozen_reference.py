@@ -59,6 +59,9 @@ class ReferenceSample:
         observed = next((item for item in evidence.prediction.samples if item.key == sample), None)
         if observed is None:
             raise ValueError("Frozen reference sample does not match Core sample evidence")
+        from astrolabe.evaluators.async_io import wait_for_path
+
+        wait_for_path(coordinates)
         path = Path(coordinates).resolve(strict=True)
         if observed.structure is None or Path(observed.structure).resolve() != path:
             raise ValueError("Frozen reference coordinates do not belong to this sample")
@@ -73,7 +76,12 @@ class ReferenceSample:
 
     def _verify_coordinates(self, source=None):
         if source is None:
-            source = read_coordinate_source(self.coordinate_path)
+            from astrolabe.evaluators.async_io import wait_for_path
+
+            wait_for_path(self.coordinate_path)
+            # Verify fresh bytes: the stat-keyed cache would miss a same-size,
+            # same-mtime_ns swap and accept stale coordinates.
+            source = read_coordinate_source(self.coordinate_path, fresh=True)
         if source.path != self.coordinate_path or source.contents != self._source.contents:
             raise ValueError(f"Frozen reference source coordinates changed for {self.assembly!r} {self.sample}")
 

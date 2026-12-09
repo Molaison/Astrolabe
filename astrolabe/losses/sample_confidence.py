@@ -15,6 +15,7 @@ from astrolabe.selectors.frozen_reference import (
 from astrolabe.selectors.selection import AtomName
 from astrolabe.selectors.spec import resolve_selector_spec
 from astrolabe.selectors.utils import select
+from astrolabe.evaluators.async_io import parallel_map_ordered, wait_for_path
 from astrolabe.evaluators.scores import Confidence, confidence_scale
 
 
@@ -225,29 +226,41 @@ def mean_sample_scores(eval_result, metric, *, protomers, measure):
             raise ValueError(f"{metric} sample selector requires Core sample evidence for {state!r}")
         if evidence.input.oligomer != state or evidence.prediction.state != state:
             raise ValueError(f"{metric} sample selector received evidence for the wrong state: {state!r}")
-        means = []
-        for sample in evidence.prediction.samples:
+        records_by_sample = {}
+        for owner in eval_result.scopes.values():
+            for record in owner.native:
+                if record.subject == state and record.request_id == evidence.request_id:
+                    records_by_sample.setdefault(record.sample, []).append(record)
+
+        def _score_sample(sample):
             try:
+                if sample.structure is not None:
+                    wait_for_path(sample.structure)
                 if sample.structure is None or not Path(sample.structure).is_file():
                     raise ValueError("missing original sample coordinates")
                 context = _sample_context(
                     state, sample.structure, evidence.input, protomers,
                     evidence.ligand_atom_ids.get(sample.key, {}),
                 )
-                records = tuple(record for owner in eval_result.scopes.values()
-                                for record in owner.native if record.subject == state
-                                and record.sample == sample.key and record.request_id == evidence.request_id)
+                records = tuple(records_by_sample.get(sample.key, ()))
+                sample_path = Path(sample.structure).resolve()
                 for record in records:
                     artifact = record.artifact
                     if (artifact is None or artifact.assembly != state or artifact.sample != sample.key
-                            or artifact.path.resolve() != Path(sample.structure).resolve()):
+                            or artifact.path.resolve() != sample_path):
                         raise ValueError("score confidence is not bound to these original sample coordinates")
                 metrics = tuple(record.metric for record in records)
                 # The score contract is the numerical owner. Sample evidence
                 # supplies coordinates/mapping, not another metric fallback.
-                means.append(measure(replace(sample, metrics=metrics), context, evidence))
+                return measure(replace(sample, metrics=metrics), context, evidence)
             except (OSError, RuntimeError, ValueError) as exc:
                 raise ValueError(f"{metric} {state!r} {sample.key} (request {evidence.request_id}): {exc}") from exc
+
+        means = parallel_map_ordered(
+            _score_sample,
+            evidence.prediction.samples,
+            preserve_context=True,
+        )
         result[state] = fsum(means) / len(means)
     return result
 

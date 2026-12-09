@@ -7,7 +7,6 @@ from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 import re
-import shutil
 
 import numpy as np
 
@@ -23,6 +22,11 @@ from astrolabe.evaluators.contract import (
     Metric, SampleKey, SamplePrediction, StatePrediction, UnsupportedCondition,
 )
 from astrolabe.evaluators.mol1_contract import active_constraints, constraints_for_chains, explicit_seeds, output_samples
+from astrolabe.evaluators.preparation_cache import (
+    PreparationCache,
+    StaticFileArtifactCache,
+    preparation_reuse_enabled,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.scores import (
     OverallScores,
@@ -217,12 +221,30 @@ class Mol1Evaluator(Evaluator):
             raise UnsupportedCondition(str(error)) from error
 
     def _evaluate_core_projected(self, inputs, runtime_config):
-        output = self.run_function(self.prepare_input(inputs, runtime_config))
-        return self.prepare_output(output, inputs, runtime_config, core=True)
+        with self._stage_span("prepare"):
+            prepared = self.prepare_input(inputs, runtime_config)
+        with self._stage_span("infer"):
+            output = self.run_function(prepared)
+        with self._stage_span("postprocess"):
+            return self.prepare_output(output, inputs, runtime_config, core=True)
 
     def __init__(self, model_runner, output_dir):
         self.model_runner = model_runner
         self.output_dir = Path(output_dir)
+        # Reuse byte-identical staged MSA/template/input artifacts across steps
+        # (same-length mutations leave those files unchanged).
+        self._artifact_cache = StaticFileArtifactCache()
+        self._preparation_cache = PreparationCache(max_entries=64, max_bytes=8 * 1024 * 1024)
+
+    def preparation_cache_stats(self):
+        return {
+            "enabled": preparation_reuse_enabled(),
+            "artifacts": self._artifact_cache.stats(),
+            "preparation": self._preparation_cache.stats(),
+        }
+
+    def _stage_text(self, path: Path, text: str) -> Path:
+        return self._artifact_cache.stage_text(path, text)
 
     def prepare_input(self, inputs, runtime_config):
         result = {}
@@ -255,8 +277,7 @@ class Mol1Evaluator(Evaluator):
                     if text:
                         if not self.model_runner.settings["use_msa"]:
                             raise ValueError("Mol-1 received MSA but use_msa=false; refusing to discard it")
-                        path = directory / f"{cid}_{attr}.a3m"
-                        path.write_text(text, encoding="utf-8")
+                        path = self._stage_text(directory / f"{cid}_{attr}.a3m", text)
                         entry[key] = str(path.resolve())
                         supplied = True
                 if self.model_runner.settings["use_msa"] and not supplied:
@@ -272,8 +293,7 @@ class Mol1Evaluator(Evaluator):
             job = {"name": job_name, "modelSeeds": seeds, "sequences": rows}
             if constraints:
                 job["constraints"] = constraints
-            path = directory / "input.json"
-            path.write_text(json.dumps([job], allow_nan=False), encoding="utf-8")
+            path = self._stage_text(directory / "input.json", json.dumps([job], allow_nan=False))
             result[oligo] = Mol1PreparedInput(path, self.output_dir, job)
         return result
 
@@ -292,8 +312,13 @@ class Mol1Evaluator(Evaluator):
             observations = []
             samples = output_samples(prepared.output_dir, prepared.job, self.model_runner.settings["num_samples"])
             pair_values = defaultdict(list)
-            for seed, sample, summary, full, cif in samples:
-                values = collect_sample(prepared.job, summary, full, cif, core=core)
+            # Independent native samples are parsed concurrently; input order
+            # and therefore score/sample order is preserved exactly.
+            collected = self._parallel_map(
+                lambda item: collect_sample(prepared.job, item[2], item[3], item[4], core=core),
+                samples,
+            )
+            for (seed, sample, _summary, _full, cif), values in zip(samples, collected):
                 if core:
                     observations.append(SamplePrediction(SampleKey(f"sample_{sample}", seed), cif, values["metrics"]))
                 for field in fields:
@@ -304,7 +329,8 @@ class Mol1Evaluator(Evaluator):
                     pair_values[field].append(value)
             paths[name] = structures / f"{prepared.job['name']}_model.cif"
             # Canonical output is the first explicit seed/sample, never best-of-N.
-            shutil.copy2(samples[0][-1], paths[name])
+            self._artifact_writer().copy_file(samples[0][-1], paths[name])
+            self._wait_for_artifact(paths[name])
             project_structure(paths[name], out_dir, getattr(self, "alias", None))
             if pair_values:
                 pairs[name] = dict(pair_values)

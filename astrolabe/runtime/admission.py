@@ -236,8 +236,8 @@ def _receive(sock, limit):
 
 
 class _Controller:
-    def __init__(self):
-        self.limit = 1
+    def __init__(self, initial_limit=1):
+        self.limit = initial_limit
         self.active = 0
         self.completed = 0
         self.window_completed = 0
@@ -249,7 +249,9 @@ class _Controller:
         self.utilization_samples = 0
         self.peak_memory_fraction = 0.0
         self.window_qualified = False
-        self.last_decision = "conservative_start"
+        self.last_decision = (
+            "explicit_initial_concurrency" if initial_limit > 1 else "conservative_start"
+        )
 
     def tick(self):
         now = time.monotonic()
@@ -272,9 +274,14 @@ class ResourceBroker:
         self.max_pending = nonnegative(config.get("max_pending", 128), "max_pending")
         self.max_pending_bytes = nonnegative(config.get("max_pending_bytes", 64 * 1024**2), "max_pending_bytes")
         self.cap = nonnegative(config.get("max_concurrency", 1), "max_concurrency")
+        self.initial_concurrency = nonnegative(
+            config.get("initial_concurrency", 1), "initial_concurrency"
+        )
         self.min_observations = nonnegative(config.get("min_observations", 4), "min_observations")
-        if self.cap < 1 or self.min_observations < 1:
+        if self.cap < 1 or self.initial_concurrency < 1 or self.min_observations < 1:
             raise ValueError("concurrency and observation counts must be positive")
+        if self.initial_concurrency > self.cap:
+            raise ValueError("initial_concurrency must not exceed max_concurrency")
         self._af3_qualification_key = None
         self._af3_qualification_pair = None
         self._af3_qualification_retired = None
@@ -288,6 +295,8 @@ class ResourceBroker:
                 raise ValueError("af3_inference_qualification requires an exact device_uuid, identity and shape")
             if self.cap != 2:
                 raise ValueError("af3_inference_qualification requires max_concurrency=2")
+            if self.initial_concurrency != 1:
+                raise ValueError("af3_inference_qualification requires initial_concurrency=1")
             self._af3_qualification_key = ("alphafold3", trial["identity"], trial["shape"],
                                            "infer", trial["device_uuid"])
         self.interval = _positive(config.get("sample_interval", 1.0), "sample_interval")
@@ -387,8 +396,21 @@ class ResourceBroker:
             budget = nonnegative(spec["vram_bytes"], "vram_bytes")
             if not 0 < budget <= row["total_bytes"] or row["uuid"] in self._devices:
                 raise AdmissionError("invalid/duplicate safe VRAM budget")
-            self._devices[row["uuid"]] = dict(index=row["index"], vram_bytes=budget)
-            self._device_limits[row["uuid"]] = 1
+            dev_cap = self.cap
+            if "max_concurrency" in spec and spec["max_concurrency"] is not None:
+                dev_cap = nonnegative(spec["max_concurrency"], "device max_concurrency")
+                if not 1 <= dev_cap <= self.cap:
+                    raise AdmissionError("device max_concurrency must be between 1 and broker max_concurrency")
+            dev_spec = dict(index=row["index"], vram_bytes=budget, max_concurrency=dev_cap)
+            if "per_slot_vram_bytes" in spec and spec["per_slot_vram_bytes"] is not None:
+                per_slot = nonnegative(spec["per_slot_vram_bytes"], "per_slot_vram_bytes")
+                if not 0 < per_slot <= budget:
+                    raise AdmissionError("invalid per_slot_vram_bytes for device VRAM budget")
+                dev_cap = min(dev_cap, max(1, budget // per_slot))
+                dev_spec["max_concurrency"] = dev_cap
+                dev_spec["per_slot_vram_bytes"] = per_slot
+            self._devices[row["uuid"]] = dev_spec
+            self._device_limits[row["uuid"]] = min(self.initial_concurrency, dev_cap)
 
     def _take_locks(self):
         if not self._devices:
@@ -987,7 +1009,10 @@ class ResourceBroker:
                 return None, 0, None
             return (None, 0, None) if sum(r["resource"] == "cpu" and not r.get("capacity_only")
                                           for r in leases) < self.cpu_slots else None
-        controller = self._controllers.setdefault(request["key"], _Controller())
+        dev_cap = self._devices[request["affinity"]]["max_concurrency"]
+        controller = self._controllers.setdefault(
+            request["key"], _Controller(min(self.initial_concurrency, dev_cap))
+        )
         bound_devices = {r["device"] for r in self._models.values() if self._model_matches(r, request) and r["device"]}
         for device in self._devices:
             if device != request["affinity"]:
@@ -1012,6 +1037,11 @@ class ResourceBroker:
                         and r["identity"] == request["identity"])
                     for r in active
                 )
+                # The explicit per-device hard cap (including any cap derived
+                # from per_slot_vram_bytes) is binding even for a qualified
+                # AF3 peer overlap and must be checked before peer evaluation.
+                if len(active) >= self._devices[device]["max_concurrency"]:
+                    continue
                 if len(active) >= self._device_limits[device] or same_scope_count >= controller.limit:
                     qualified_peer = self._qualified_af3_peer(request, active)
                     if qualified_peer is None:
@@ -1238,9 +1268,10 @@ class ResourceBroker:
                         controller.last_decision = "qualification_overlap"
                     elif (ready and request["certified"] and utilization is not None
                           and utilization < self.target_utilization):
-                        controller.limit = min(self.cap, controller.limit + 1)
+                        dev_cap = self._devices[request["device"]]["max_concurrency"]
+                        controller.limit = min(dev_cap, controller.limit + 1)
                         self._device_limits[request["device"]] = min(
-                            self.cap, self._device_limits[request["device"]] + 1)
+                            dev_cap, self._device_limits[request["device"]] + 1)
                         controller.last_decision = "probe_with_activity_headroom"
                     else:
                         controller.last_decision = (
@@ -1649,7 +1680,13 @@ class ResourceBroker:
                       "cpu_stage_in_progress" if any(r["resource"] == "cpu"
                                                     for r in self._leases.values()) else
                       "no_ready_device_request")
+            active_slots = sum(1 for r in active if _uses_gpu_slot(r))
+            reserved_vram = (
+                sum(r["reserved"] for r in active)
+                + sum(m["reserved"] for m in self._models.values() if m["device"] == device)
+            )
             return dict(**spec, sample=row, concurrency=self._device_limits[device],
+                        active_slots=active_slots, reserved_vram_bytes=reserved_vram,
                         activity_reason=reason)
         snapshot = dict(closed=self._closed, healthy=not (self._closed or self.log.error or self._sample_error or self._fence_error or self._ram_observation_error or age > self.max_age),
                     telemetry_error=self.log.error or self._sample_error, fence_error=self._fence_error,

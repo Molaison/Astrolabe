@@ -25,6 +25,10 @@ import subprocess
 from typing import Any, Callable
 
 from astrolabe.profiling import event, span
+from astrolabe.profiling.stages import stage_span
+from astrolabe.evaluators.worker_pool import (
+    GpuEvaluatorPool, resolve_workers_per_gpu, resolve_vram_workers,
+)
 
 
 _RUN_OWNERS = ContextVar("astrolabe_model_run_owners", default=None)
@@ -37,6 +41,13 @@ _KERNEL_CONTEXT = ContextVar("astrolabe_kernel_context", default=None)
 _ACTIVE_DEVICE_LEASE = ContextVar("astrolabe_active_device_lease", default=None)
 _PROPOSAL_REQUESTS = ContextVar("astrolabe_proposal_requests", default=None)
 _EVALUATOR_QUEUE_ITEM = ContextVar("astrolabe_evaluator_queue_item", default=None)
+# Per-call sink for the runtime receipt of a pooled request. The caller seeds a
+# fresh list before submitting; the copied context carries it to the pool lane,
+# so concurrent slots receive their own receipts instead of clobbering one
+# shared attribute.
+_CALL_RECEIPT = ContextVar("astrolabe_call_runtime_receipt", default=None)
+_MULTI_ENDPOINT_REGISTRY_ENV = "ASTROLABE_RESIDENT_MODEL_MULTI_ENDPOINT"
+_RECEIPT_MISSING = object()
 # Python, NumPy and Torch default generators are process global. A transport
 # worker is not an independent RNG owner.
 _KERNEL_RANDOM_LOCK = threading.RLock()
@@ -1880,7 +1891,8 @@ class EvaluatorRequestQueue:
         self._by_request: dict[str, dict[str, Any]] = {}
         self._next_sequence = 0
 
-    def submit(self, receipt, operation: Callable[[], Any], *, dispatch=None) -> Future:
+    def submit(self, receipt, operation: Callable[[], Any], *, dispatch=None,
+               started: threading.Event | None = None) -> Future:
         from astrolabe.evaluators.contract import EvaluationDispatchReceipt
 
         if not isinstance(receipt, EvaluationDispatchReceipt):
@@ -1940,6 +1952,10 @@ class EvaluatorRequestQueue:
             dispatch.record(completed)
 
         def run():
+            if started is not None:
+                # The caller's queue-wait span ends the moment a request worker
+                # actually begins executing this queued request.
+                started.set()
             with self._lock:
                 entry["status"] = "running"
 
@@ -1974,6 +1990,8 @@ class EvaluatorRequestQueue:
         try:
             future = self._executor.submit(run)
         except BaseException:
+            if started is not None:
+                started.set()
             with self._lock:
                 entry["status"] = "cancelled"
                 entry["error"] = "request was not dispatched"
@@ -1996,11 +2014,22 @@ class EvaluatorRequestQueue:
                 entry.pop("future", None)
                 self._by_request.pop(entry["request_id"], None)
 
+        def unblock_started(done: Future) -> None:
+            # A request cancelled/failed before its worker starts must still
+            # release the caller blocked in ``started.wait()``.
+            if started is not None:
+                started.set()
+
+        future.add_done_callback(unblock_started)
         future.add_done_callback(release_capacity)
         return future
 
     def call(self, receipt, operation: Callable[[], Any], *, dispatch=None) -> Any:
-        return self.submit(receipt, operation, dispatch=dispatch).result()
+        started = threading.Event()
+        future = self.submit(receipt, operation, dispatch=dispatch, started=started)
+        with stage_span("evaluator", "queue_wait", alias=self.device):
+            started.wait()
+        return future.result()
 
     def record_daemon_sequence(self, request_id: str, sequence: int | None) -> None:
         with self._lock:
@@ -2031,6 +2060,12 @@ class EvaluatorRequestQueue:
         self._executor.shutdown(wait=True, cancel_futures=True)
 
 
+def _resident_registry_multi_endpoint_enabled() -> bool:
+    """Whether an explicit multi-endpoint resident registry is configured."""
+    raw = os.environ.get(_MULTI_ENDPOINT_REGISTRY_ENV, "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 class NativeModelClient:
     """One typed backend kernel behind a private resident model owner.
 
@@ -2044,7 +2079,32 @@ class NativeModelClient:
                  max_frame_bytes=DEFAULT_MODEL_FRAME_BYTES, socket_path=None,
                  startup_timeout=300, shutdown_timeout=30, max_pending=4,
                  provider=None, resource_profile=None, direct_payload=False,
-                 poolable=True, explicit_seed_only=False):
+                 poolable=True, explicit_seed_only=False,
+                 workers_per_gpu: int | None = None,
+                 vram_budget_mb: float | None = None,
+                 per_worker_vram_mb: float | None = None):
+        self._pool = None
+        self._pool_children: tuple[NativeModelClient, ...] = ()
+        self.last_pool_telemetry: dict[str, Any] | None = None
+        # Call-scoped receipts live in thread-local storage; the plain attribute
+        # remains as a safely locked fallback for callers in other threads.
+        self._receipt_local = threading.local()
+        self._fallback_runtime_receipt: dict[str, Any] | None = None
+        resolved_workers = resolve_workers_per_gpu(workers_per_gpu)
+        if resolved_workers > 1:
+            self._initialize_pooled(
+                resolved_workers, backend, factory, settings,
+                python_bin=python_bin, cwd=cwd, env=env,
+                request_timeout=request_timeout, max_frame_bytes=max_frame_bytes,
+                socket_path=socket_path, startup_timeout=startup_timeout,
+                shutdown_timeout=shutdown_timeout, max_pending=max_pending,
+                provider=provider, resource_profile=resource_profile,
+                direct_payload=direct_payload, poolable=poolable,
+                explicit_seed_only=explicit_seed_only,
+                vram_budget_mb=vram_budget_mb,
+                per_worker_vram_mb=per_worker_vram_mb,
+            )
+            return
         if explicit_seed_only and (direct_payload or poolable):
             raise ValueError("Explicit-seed clients require a private kernel daemon")
         self._transfer_rng = not explicit_seed_only
@@ -2061,6 +2121,155 @@ class NativeModelClient:
                 direct_payload=direct_payload, independent_state=independent_state,
                 poolable=poolable,
             )
+
+    @property
+    def last_runtime_receipt(self):
+        """Runtime receipt for the current call in this thread.
+
+        Pooled slots execute concurrently, so a single shared attribute would
+        let one slot observe another slot's receipt. The thread-local value is
+        authoritative; the locked fallback preserves the historical attribute
+        for callers running on a different thread.
+        """
+        local = getattr(self._receipt_local, "receipt", _RECEIPT_MISSING)
+        if local is not _RECEIPT_MISSING:
+            return local
+        lock = getattr(self, "_receipt_lock", None)
+        if lock is None:
+            return self._fallback_runtime_receipt
+        with lock:
+            return self._fallback_runtime_receipt
+
+    @last_runtime_receipt.setter
+    def last_runtime_receipt(self, value):
+        self._receipt_local.receipt = value
+        lock = getattr(self, "_receipt_lock", None)
+        if lock is None:
+            self._fallback_runtime_receipt = value
+        else:
+            with lock:
+                self._fallback_runtime_receipt = value
+
+    def _initialize_pooled(self, workers, backend, factory, settings, *, python_bin,
+                           cwd, env, request_timeout, max_frame_bytes, socket_path,
+                           startup_timeout, shutdown_timeout, max_pending, provider,
+                           resource_profile, direct_payload, poolable,
+                           explicit_seed_only, vram_budget_mb, per_worker_vram_mb):
+        """Spin up ``workers`` isolated single-slot owners and route across them.
+
+        Every backing owner keeps its own private daemon, RNG state and
+        quarantine boundary. ``GpuEvaluatorPool`` supplies least-pending slot
+        routing, the VRAM budget guard and per-request ``queue_wait_ms``
+        telemetry. A single resolved worker never enters this path, so the
+        default execution graph is byte-for-byte unchanged.
+        """
+        if socket_path is not None:
+            # An attached resident endpoint already has one owning process;
+            # multiple slots must not silently duplicate its model.
+            raise ValueError("workers_per_gpu > 1 requires private per-slot owners")
+
+        # (a) Reject an infeasible VRAM budget before spawning any child.
+        resolve_vram_workers(
+            int(workers),
+            vram_budget_mb=vram_budget_mb,
+            per_worker_vram_mb=per_worker_vram_mb,
+        )
+
+        # (b) The resident registry maps one identity to exactly one socket.
+        # Multi-slot would attach every child to the same endpoint, silently
+        # bypassing resident-model ownership unless multi-endpoint support is
+        # explicitly configured.
+        if (os.environ.get("ASTROLABE_RESIDENT_MODEL_REGISTRY") is not None
+                and not _resident_registry_multi_endpoint_enabled()):
+            raise ValueError(
+                "workers_per_gpu > 1 is incompatible with "
+                "ASTROLABE_RESIDENT_MODEL_REGISTRY; configure "
+                f"{_MULTI_ENDPOINT_REGISTRY_ENV}=1 only for a broker that exposes "
+                "distinct per-slot endpoints"
+            )
+
+        children: list[NativeModelClient] = []
+        try:
+            for index in range(workers):
+                child = NativeModelClient(
+                    backend, factory, settings, python_bin=python_bin, cwd=cwd, env=env,
+                    request_timeout=request_timeout, max_frame_bytes=max_frame_bytes,
+                    socket_path=None, startup_timeout=startup_timeout,
+                    shutdown_timeout=shutdown_timeout, max_pending=max_pending,
+                    provider=provider, resource_profile=resource_profile,
+                    direct_payload=direct_payload,
+                    # Every slot must own a private daemon. A trajectory-local
+                    # pool would hand identical specs the same shared owner,
+                    # which cannot execute two inferences concurrently.
+                    poolable=False,
+                    explicit_seed_only=explicit_seed_only, workers_per_gpu=1,
+                )
+                children.append(child)
+                if index == 0:
+                    # (c) Only a backend that declares request-local RNG may
+                    # run multiple slots. Legacy backends transfer the caller
+                    # RNG under _CALLER_RANDOM_LOCK across RPC, so concurrency
+                    # would corrupt scientific draws. Probe the first owner's
+                    # declaration before launching the remaining slots.
+                    lifecycle = (getattr(child, "metadata", None) or {}).get(
+                        "runtime_lifecycle"
+                    ) or {}
+                    if lifecycle.get("request_local_rng") is not True:
+                        raise ValueError(
+                            "workers_per_gpu > 1 requires a backend that declares "
+                            "request_local_rng=True; the selected backend transfers "
+                            "the caller global RNG across RPC and cannot run "
+                            "multiple slots safely"
+                        )
+        except BaseException:
+            for child in children:
+                try:
+                    child.shutdown()
+                except BaseException:
+                    pass
+            raise
+        self._pool_children = tuple(children)
+        first = children[0]
+        self.metadata = first.metadata
+        self.owner = first.owner
+        self.max_pending = first.max_pending
+        self.direct_payload = first.direct_payload
+        self._transfer_rng = first._transfer_rng
+        self.request_queue = None
+        self._request_queue_key = None
+        self._request_lock = threading.RLock()
+        self._receipt_lock = threading.RLock()
+        self._closed = False
+        self.last_runtime_receipt = None
+        self._resource_profile = first._resource_profile
+        self.workers_per_gpu = int(workers)
+
+        def lane(child: NativeModelClient):
+            def invoke(payload):
+                result = child.request(payload)
+                receipt = getattr(child, "last_runtime_receipt", None)
+                if receipt is not None:
+                    # The copied per-call context carries this sink, so two
+                    # slots never overwrite each other's receipt.
+                    sink = _CALL_RECEIPT.get()
+                    if sink is not None:
+                        sink.append(receipt)
+                    # Keep the legacy attribute populated for observation.
+                    self.last_runtime_receipt = receipt
+                return result
+            return invoke
+
+        self._pool = GpuEvaluatorPool(
+            workers=[lane(child) for child in children],
+            workers_per_gpu=int(workers),
+            device=str(first.metadata.get("device") or "cuda:0"),
+            backend=str(backend),
+            identity=str(first.metadata.get("runtime_lifecycle", {}).get("model_id") or backend),
+            vram_budget_mb=vram_budget_mb,
+            per_worker_vram_mb=per_worker_vram_mb,
+        )
+        _request_evidence("client_pooled", first.owner, first.metadata,
+                          workers_per_gpu=int(workers))
 
     def _initialize(self, backend, factory, settings, *, python_bin, cwd, env,
                     request_timeout, max_frame_bytes, socket_path, startup_timeout,
@@ -2198,6 +2407,24 @@ class NativeModelClient:
     def request(self, payload):
         if self._closed:
             raise RuntimeError("Native model client is shut down; no new requests are admitted")
+        if self._pool is not None:
+            sink: list[dict[str, Any]] = []
+            token = _CALL_RECEIPT.set(sink)
+            try:
+                # Each call starts without a stale receipt; the pool lane
+                # appends this call's receipt to ``sink`` under the copied
+                # context.
+                self._receipt_local.receipt = None
+                future = self._pool.submit(payload)
+                result = future.result()
+            finally:
+                _CALL_RECEIPT.reset(token)
+            telemetry = future.telemetry
+            if telemetry is not None:
+                self.last_pool_telemetry = telemetry.to_dict()
+            if sink:
+                self.last_runtime_receipt = sink[-1]
+            return result
         if self.request_queue is not None:
             from astrolabe.evaluators.contract import (
                 EvaluationDispatchReceipt, current_evaluation_dispatch,
@@ -2247,6 +2474,7 @@ class NativeModelClient:
                     "device": queue_item["device"],
                 }
             payload = host_result(payload)
+            infer_alias = str(self.metadata.get("backend") or "evaluator")
             try:
                 _request_evidence("request_started", self.owner, self.metadata,
                                   request_id=request_id, **(queue_receipt or {}))
@@ -2260,7 +2488,8 @@ class NativeModelClient:
                             "request_id": request_id, **queue_receipt,
                         }
                     with span("ipc.model_request_wait", request_id=request_id):
-                        result = self.owner.request(direct_request)
+                        with stage_span("evaluator", "infer", alias=infer_alias):
+                            result = self.owner.request(direct_request)
                     if queue_item is not None and isinstance(result, Mapping):
                         self.request_queue.record_daemon_sequence(
                             request_id, result.get("queue_sequence"),
@@ -2283,7 +2512,8 @@ class NativeModelClient:
                         owner_request["_queue_receipt"] = {
                             "request_id": request_id, **queue_receipt,
                         }
-                    response = self.owner.request(owner_request)
+                    with stage_span("evaluator", "infer", alias=infer_alias):
+                        response = self.owner.request(owner_request)
                 runtime = response.get("runtime")
                 if runtime is not None and runtime["request_id"] != request_id:
                     raise RuntimeError("Kernel result belongs to a different runtime request")
@@ -2336,6 +2566,20 @@ class NativeModelClient:
         if self._closed:
             return
         self._closed = True
+        if self._pool is not None:
+            try:
+                self._pool.close(wait=True)
+            finally:
+                first_error: BaseException | None = None
+                for child in self._pool_children:
+                    try:
+                        child.shutdown()
+                    except BaseException as error:
+                        if first_error is None:
+                            first_error = error
+                if first_error is not None:
+                    raise first_error
+            return
         try:
             # Cancel unsent requests and drain the last caller's host queue.
             # Releasing an attached caller cannot close another caller's queue.
@@ -2353,9 +2597,20 @@ class NativeModelClient:
 
     @property
     def request_receipts(self):
+        if self._pool is not None:
+            receipts: list[dict[str, Any]] = []
+            for child in self._pool_children:
+                receipts.extend(child.request_receipts)
+            return tuple(receipts)
         if self.request_queue is None:
             return ()
         return self.request_queue.receipts
+
+    def pool_telemetry(self) -> dict[str, Any] | None:
+        """Routing/queue telemetry for a multi-slot client (``None`` for one slot)."""
+        if self._pool is None:
+            return None
+        return self._pool.telemetry()
 
     @property
     def pid(self):

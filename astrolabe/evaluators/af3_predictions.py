@@ -5,6 +5,13 @@ from pathlib import Path
 
 import numpy as np
 
+from astrolabe.evaluators.async_io import (
+    AsyncArtifactWriter,
+    _atomic_write_bytes,
+    get_default_writer,
+    parallel_map_ordered,
+    wait_for_path,
+)
 from astrolabe.evaluators.contract import (
     Axis,
     CoordinateLabel,
@@ -149,10 +156,35 @@ def _axis_metric(name, values, unit, kind, labels, rank):
     return Metric(name, values, unit, axes)
 
 
-def af3_state_prediction(
-    state, results, selected, paths, *, shifted_token_indices=False, coordinate_root=None,
+def offload_af3_archive_copies(
+    copies,
+    *,
+    writer: AsyncArtifactWriter | None = None,
 ):
-    samples = []
+    """Offload independent AF3 archival file copies onto an AsyncArtifactWriter."""
+    active_writer = get_default_writer() if writer is None else writer
+    destinations = []
+    for src, dst in copies:
+        dest_path = Path(dst)
+        active_writer.copy_file(Path(src), dest_path, mkdir=True)
+        destinations.append(dest_path)
+    return tuple(destinations)
+
+
+def af3_state_prediction(
+    state,
+    results,
+    selected,
+    paths,
+    *,
+    shifted_token_indices=False,
+    coordinate_root=None,
+    archive_copies=None,
+    writer: AsyncArtifactWriter | None = None,
+    wait_writes: bool = True,
+    max_workers: int | None = None,
+):
+    items = []
     selected_key = None
     for seed_result in results:
         seed = int(seed_result.seed)
@@ -160,26 +192,78 @@ def af3_state_prediction(
             key = SampleKey(f"sample-{sample_index}", seed=seed)
             if (seed, sample_index) == selected:
                 selected_key = key
-            path: Path | None = paths.get((seed, sample_index))
-            if coordinate_root is not None:
-                # The caller owns this coordinate directory. It is separate
-                # from the legacy archive and can outlive Loss preparation.
-                path = coordinate_root / f"seed-{seed}_sample-{sample_index}.cif"
-                contents = result.predicted_structure.to_mmcif().encode("utf-8")
-                try:
-                    with path.open("xb") as handle:
-                        handle.write(contents)
-                except FileExistsError:
-                    # A reentered publication may reuse the same immutable
-                    # sample, but must never overwrite coordinates referenced
-                    # by an earlier score snapshot or native observation.
-                    if path.read_bytes() != contents:
-                        raise ValueError(
-                            f"AF3 sample coordinates conflict with an existing publication: {path}"
-                        ) from None
-            samples.append(SamplePrediction(
-                key,
-                structure=path if path is not None and path.is_file() else None,
-                metrics=_sample_metrics(result, shifted_token_indices=shifted_token_indices),
-            ))
+            items.append((seed, sample_index, key, result))
+
+    use_async_writer = writer is not None or not wait_writes
+    active_writer = (
+        (get_default_writer() if writer is None else writer)
+        if (use_async_writer or archive_copies)
+        else None
+    )
+
+    if archive_copies:
+        offload_af3_archive_copies(archive_copies, writer=active_writer)
+
+    def _build_sample(item):
+        seed, sample_index, key, result = item
+        path: Path | None = paths.get((seed, sample_index))
+        contents: bytes | None = None
+        wrote_coordinate = False
+        if coordinate_root is not None:
+            # The caller owns this coordinate directory. It is separate
+            # from the legacy archive and can outlive Loss preparation.
+            path = Path(coordinate_root) / f"seed-{seed}_sample-{sample_index}.cif"
+            contents = result.predicted_structure.to_mmcif().encode("utf-8")
+            if not use_async_writer:
+                _atomic_write_bytes(
+                    path,
+                    contents,
+                    exclusive=True,
+                    verify_if_exists=True,
+                    conflict_message=(
+                        f"AF3 sample coordinates conflict with an existing publication: {path}"
+                    ),
+                    mkdir=True,
+                )
+            wrote_coordinate = True
+        metrics = _sample_metrics(result, shifted_token_indices=shifted_token_indices)
+        return key, path, contents, wrote_coordinate, metrics
+
+    built = parallel_map_ordered(
+        _build_sample,
+        items,
+        max_workers=max_workers,
+        preserve_context=False,
+    )
+
+    if use_async_writer and coordinate_root is not None:
+        for _key, path, contents, wrote_coordinate, _metrics in built:
+            if wrote_coordinate and path is not None and contents is not None:
+                active_writer.write_bytes(
+                    path,
+                    contents,
+                    exclusive=True,
+                    verify_if_exists=True,
+                    conflict_message=(
+                        f"AF3 sample coordinates conflict with an existing publication: {path}"
+                    ),
+                    mkdir=True,
+                )
+
+    samples = []
+    for key, path, _contents, wrote_coordinate, metrics in built:
+        if wrote_coordinate:
+            if use_async_writer:
+                if wait_writes:
+                    active_writer.wait(path)
+                    structure_path = path if path.is_file() else None
+                else:
+                    structure_path = path
+            else:
+                structure_path = path if path.is_file() else None
+        else:
+            if path is not None:
+                wait_for_path(path)
+            structure_path = path if path is not None and path.is_file() else None
+        samples.append(SamplePrediction(key, structure=structure_path, metrics=metrics))
     return StatePrediction(state, tuple(samples), selected=selected_key)

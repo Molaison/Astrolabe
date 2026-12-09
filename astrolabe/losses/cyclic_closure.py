@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import functools
 import logging
 import math
 import pathlib
@@ -14,6 +13,7 @@ from astrolabe.core.cyclization import (
     resolve_cyclization_bond_specs,
 )
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
+from astrolabe.losses.structure_cache import get_or_compute, load_readonly_model
 from astrolabe.selectors.measurement import CoordinateSelection
 
 
@@ -26,18 +26,8 @@ def _as_path(path_like) -> pathlib.Path:
     return pathlib.Path(str(path_like))
 
 
-@functools.lru_cache(maxsize=8)
-def _load_atom_index_cached(path_str: str, mtime_ns: int, size: int):
-    from Bio.PDB import MMCIFParser, PDBParser  # type: ignore
-
-    path = pathlib.Path(path_str)
-    if path.suffix.lower() == ".cif":
-        parser = MMCIFParser(QUIET=True)
-    else:
-        parser = PDBParser(QUIET=True)
-
-    structure = parser.get_structure("complex", str(path))
-    model = next(structure.get_models())
+def _build_atom_index(resolved: pathlib.Path):
+    model = load_readonly_model(resolved)
     index: dict[tuple[str, int, str], np.ndarray] = {}
     for chain in model:
         chain_id = str(chain.id)
@@ -59,14 +49,9 @@ def _load_atom_index_cached(path_str: str, mtime_ns: int, size: int):
 
 
 def _load_atom_index(path: pathlib.Path):
-    try:
-        st = path.stat()
-        mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
-        size = int(st.st_size)
-    except Exception:
-        mtime_ns = -1
-        size = -1
-    return _load_atom_index_cached(str(path), mtime_ns, size)
+    # Frozen coordinates and a stat-keyed entry mean every parallel closure
+    # loss observes the same immutable atom table.
+    return get_or_compute(path, "cyclic_atom_index", _build_atom_index, freeze=True)
 
 
 def _distance(index, atom1: tuple[str, int, str], atom2: tuple[str, int, str]) -> float | None:

@@ -18,7 +18,6 @@ from astrolabe.core.repeat_symmetry import (
     cyclic_oligomer_atom_bundles,
     dihedral_group_transforms_canonical,
     kabsch_transform,
-    load_structure,
     mean_pairwise_aligned_rmsd,
     protein_residues,
     point_group_transforms_canonical,
@@ -28,12 +27,28 @@ from astrolabe.core.repeat_symmetry import (
     unique_protomer_chain_map,
 )
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
+from astrolabe.losses.structure_cache import load_biopdb_model_copy
 from astrolabe.selectors.measurement import CoordinateSelection
 
 
 _ANANAS_FLOAT_RE = re.compile(
     r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 )
+
+
+def _load_cached_structure(path):
+    """Return an isolated mutable copy of the shared cached parse.
+
+    The symmetry helpers consume the full ``Bio.PDB.Structure`` API and some
+    callers clone or transform coordinates, so a per-call deep copy keeps the
+    cached template immutable across parallel loss threads.
+    """
+    from Bio.PDB import Structure as BioStructure
+
+    model = load_biopdb_model_copy(Path(path))
+    structure = BioStructure.Structure("repeat_symmetry")
+    structure.add(model)
+    return structure
 
 
 def _normalize_good(raw_value: float, *, m: float, s: float) -> float:
@@ -264,7 +279,7 @@ def _point_group_projection(
 
 
 def _oligomer_coord_sets(eval_result, oligo_name: str, selector=None) -> list[np.ndarray]:
-    structure = load_structure(Path(eval_result.artifacts.structures[oligo_name]))
+    structure = _load_cached_structure(Path(eval_result.artifacts.structures[oligo_name]))
     occurrences, coord_sets, _, _ = cyclic_oligomer_atom_bundles(structure, str(oligo_name))
     if selector is not None:
         chain_ids = [occurrence.chain_id for occurrence in occurrences]
@@ -415,7 +430,7 @@ def _dihedral_pair_contact_metrics(
     atom_mode: str,
     selector=None,
 ) -> tuple[list[int], list[float]]:
-    structure = load_structure(Path(eval_result.artifacts.structures[oligo_name]))
+    structure = _load_cached_structure(Path(eval_result.artifacts.structures[oligo_name]))
     occurrences, _coord_sets, _fit_bundles, _movable_bundles = cyclic_oligomer_atom_bundles(
         structure,
         str(oligo_name),
@@ -477,7 +492,7 @@ def _internal_repeat_coord_sets(
 ) -> list[np.ndarray]:
     proto = _single_repeat_protomer_name(oligo_name, included_protomer)
     chain_map = unique_protomer_chain_map(str(oligo_name))
-    structure = load_structure(Path(eval_result.artifacts.structures[oligo_name]))
+    structure = _load_cached_structure(Path(eval_result.artifacts.structures[oligo_name]))
     residues = protein_residues(structure, chain_map[proto])
     groups = build_internal_repeat_residue_groups(proto)
     if selector is not None:
@@ -853,7 +868,7 @@ def ananas_rmsd_raw(
         if selector is None:
             scores[oligo_name] = ananas_rmsd_wrapper(path, symmetry_group, **options)
             continue
-        structure = load_structure(path)
+        structure = _load_cached_structure(path)
         occurrences, *_ = cyclic_oligomer_atom_bundles(structure, str(oligo_name))
         scope = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
         _orbit_indices(structure, [item.chain_id for item in occurrences], scope)
@@ -1199,7 +1214,7 @@ def protomer_rmsd_raw(eval_result, selector=None):
     for oligo_name in eval_result.names:
         groups = build_shared_core_residue_groups(str(oligo_name))
         chain_map = unique_protomer_chain_map(str(oligo_name))
-        structure = load_structure(Path(eval_result.artifacts.structures[oligo_name]))
+        structure = _load_cached_structure(Path(eval_result.artifacts.structures[oligo_name]))
         chain_ids = [chain_map[proto] for proto in groups]
         residue_sets = [protein_residues(structure, chain) for chain in chain_ids]
         indices = list(groups.values())

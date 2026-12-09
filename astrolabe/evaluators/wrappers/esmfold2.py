@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
+from hashlib import sha256
 import inspect
 from io import StringIO
 import json
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import mkdtemp
+import threading
 from typing import Any
 import warnings
 
@@ -24,10 +26,16 @@ from astrolabe.core.component_contracts import (
 )
 from astrolabe.evaluators.runtime_stages import DirectKernel
 from astrolabe.config.software_catalog import ESMFOLD2_CCD_REPO, ESMFOLD2_CCD_REVISION, ESMFOLD2_MODEL_REVISIONS
+from astrolabe.evaluators.worker_pool import GpuEvaluatorPool, resolve_workers_per_gpu
 
 
 _DAEMON_FACTORY = "astrolabe.evaluators.wrappers.esmfold2:daemon_factory"
 _FOLD_COUNTS = ("num_loops", "num_sampling_steps", "num_diffusion_samples")
+
+
+def _request_payload_identity(payload: dict[str, Any]) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _repo_root() -> Path:
@@ -916,6 +924,54 @@ class ESMFold2Runner:
         self.execution_mode = execution_mode
         self._daemon: Any = None
         self._daemon_settings: dict[str, Any] | None = None
+        # Opt-in multi-slot execution; default one worker keeps the original
+        # single resident daemon path.
+        self._workers_per_gpu = resolve_workers_per_gpu(None)
+        self._pool: GpuEvaluatorPool | None = None
+        self._pool_lock = threading.Lock()
+
+    def _clone(self) -> "ESMFold2Runner":
+        clone = type(self)(
+            python_bin=self.python_bin,
+            esm_repo_path=self.esm_repo_path,
+            transformers_repo_path=self.transformers_repo_path,
+            model_name=self.model_name,
+            cache_dir=self.cache_dir,
+            device=self.device,
+            esmc_precision=self.esmc_precision,
+            num_loops=self.num_loops,
+            num_sampling_steps=self.num_sampling_steps,
+            num_diffusion_samples=self.num_diffusion_samples,
+            seed=self.seed,
+            lm_dropout=self.lm_dropout,
+            lm_mask_pct=self.lm_mask_pct,
+            msa_max_depth=self.msa_max_depth,
+            msa_column_mask_rate=self.msa_column_mask_rate,
+            noise_scale=self.noise_scale,
+            step_scale=self.step_scale,
+            max_inference_sigma=self.max_inference_sigma,
+            early_exit=self.early_exit,
+            chunk_size=self.chunk_size,
+            kernel_backend=self.kernel_backend,
+            local_files_only=self.local_files_only,
+            timeout_seconds=self.timeout_seconds,
+            execution_mode=self.execution_mode,
+        )
+        clone._workers_per_gpu = 1
+        return clone
+
+    def _get_pool(self) -> GpuEvaluatorPool:
+        with self._pool_lock:
+            if self._pool is None:
+                self._pool = GpuEvaluatorPool(
+                    worker_factory=lambda _index, _device: self._clone(),
+                    workers_per_gpu=self._workers_per_gpu,
+                    backend="esmfold2",
+                    lazy_init=True,
+                    invoke=lambda worker, request: worker.run(request[0], request[1]),
+                    worker_closer=lambda worker: worker.shutdown(),
+                )
+            return self._pool
 
     @classmethod
     def from_config(cls, config: Any) -> "ESMFold2Runner":
@@ -996,6 +1052,7 @@ class ESMFold2Runner:
             shutdown_timeout=30,
             max_pending=4,
             direct_payload=True,
+            workers_per_gpu=1,
         )
         self._daemon_settings = identity
         return self._daemon
@@ -1012,6 +1069,10 @@ class ESMFold2Runner:
         return self._daemon.pid if self._daemon is not None else None
 
     def shutdown(self) -> None:
+        with self._pool_lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.close(wait=True)
         daemon = self._daemon
         self._cleanup_pending = True
         if daemon is not None:
@@ -1106,39 +1167,44 @@ class ESMFold2Runner:
         return json.loads(output_json.read_text(encoding="utf-8"))
 
     def run(self, jobs: list[dict[str, Any]], output_dir: Path) -> dict[str, Any]:
-        # The daemon runs from the source checkout, not the caller's job directory.
+        if self._workers_per_gpu > 1:
+            return self._get_pool().evaluate((jobs, output_dir))
+        return self._run_single(jobs, output_dir)
+
+    def _run_single(self, jobs: list[dict[str, Any]], output_dir: Path) -> dict[str, Any]:
+        # Every request owns its input, result, logs and structures.
         output_dir = Path(output_dir).expanduser().resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
-        if any(job.get("include_sample_evidence") for job in jobs):
-            output_dir = Path(mkdtemp(prefix="core-", dir=output_dir))
-        elif (self.model_name in ESMFOLD2_MODEL_REVISIONS
-              and type(self.num_diffusion_samples) is int and self.num_diffusion_samples > 1):
-            output_dir = Path(mkdtemp(prefix="fold-", dir=output_dir))
-        payload = self._payload(jobs, output_dir)
+        work_dir = Path(mkdtemp(prefix="request-", dir=output_dir))
+        payload = self._payload(jobs, work_dir)
         _validate_scientific_knobs(payload)
         _validate_jobs(payload)
         identity = _model_identity(payload)
-        input_json = output_dir / "esmfold2_input.json"
-        output_json = output_dir / "esmfold2_output.json"
-        stdout_log = output_dir / "esmfold2.stdout.log"
-        stderr_log = output_dir / "esmfold2.stderr.log"
+        input_json = work_dir / "esmfold2_input.json"
+        output_json = work_dir / "esmfold2_output.json"
+        stdout_log = work_dir / "esmfold2.stdout.log"
+        stderr_log = work_dir / "esmfold2.stderr.log"
         input_json.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
 
         if self.execution_mode == "subprocess":
-            return self._run_subprocess(
+            result = self._run_subprocess(
                 payload,
                 input_json=input_json,
                 output_json=output_json,
                 stdout_log=stdout_log,
                 stderr_log=stderr_log,
             )
-        return self._run_daemon(
-            payload,
-            identity,
-            output_json,
-            stdout_log,
-            stderr_log,
-        )
+        else:
+            result = self._run_daemon(
+                payload, identity, output_json, stdout_log, stderr_log,
+            )
+        result["_astrolabe_request"] = {
+            "work_dir": str(work_dir),
+            "payload_identity": _request_payload_identity(payload),
+            "model_identity": identity,
+            "job_names": [job["name"] for job in jobs],
+        }
+        return result
 
 
 if __name__ == "__main__":  # pragma: no cover

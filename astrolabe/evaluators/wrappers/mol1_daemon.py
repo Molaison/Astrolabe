@@ -13,6 +13,21 @@ import tempfile
 from astrolabe.evaluators.mol1_contract import BASE_MODEL_NAME, active_constraints, local_assets, output_samples
 
 
+def _execute_with_deep_profile(label: str, fn):
+    """Run ``fn`` under an env-gated deep profile; return (value, payload|None)."""
+    from astrolabe.profiling import deep_profile_scope
+
+    profiler = deep_profile_scope(label)
+    with profiler:
+        value = fn()
+    payload = (
+        profiler.to_dict()
+        if profiler.active and profiler.result is not None
+        else None
+    )
+    return value, payload
+
+
 class Mol1Handler:
     def __init__(self, settings):
         from astrolabe.runtime.model_execution import _verify_asset_hashes
@@ -96,14 +111,19 @@ class Mol1Handler:
             processed = json.loads(Path(runner.configs.input_json_path).read_text())
             if processed != jobs:
                 raise ValueError("Mol-1 preprocessing changed input identities, MSA or constraints")
-            self.infer_predict(runner, runner.configs)
+            _, deep_profile = _execute_with_deep_profile(
+                "mol1.infer", lambda: self.infer_predict(runner, runner.configs),
+            )
             samples = output_samples(out, job, self.settings["num_samples"])
             # Parse every native result before publishing a successful inference receipt.
             from astrolabe.evaluators.mol1 import collect_sample
             for _, _, summary, full, cif in samples:
                 collect_sample(job, summary, full, cif)
-            return {"output_dir": str(out), "job": job["name"], "modelSeeds": job["modelSeeds"],
-                    "model_name": self.settings["model_name"]}
+            receipt = {"output_dir": str(out), "job": job["name"], "modelSeeds": job["modelSeeds"],
+                       "model_name": self.settings["model_name"]}
+            if deep_profile is not None:
+                receipt["deep_profile"] = deep_profile
+            return receipt
         finally:
             runner.dumper.dump = original_dump
 

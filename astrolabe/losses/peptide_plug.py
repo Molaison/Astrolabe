@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import Sequence
 
 import numpy as np
-from Bio.PDB import MMCIFParser, PDBParser
 
 from astrolabe.losses.base import loss_registry
+from astrolabe.losses.structure_cache import load_readonly_model
 
 
 DEFAULT_OCCLUSION_TARGET = 0.35
@@ -19,12 +19,6 @@ DEFAULT_PORE_RADIUS_MIN = 6.0
 DEFAULT_PORE_RADIUS_MAX = 14.0
 DEFAULT_MOUTH_FRACTION = 0.5
 DEFAULT_TANGENT_SCALE = 2.0
-
-
-def _parser_for_path(path: Path):
-    if path.suffix.lower() in {".cif", ".mmcif"}:
-        return MMCIFParser(QUIET=True)
-    return PDBParser(QUIET=True)
 
 
 def _polymer_residues(chain):
@@ -159,8 +153,7 @@ def compute_peptide_plug_metrics_for_structure(
     occlusion_residue_labels=None,
 ) -> dict[str, float]:
     path = Path(structure_path).expanduser().resolve()
-    structure = _parser_for_path(path).get_structure(path.stem, str(path))
-    model = next(structure.get_models())
+    model = load_readonly_model(path)
     chains = {str(chain.id): chain for chain in model.get_chains()}
     if binder_chain not in chains:
         raise ValueError(f"Binder chain {binder_chain!r} is missing from {path}.")

@@ -41,7 +41,12 @@ from astrolabe.evaluators.af3_inputs import (
     validate_native_projection,
 )
 from astrolabe.evaluators.af3_preparation import MsaRowCache, msa_row_cache_scope
+from astrolabe.evaluators.async_io import get_default_writer, parallel_map_ordered, wait_for_path
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.preparation_cache import (
+    StaticFileArtifactCache,
+    preparation_reuse_enabled,
+)
 from astrolabe.evaluators.contract import (
     CoreExecution,
     CoreInputField,
@@ -63,6 +68,8 @@ from astrolabe.evaluators.wrappers.alphafold3 import (
     get_af3_scores,
     write_outputs,
 )
+from astrolabe.profiling.deep import deep_profile_scope
+from astrolabe.profiling.stages import stage_span
 from astrolabe.utils.af3_compat import (
     allow_all_x_protein_chains_during_featurisation,
 )
@@ -106,6 +113,8 @@ class AlphaFold3Evaluator(Evaluator):
             self._turboab_msa = TurboAbMsa(turboab_settings(af3_conf, check_paths=True))
         # The request facade is a shallow copy and shares this immutable-row owner.
         self._msa_rows = MsaRowCache()
+        self._artifact_cache = StaticFileArtifactCache(env_var="ASTROLABE_AF3_PREP_REUSE")
+        self._prep_topology = None
         from astrolabe.evaluators.af3_buckets import PREFERRED_BUCKETS
 
         self._bucket_size = 40
@@ -153,6 +162,55 @@ class AlphaFold3Evaluator(Evaluator):
             if af3_conf is not None
             else None
         )
+
+    def preparation_cache_stats(self) -> dict:
+        return {
+            "enabled": preparation_reuse_enabled(),
+            "artifacts": self._artifact_cache.stats(),
+            "msa_rows": {"entries": len(self._msa_rows._rows)},
+        }
+
+    @staticmethod
+    def _chain_reuse_key(index: int, chain) -> tuple:
+        return (
+            index,
+            type(chain).__name__,
+            str(getattr(chain, "id", "") or ""),
+            str(getattr(chain, "sequence", "") or ""),
+            tuple(getattr(chain, "ptms", ()) or ()),
+            repr(getattr(chain, "templates", None)),
+            repr(getattr(chain, "ccd_ids", None)),
+            repr(getattr(chain, "smiles", None)),
+            hash(str(getattr(chain, "unpaired_msa", "") or "")),
+            hash(str(getattr(chain, "paired_msa", "") or "")),
+        )
+
+    def _af3_input_json_payload(self, input_obj, *, name: str) -> dict:
+        return af3_input_to_json_payload(input_obj, name=name)
+
+    def _queue_span(self, step=None):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _context():
+            with stage_span("evaluator", "queue_wait", alias="alphafold3", step=step):
+                self._evaluation_lock.acquire()
+            try:
+                yield
+            finally:
+                self._evaluation_lock.release()
+
+        return _context()
+
+    def _prepare_reuse_scope(self, inputs) -> None:
+        signature = tuple(
+            (state, self._chain_reuse_key(index, chain))
+            for state, fold in inputs.items()
+            for index, chain in enumerate(getattr(fold, "chains", ()) or ())
+        )
+        if signature != self._prep_topology:
+            self._artifact_cache.clear()
+            self._prep_topology = signature
 
     def shutdown(self) -> None:
         try:
@@ -260,7 +318,8 @@ class AlphaFold3Evaluator(Evaluator):
     ):
         # Legacy scientific configuration is not qualified for concurrent use.
         # Serialize this facade, but do not acquire a whole-evaluation GPU lease.
-        with self._evaluation_lock:
+        step = getattr(resolve_runtime_context().current_run_state, "step", None)
+        with self._queue_span(step):
             request = copy.copy(self)
             if (getattr(self.model_runner, "_client", None) is not None
                     or getattr(self.model_runner, "_socket", None) is not None):
@@ -304,28 +363,32 @@ class AlphaFold3Evaluator(Evaluator):
             frozen_runtime_config = copy.deepcopy(runtime_config)
             from astrolabe.profiling import span
 
-            with span("evaluator.prepare_input", backend=type(self).__name__):
-                prepared_inputs = request.prepare_input(copy.deepcopy(inputs), frozen_runtime_config)
+            with stage_span("evaluator", "prepare", alias="alphafold3", step=step):
+                with span("evaluator.prepare_input", backend=type(self).__name__):
+                    prepared_inputs = request.prepare_input(copy.deepcopy(inputs), frozen_runtime_config)
             self._report_seed_count_mismatch(prepared_inputs)
-            with span("evaluator.run_host", backend=type(self).__name__):
-                output = request.run_function(prepared_inputs)
-            with span("evaluator.prepare_output", backend=type(self).__name__):
-                if not archive_native_outputs:
-                    scores = Scores(
-                        names=list(prepared_inputs),
-                        overall=OverallScores(),
-                        per_residue=PerResidueScores(metrics={"plddt": {}}),
-                        residue_pair=ResiduePairScores(),
-                        artifacts=ScoreArtifacts(structures={}),
-                    )
-                    predictions = request._confidence_samples(output, prepared_inputs, sample_directory)
-                elif include_predictions:
-                    scores = request.prepare_output(
-                        output, prepared_inputs, frozen_runtime_config, predictions=predictions,
-                        sample_directory=sample_directory,
-                    )
-                else:
-                    scores = request.prepare_output(output, prepared_inputs, frozen_runtime_config)
+            with deep_profile_scope("evaluator.infer", mode=None):
+                with stage_span("evaluator", "infer", alias="alphafold3", step=step):
+                    with span("evaluator.run_host", backend=type(self).__name__):
+                        output = request.run_function(prepared_inputs)
+            with stage_span("evaluator", "postprocess", alias="alphafold3", step=step):
+                with span("evaluator.prepare_output", backend=type(self).__name__):
+                    if not archive_native_outputs:
+                        scores = Scores(
+                            names=list(prepared_inputs),
+                            overall=OverallScores(),
+                            per_residue=PerResidueScores(metrics={"plddt": {}}),
+                            residue_pair=ResiduePairScores(),
+                            artifacts=ScoreArtifacts(structures={}),
+                        )
+                        predictions = request._confidence_samples(output, prepared_inputs, sample_directory)
+                    elif include_predictions:
+                        scores = request.prepare_output(
+                            output, prepared_inputs, frozen_runtime_config, predictions=predictions,
+                            sample_directory=sample_directory,
+                        )
+                    else:
+                        scores = request.prepare_output(output, prepared_inputs, frozen_runtime_config)
             if observe_output is not None:
                 observe_output(request, output, prepared_inputs, scores)
             # Reuse the hook cache only after this request has finished. All
@@ -480,25 +543,26 @@ class AlphaFold3Evaluator(Evaluator):
         output_dir.mkdir(parents=True, exist_ok=True)
         step = int(self._get_config_value(self._context, "step", 0))
         paths = {}
+        writer = get_default_writer()
         for oligo_name, input_obj in inputs.items():
             path = output_dir / f"step_{step:03d}_{oligo_name}_input.json"
             report_path = output_dir / f"step_{step:03d}_{oligo_name}_hook_report.json"
-            payload = af3_input_to_json_payload(
+            payload = self._af3_input_json_payload(
                 input_obj,
                 name=f"step_{step:03d}_{oligo_name}",
             )
-            temporary = path.with_suffix(".json.tmp")
-            temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            os.replace(temporary, path)
+            # Static input staging reuses identical per-chain payloads across
+            # same-length point mutations instead of rewriting them.
+            self._artifact_cache.stage_text(
+                path, json.dumps(payload, indent=2),
+            )
             report_payload = self._semantic_state_report(reports, oligo_name)
             report_payload["step"] = step
             report_payload["final_input_json_path"] = str(path)
-            report_temporary = report_path.with_suffix(".json.tmp")
-            report_temporary.write_text(
-                json.dumps(report_payload, indent=2, sort_keys=True),
-                encoding="utf-8",
+            writer.write_text(
+                report_path, json.dumps(report_payload, indent=2, sort_keys=True),
             )
-            os.replace(report_temporary, report_path)
+            wait_for_path(report_path)
             paths[str(oligo_name)] = {
                 "input_json": path,
                 "hook_report": report_path,
@@ -564,6 +628,7 @@ class AlphaFold3Evaluator(Evaluator):
 
     def prepare_input(self, inputs, runtime_config=None):
         self.kwargs = defaultdict(dict)
+        self._prepare_reuse_scope(inputs)
         inputs = self._apply_pre_eval_hooks(inputs)
         if self._turboab_msa is not None:
             for state, fold in inputs.items():
@@ -653,6 +718,14 @@ class AlphaFold3Evaluator(Evaluator):
             self.kwargs[state]["cyclic_relative_patches"] = patches
 
     def prepare_output(self, outputs, inputs, runtime_config, *, predictions=None, sample_directory=None):
+        step = self._context.step
+        with stage_span("evaluator", "write_io", alias="alphafold3", step=step):
+            return self._prepare_output_impl(
+                outputs, inputs, runtime_config,
+                predictions=predictions, sample_directory=sample_directory,
+            )
+
+    def _prepare_output_impl(self, outputs, inputs, runtime_config, *, predictions=None, sample_directory=None):
 
         per_proto_plddt = defaultdict(list)
         step = self._context.step
@@ -690,9 +763,11 @@ class AlphaFold3Evaluator(Evaluator):
                 lines = f.read()
             for source_name, resolved_name in lig_name_mapping.items():
                 lines = lines.replace(source_name, resolved_name)
-            with open(dest_path, "w") as f:
-                f.write(lines)
-                f.write('_dummy.title ""\n')
+            lines += '_dummy.title ""\n'
+            writer = get_default_writer()
+            writer.write_text(dest_path, lines)
+            # The caller projects this CIF immediately.
+            wait_for_path(dest_path)
 
         def append_protomer_plddt(dest, oligo_name, chains, sample_plddts, protomer_keys):
             for protomer, chain in zip(protomer_keys, chains):
@@ -735,6 +810,13 @@ class AlphaFold3Evaluator(Evaluator):
                     mapping[ccd_code] = resolved_name
             return mapping
 
+        # Each state's native samples are independent: score them concurrently
+        # while preserving the exact input ordering in the final Scores object.
+        scores_by_oligo = dict(parallel_map_ordered(
+            lambda name: (name, get_af3_scores(outputs[name])),
+            list(inputs.keys()),
+        ))
+
         for state_index, (oligo_name, input) in enumerate(inputs.items()):
             # raw model output
             state_label = quote(oligo_name, safe="") if core_input else oligo_name
@@ -764,8 +846,7 @@ class AlphaFold3Evaluator(Evaluator):
             project_structure(structure_path / f"{jobname}_model.cif", self._context.out_dir, getattr(self, "alias", None))
             complex_dump_paths[oligo_name] = structure_path / f"{jobname}_model.cif"
 
-            scores = get_af3_scores(outputs[oligo_name])
-            scores_by_oligo[oligo_name] = scores
+            scores = scores_by_oligo[oligo_name]
             append_protomer_plddt(
                 per_proto_plddt, oligo_name, input.chains,
                 scores["per_res_scores"]["per_chain_plddt"], protomer_keys,
@@ -840,7 +921,8 @@ class AlphaFold3Evaluator(Evaluator):
                     archive_state.mkdir()
                     for (seed, index), source in archive_paths.items():
                         path = archive_state / f"seed-{seed}_sample-{index}.cif"
-                        shutil.copyfile(source, path)
+                        get_default_writer().copy_file(source, path)
+                        wait_for_path(path)
                         archive_paths[seed, index] = path
                 predictions.append(af3_state_prediction(
                     oligo_name, outputs[oligo_name], archive.selected, archive_paths,

@@ -6,7 +6,6 @@ import gzip
 import io
 import json
 import logging
-import shutil
 from dataclasses import dataclass, fields, replace
 from collections import defaultdict
 from functools import lru_cache
@@ -27,10 +26,18 @@ from omegaconf import OmegaConf
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.evaluation_conditions import CoreFeature, CovalentBond, RF3ReplaceGroundTruthConformer
 from astrolabe.core.folding_input import CoreInput, DnaChain, Input, Ligand, ProteinChain, RnaChain
+from astrolabe.evaluators.async_io import get_default_writer, wait_for_path
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import (
     Axis, CoreExecution, CoreInputField, EvaluatorContract, Metric, SampleKey,
     SamplePrediction, StatePrediction, UnsupportedCondition,
+)
+from astrolabe.evaluators.preparation_cache import (
+    PreparationCache,
+    StaticFileArtifactCache,
+    file_stat_signature,
+    preparation_reuse_enabled,
+    sha256_bytes,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import shutdown_model_handles
@@ -42,9 +49,6 @@ from astrolabe.evaluators.scores import (
     Scores,
 )
 from astrolabe.evaluators.wrappers.rf3 import RF3RunnerRequest, RF3RunnerResponse
-from astrolabe.profiling import span
-
-
 AMINO_ACID_1_TO_3 = {
     "A": "ALA",
     "C": "CYS",
@@ -106,15 +110,20 @@ def _materialize_msa(
     unpaired_msa: str | None,
     paired_msa: str | None,
     archive: Path | None = None,
+    artifact_cache: StaticFileArtifactCache | None = None,
 ) -> str | None:
     msa_text = str(unpaired_msa or "").strip() or str(paired_msa or "").strip()
     if not msa_text:
         return None
 
     msa_dir = Path(resolve_runtime_context().runtime_resources.out_dir) / "sequences" / "rf3" / jobname if archive is None else archive
-    msa_dir.mkdir(parents=True, exist_ok=True)
     msa_path = msa_dir / f"{chain_id}.a3m"
-    msa_path.write_text(msa_text + ("\n" if not msa_text.endswith("\n") else ""), encoding="utf-8")
+    payload_text = msa_text + ("\n" if not msa_text.endswith("\n") else "")
+    if artifact_cache is not None:
+        artifact_cache.stage_text(msa_path, payload_text)
+    else:
+        msa_dir.mkdir(parents=True, exist_ok=True)
+        msa_path.write_text(payload_text, encoding="utf-8")
     return str(msa_path)
 
 
@@ -252,30 +261,20 @@ def _select_protein_template(chain: ProteinChain):
     return None
 
 
-def _materialize_protein_template_component(
+def _render_protein_template_pdb_text(
     *,
-    chain: ProteinChain,
-    jobname: str,
-    output_dir: Path,
-    msa_path: str | None,
-) -> dict[str, Any] | None:
-    template = _select_protein_template(chain)
-    if template is None:
-        return None
-
-    sequence = str(chain.sequence).strip().upper()
-    if not sequence:
-        raise ValueError(f"Protein chain {chain.id!r} has an empty sequence.")
-    residues = _protein_residues_from_template_mmcif(str(template.mmcif))
+    chain_id: str,
+    sequence: str,
+    mmcif_text: str,
+) -> str:
+    residues = _protein_residues_from_template_mmcif(mmcif_text)
     if len(residues) != len(sequence):
         raise ValueError(
-            f"RF3 protein template for chain {chain.id!r} has {len(residues)} residues, "
+            f"RF3 protein template for chain {chain_id!r} has {len(residues)} residues, "
             f"but the designed sequence has {len(sequence)} residues. "
             "RF3 structure-start currently requires a full-chain template."
         )
 
-    template_path = output_dir / f"{jobname}__{chain.id}_protein_template.pdb"
-    template_path.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     serial = 1
     for resseq, ((source_resname, atoms), target_aa) in enumerate(
@@ -284,7 +283,7 @@ def _materialize_protein_template_component(
         target_resname = AMINO_ACID_1_TO_3.get(target_aa)
         if target_resname is None:
             raise ValueError(
-                f"Cannot materialize RF3 protein template for chain {chain.id!r}: "
+                f"Cannot materialize RF3 protein template for chain {chain_id!r}: "
                 f"unsupported residue {target_aa!r} at position {resseq}."
             )
         keep_atoms = None
@@ -303,7 +302,7 @@ def _materialize_protein_template_component(
                     atom_name=atom.name,
                     altloc=atom.altloc,
                     resname=target_resname,
-                    chain_id=str(chain.id),
+                    chain_id=chain_id,
                     resseq=resseq,
                     icode="",
                     x=x,
@@ -317,15 +316,59 @@ def _materialize_protein_template_component(
             serial += 1
     lines.append(f"TER   {serial:5d}")
     lines.append("END")
-    template_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return "\n".join(lines) + "\n"
+
+
+def _materialize_protein_template_component(
+    *,
+    chain: ProteinChain,
+    jobname: str,
+    output_dir: Path,
+    msa_path: str | None,
+    artifact_cache: StaticFileArtifactCache | None = None,
+    template_text_cache: PreparationCache | None = None,
+) -> dict[str, Any] | None:
+    template = _select_protein_template(chain)
+    if template is None:
+        return None
+
+    sequence = str(chain.sequence).strip().upper()
+    if not sequence:
+        raise ValueError(f"Protein chain {chain.id!r} has an empty sequence.")
+    mmcif_text = str(template.mmcif)
+    chain_id = str(chain.id)
+
+    if template_text_cache is not None and preparation_reuse_enabled():
+        cache_key = (sha256_bytes(mmcif_text.encode("utf-8")), chain_id, sequence)
+        pdb_text = template_text_cache.get_or_compute(
+            cache_key,
+            lambda: _render_protein_template_pdb_text(
+                chain_id=chain_id,
+                sequence=sequence,
+                mmcif_text=mmcif_text,
+            ),
+        )
+    else:
+        pdb_text = _render_protein_template_pdb_text(
+            chain_id=chain_id,
+            sequence=sequence,
+            mmcif_text=mmcif_text,
+        )
+
+    template_path = output_dir / f"{jobname}__{chain.id}_protein_template.pdb"
+    if artifact_cache is not None:
+        artifact_cache.stage_text(template_path, pdb_text)
+    else:
+        template_path.parent.mkdir(parents=True, exist_ok=True)
+        template_path.write_text(pdb_text, encoding="utf-8")
 
     component: dict[str, Any] = {"path": str(template_path)}
     if msa_path:
-        component["msa_paths"] = {str(chain.id): msa_path}
+        component["msa_paths"] = {chain_id: msa_path}
     return component
 
 
-def _extract_ligand_residue_to_cif(
+def _extract_ligand_residue_cif_text(
     *,
     structure_path: Path,
     residue_chain_id: str,
@@ -336,8 +379,7 @@ def _extract_ligand_residue_to_cif(
     output_resname: str,
     output_resseq: int,
     output_icode: str,
-    output_path: Path,
-) -> Path:
+) -> str:
     parser = _structure_parser(structure_path)
     handle = None
     try:
@@ -359,7 +401,7 @@ def _extract_ligand_residue_to_cif(
         if str(chain.id).strip() != residue_chain_id:
             continue
         for residue in chain.get_residues():
-            hetflag, resseq, icode = residue.get_id()
+            _hetflag, resseq, icode = residue.get_id()
             if int(resseq) != int(residue_resseq):
                 continue
             if str(icode or "").strip() != str(residue_icode or "").strip():
@@ -376,13 +418,123 @@ def _extract_ligand_residue_to_cif(
             f"{':' + residue_icode if residue_icode else ''} not found in {structure_path}"
         )
 
-    return _write_residue_to_cif(
+    return _render_residue_to_cif_text(
         residue=match_residue,
         output_chain_id=output_chain_id,
         output_resname=output_resname,
         output_resseq=output_resseq,
         output_icode=output_icode,
-        output_path=output_path,
+    )
+
+
+def _extract_ligand_residue_to_cif(
+    *,
+    structure_path: Path,
+    residue_chain_id: str,
+    residue_resname: str,
+    residue_resseq: int,
+    residue_icode: str,
+    output_chain_id: str,
+    output_resname: str,
+    output_resseq: int,
+    output_icode: str,
+    output_path: Path,
+    artifact_cache: StaticFileArtifactCache | None = None,
+    conformer_cif_cache: PreparationCache | None = None,
+) -> Path:
+    stat_sig = file_stat_signature(structure_path) if conformer_cif_cache is not None else None
+    if conformer_cif_cache is not None and stat_sig is not None and preparation_reuse_enabled():
+        cache_key = (
+            "structure_residue",
+            str(structure_path.resolve(strict=False)),
+            stat_sig,
+            residue_chain_id,
+            residue_resname,
+            int(residue_resseq),
+            str(residue_icode or "").strip(),
+            output_chain_id,
+            output_resname,
+            int(output_resseq),
+            str(output_icode or "").strip(),
+        )
+        cif_text = conformer_cif_cache.get_or_compute(
+            cache_key,
+            lambda: _extract_ligand_residue_cif_text(
+                structure_path=structure_path,
+                residue_chain_id=residue_chain_id,
+                residue_resname=residue_resname,
+                residue_resseq=residue_resseq,
+                residue_icode=residue_icode,
+                output_chain_id=output_chain_id,
+                output_resname=output_resname,
+                output_resseq=output_resseq,
+                output_icode=output_icode,
+            ),
+        )
+    else:
+        cif_text = _extract_ligand_residue_cif_text(
+            structure_path=structure_path,
+            residue_chain_id=residue_chain_id,
+            residue_resname=residue_resname,
+            residue_resseq=residue_resseq,
+            residue_icode=residue_icode,
+            output_chain_id=output_chain_id,
+            output_resname=output_resname,
+            output_resseq=output_resseq,
+            output_icode=output_icode,
+        )
+
+    if artifact_cache is not None:
+        artifact_cache.stage_text(output_path, cif_text)
+    else:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(cif_text, encoding="utf-8")
+    return output_path
+
+
+def _residue_geometry_fingerprint(residue) -> tuple[Any, ...]:
+    hetflag = residue.get_id()[0] if hasattr(residue, "get_id") else ""
+    return (
+        str(hetflag),
+        tuple(
+            (
+                str(atom.get_name()).strip(),
+                str(getattr(atom, "element", "") or "").strip().upper(),
+                str(atom.get_altloc() or "") if hasattr(atom, "get_altloc") else "",
+                tuple(float(v) for v in atom.get_coord()),
+                float(atom.get_occupancy() if atom.get_occupancy() is not None else 1.0),
+                float(atom.get_bfactor() if atom.get_bfactor() is not None else 0.0),
+            )
+            for atom in residue.get_atoms()
+        ),
+    )
+
+
+def _render_residue_to_cif_text(
+    *,
+    residue,
+    output_chain_id: str,
+    output_resname: str,
+    output_resseq: int,
+    output_icode: str,
+) -> str:
+    out_struct = BioStructure("ligand")
+    out_model = BioModel(0)
+    out_chain = BioChain(output_chain_id)
+    out_chain.add(copy.deepcopy(residue))
+    out_model.add(out_chain)
+    out_struct.add(out_model)
+
+    buffer = io.StringIO()
+    io_out = MMCIFIO()
+    io_out.set_structure(out_struct)
+    io_out.save(buffer)
+    return _rewrite_atom_site_identity_text(
+        buffer.getvalue(),
+        chain_id=output_chain_id,
+        resname=output_resname,
+        resseq=output_resseq,
+        icode=output_icode,
     )
 
 
@@ -394,26 +546,42 @@ def _write_residue_to_cif(
     output_resseq: int,
     output_icode: str,
     output_path: Path,
+    artifact_cache: StaticFileArtifactCache | None = None,
+    conformer_cif_cache: PreparationCache | None = None,
 ) -> Path:
-    out_struct = BioStructure("ligand")
-    out_model = BioModel(0)
-    out_chain = BioChain(output_chain_id)
-    out_chain.add(copy.deepcopy(residue))
-    out_model.add(out_chain)
-    out_struct.add(out_model)
+    if conformer_cif_cache is not None and preparation_reuse_enabled():
+        cache_key = (
+            "residue_cif",
+            output_chain_id,
+            output_resname,
+            int(output_resseq),
+            str(output_icode or ""),
+            _residue_geometry_fingerprint(residue),
+        )
+        cif_text = conformer_cif_cache.get_or_compute(
+            cache_key,
+            lambda: _render_residue_to_cif_text(
+                residue=residue,
+                output_chain_id=output_chain_id,
+                output_resname=output_resname,
+                output_resseq=output_resseq,
+                output_icode=output_icode,
+            ),
+        )
+    else:
+        cif_text = _render_residue_to_cif_text(
+            residue=residue,
+            output_chain_id=output_chain_id,
+            output_resname=output_resname,
+            output_resseq=output_resseq,
+            output_icode=output_icode,
+        )
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    io_out = MMCIFIO()
-    io_out.set_structure(out_struct)
-    with output_path.open("w", encoding="utf-8") as handle_out:
-        io_out.save(handle_out)
-    _rewrite_atom_site_identity(
-        output_path,
-        chain_id=output_chain_id,
-        resname=output_resname,
-        resseq=output_resseq,
-        icode=output_icode,
-    )
+    if artifact_cache is not None:
+        artifact_cache.stage_text(output_path, cif_text)
+    else:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(cif_text, encoding="utf-8")
     return output_path
 
 
@@ -717,15 +885,15 @@ def _rename_structure_residue(
     io_writer.save(str(structure_path))
 
 
-def _rewrite_atom_site_identity(
-    cif_path: Path,
+def _rewrite_atom_site_identity_text(
+    cif_text: str,
     *,
     chain_id: str,
     resname: str,
     resseq: int,
     icode: str,
-) -> None:
-    lines = cif_path.read_text(encoding="utf-8").splitlines()
+) -> str:
+    lines = cif_text.splitlines()
     header_lines: list[str] = []
     in_atom_site_loop = False
     data_started = False
@@ -765,7 +933,25 @@ def _rewrite_atom_site_identity(
             lines[idx] = " ".join(tokens)
         elif data_started:
             break
-    cif_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return "\n".join(lines) + "\n"
+
+
+def _rewrite_atom_site_identity(
+    cif_path: Path,
+    *,
+    chain_id: str,
+    resname: str,
+    resseq: int,
+    icode: str,
+) -> None:
+    rewritten = _rewrite_atom_site_identity_text(
+        cif_path.read_text(encoding="utf-8"),
+        chain_id=chain_id,
+        resname=resname,
+        resseq=resseq,
+        icode=icode,
+    )
+    cif_path.write_text(rewritten, encoding="utf-8")
 
 
 def _fixed_ligand_cfg_for_chain(
@@ -805,6 +991,8 @@ def _ligand_component_and_selection(
     jobname: str,
     output_dir: Path,
     fixed_ligands: dict[str, Any] | None = None,
+    artifact_cache: StaticFileArtifactCache | None = None,
+    conformer_cif_cache: PreparationCache | None = None,
 ) -> tuple[dict[str, Any], str]:
     fixed_ligands = fixed_ligands or {}
     ligand_cfg = _fixed_ligand_cfg_for_chain(chain, fixed_ligands=fixed_ligands)
@@ -834,6 +1022,8 @@ def _ligand_component_and_selection(
             output_resseq=1,
             output_icode="",
             output_path=conformer_path,
+            artifact_cache=artifact_cache,
+            conformer_cif_cache=conformer_cif_cache,
         )
         return {"path": str(conformer_path)}, selection
     if source == "override":
@@ -844,7 +1034,16 @@ def _ligand_component_and_selection(
     return {"ccd_code": ligand_name, "chain_id": str(chain.id)}, selection
 
 
-def _component_from_chain(chain: Any, *, jobname: str, output_dir: Path, core: bool = False) -> dict[str, Any]:
+def _component_from_chain(
+    chain: Any,
+    *,
+    jobname: str,
+    output_dir: Path,
+    core: bool = False,
+    artifact_cache: StaticFileArtifactCache | None = None,
+    template_text_cache: PreparationCache | None = None,
+    conformer_cif_cache: PreparationCache | None = None,
+) -> dict[str, Any]:
     if isinstance(chain, ProteinChain):
         if getattr(chain, "ptms", None):
             raise ValueError("RF3 evaluator does not yet support protein PTMs in prepared inputs.")
@@ -854,12 +1053,15 @@ def _component_from_chain(chain: Any, *, jobname: str, output_dir: Path, core: b
             unpaired_msa=getattr(chain, "unpaired_msa", None),
             paired_msa=getattr(chain, "paired_msa", None),
             archive=output_dir if core else None,
+            artifact_cache=artifact_cache,
         )
         template_component = _materialize_protein_template_component(
             chain=chain,
             jobname=jobname,
             output_dir=output_dir,
             msa_path=msa_path,
+            artifact_cache=artifact_cache,
+            template_text_cache=template_text_cache,
         )
         if template_component is not None:
             return template_component
@@ -884,6 +1086,8 @@ def _component_from_chain(chain: Any, *, jobname: str, output_dir: Path, core: b
             chain,
             jobname=jobname,
             output_dir=output_dir,
+            artifact_cache=artifact_cache,
+            conformer_cif_cache=conformer_cif_cache,
         )
         return component
     raise TypeError(f"Unsupported RF3 chain type: {type(chain).__name__}")
@@ -986,7 +1190,7 @@ def _coerce_chain_pair_scores(summary_confidences: dict[str, Any] | None) -> dic
     return chain_pair_scores or None
 
 
-def _rf3_sample_metrics(summary, confidences, structure=None, polymer_chains=()):
+def _rf3_sample_metrics(summary, confidences, structure=None, polymer_chains=(), native_metrics=None):
     for name, unit in (
         ("ptm", "fraction"), ("iptm", "fraction"), ("ranking_score", "unitless"),
         ("overall_plddt", "percent"), ("overall_pae", "angstrom"), ("overall_pde", "angstrom"),
@@ -997,6 +1201,9 @@ def _rf3_sample_metrics(summary, confidences, structure=None, polymer_chains=())
     for name in ("chain_pair_pae", "chain_pair_pae_min", "chain_pair_pde", "chain_pair_pde_min"):
         if summary.get(name) is not None:
             yield Metric(name, np.asarray(summary[name], dtype=float), "angstrom", (chain, chain))
+    if native_metrics is not None:
+        yield from native_metrics
+        return
     if structure is not None and "native_atoms" in confidences:
         from astrolabe.evaluators.rf3_samples import rf3_native_sample_metrics
 
@@ -1044,6 +1251,7 @@ def _rf3_archive_predictions(state, response, polymer_chains=()):
         raise ValueError(f"RF3 ranking receipt has no sample rows: {ranking_path}")
     samples = []
     ranks = []
+    parsed = []
     for row in rows:
         seed, index = int(row["seed"]), int(row["sample"])
         key = SampleKey(f"seed-{seed}_sample-{index}", seed)
@@ -1068,8 +1276,38 @@ def _rf3_archive_predictions(state, response, polymer_chains=()):
             json.loads(confidence_path.read_text(encoding="utf-8"))
             if confidence_path.is_file() else {}
         )
-        metrics = tuple(_rf3_sample_metrics(summary, confidences, structure, polymer_chains))
-        samples.append(SamplePrediction(key, structure, metrics))
+        parsed.append({"key": key, "structure": structure, "summary": summary,
+                       "confidences": confidences})
+
+    # Native atom/token metric translation is independent per sample; compute
+    # it concurrently while preserving ranking order. A batch failure falls
+    # back to the original per-sample warning/fallback path.
+    native_by_index = {}
+    eligible = [
+        (position, item["structure"], item["confidences"])
+        for position, item in enumerate(parsed)
+        if item["structure"] is not None and "native_atoms" in item["confidences"]
+    ]
+    if len(eligible) > 1:
+        from astrolabe.evaluators.rf3_samples import rf3_native_sample_metrics_batch
+
+        try:
+            batch = rf3_native_sample_metrics_batch(
+                [(structure, confidences) for _, structure, confidences in eligible],
+                polymer_chains,
+            )
+            native_by_index = {
+                position: metrics
+                for (position, _, _), metrics in zip(eligible, batch, strict=True)
+            }
+        except (OSError, KeyError, ValueError):
+            native_by_index = {}
+    for position, item in enumerate(parsed):
+        metrics = tuple(_rf3_sample_metrics(
+            item["summary"], item["confidences"], item["structure"], polymer_chains,
+            native_metrics=native_by_index.get(position),
+        ))
+        samples.append(SamplePrediction(item["key"], item["structure"], metrics))
 
     # The vendor dumps row order before max(...), which uses the first tied row.
     # Mixed missing/explicit ranks aren't enough to reconstruct this selection.
@@ -1144,6 +1382,15 @@ def _reference_ligand_residue(value: RF3ReplaceGroundTruthConformer, ligand: Lig
     return residue
 
 
+def _copy_file_and_wait(source, target) -> None:
+    """Copy through the artifact writer and block before the target is read."""
+    future = get_default_writer().copy_file(source, target)
+    if future is None:
+        wait_for_path(target)
+    else:
+        future.result()
+
+
 class RoseTTAFold3Evaluator(Evaluator):
     core_contract = EvaluatorContract(
         # The model reads ref_pos. Foundry ADD only fills ref_pos_ground_truth.
@@ -1162,6 +1409,29 @@ class RoseTTAFold3Evaluator(Evaluator):
         self.rf3_conf = rf3_conf or OmegaConf.create({})
         execution = CoreExecution.DAEMON if getattr(model_runner, "python_bin", None) else CoreExecution.LOCAL
         self.core_contract = replace(type(self).core_contract, execution=execution)
+        self._artifact_cache = StaticFileArtifactCache()
+        self._template_text_cache = PreparationCache(
+            max_entries=128,
+            max_bytes=32 * 1024 * 1024,
+        )
+        self._conformer_cif_cache = PreparationCache(
+            max_entries=128,
+            max_bytes=16 * 1024 * 1024,
+        )
+        self._reference_residue_cache = PreparationCache(
+            max_entries=64,
+            max_bytes=16 * 1024 * 1024,
+            copy_fn=copy.deepcopy,
+        )
+
+    def preparation_cache_stats(self) -> dict[str, Any]:
+        return {
+            "enabled": preparation_reuse_enabled(),
+            "artifacts": self._artifact_cache.stats(),
+            "template_text": self._template_text_cache.stats(),
+            "conformer_cif": self._conformer_cif_cache.stats(),
+            "reference_residue": self._reference_residue_cache.stats(),
+        }
 
     def _project_core_condition(self, state, fold, value):
         if isinstance(value, CovalentBond):
@@ -1200,7 +1470,24 @@ class RoseTTAFold3Evaluator(Evaluator):
             if ligand.id in fixed_ligands or any(chain_id == ligand.id for chain_id, _ in conformers):
                 raise UnsupportedCondition(f"RF3 conformer for {ligand.id!r} already has a coordinate source")
             try:
-                residue = _reference_ligand_residue(value, ligand)
+                ref_path = value.reference.path.expanduser()
+                ref_sig = file_stat_signature(ref_path)
+                if ref_sig is not None and preparation_reuse_enabled():
+                    ref_key = (
+                        str(ref_path.resolve(strict=False)),
+                        ref_sig,
+                        value.reference.format,
+                        value.reference.model_index,
+                        value.reference.source_chain,
+                        value.reference.source_residue,
+                        ccd_id,
+                    )
+                    residue = self._reference_residue_cache.get_or_compute(
+                        ref_key,
+                        lambda: _reference_ligand_residue(value, ligand),
+                    )
+                else:
+                    residue = _reference_ligand_residue(value, ligand)
             except UnsupportedCondition:
                 raise
             except (OSError, ValueError, KeyError, IndexError, PDBConstructionException) as exc:
@@ -1214,12 +1501,11 @@ class RoseTTAFold3Evaluator(Evaluator):
     def _evaluate_core_projected(self, inputs, runtime_config):
         self.output_dir.mkdir(parents=True, exist_ok=True)
         archive = Path(mkdtemp(prefix="core-", dir=self.output_dir))
-        backend = type(self).__name__
-        with span("evaluator.prepare_input", backend=backend):
+        with self._stage_span("prepare"):
             requests = self._prepare_input(inputs, runtime_config, archive=archive)
-        with span("evaluator.run_host", backend=backend):
+        with self._stage_span("infer"):
             outputs = self.run_function(requests)
-        with span("evaluator.prepare_output", backend=backend):
+        with self._stage_span("postprocess"):
             scores = self._prepare_output(outputs, inputs, archive=archive)
             predictions = tuple(
                 _rf3_archive_predictions(state, response, {
@@ -1294,6 +1580,8 @@ class RoseTTAFold3Evaluator(Evaluator):
                             residue=replace_conformers[chain.id], output_chain_id=chain.id,
                             output_resname=ccd_id, output_resseq=1, output_icode="",
                             output_path=conformer_path,
+                            artifact_cache=self._artifact_cache,
+                            conformer_cif_cache=self._conformer_cif_cache,
                         )
                         components.append({"path": str(conformer_path)})
                         replace_selections.append(f"{chain.id}/{ccd_id}/1/*")
@@ -1304,6 +1592,8 @@ class RoseTTAFold3Evaluator(Evaluator):
                         jobname=jobname,
                         output_dir=output_dir,
                         fixed_ligands=fixed_ligands,
+                        artifact_cache=self._artifact_cache,
+                        conformer_cif_cache=self._conformer_cif_cache,
                     )
                     components.append(component)
                     has_path_backed_ligand = has_path_backed_ligand or ("path" in component)
@@ -1315,6 +1605,9 @@ class RoseTTAFold3Evaluator(Evaluator):
                         jobname=jobname,
                         output_dir=output_dir,
                         core=archive is not None,
+                        artifact_cache=self._artifact_cache,
+                        template_text_cache=self._template_text_cache,
+                        conformer_cif_cache=self._conformer_cif_cache,
                     )
                     components.append(component)
                     if isinstance(chain, ProteinChain) and "path" in component:
@@ -1401,7 +1694,8 @@ class RoseTTAFold3Evaluator(Evaluator):
             canonical_path = structures_dir / f"{response.request_id}_model{native_structure.suffix}"
             scored_structure = native_structure
             if archive is not None:
-                shutil.copy(native_structure, canonical_path)
+                with self._stage_span("write_io"):
+                    _copy_file_and_wait(native_structure, canonical_path)
                 scored_structure = canonical_path
 
             for chain in inputs[oligo_name].chains:
@@ -1453,8 +1747,9 @@ class RoseTTAFold3Evaluator(Evaluator):
                 iptm[oligo_name] = [float(iptm_value)]
 
             if archive is None:
-                shutil.copy(native_structure, canonical_path)
-                project_structure(canonical_path, out_dir, alias)
+                with self._stage_span("write_io"):
+                    _copy_file_and_wait(native_structure, canonical_path)
+                    project_structure(canonical_path, out_dir, alias)
             complex_paths[oligo_name] = canonical_path
             chain_pair_score_payload = _coerce_chain_pair_scores(summary)
             if chain_pair_score_payload is not None:

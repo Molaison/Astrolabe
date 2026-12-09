@@ -7,11 +7,15 @@ import gzip
 import inspect
 from io import StringIO
 import logging
+from pathlib import Path
 from threading import RLock
+from types import MappingProxyType
 
 import numpy as np
 
+from astrolabe.evaluators.async_io import parallel_map_ordered
 from astrolabe.evaluators.contract import Axis, CoordinateLabel, Metric
+from astrolabe.losses.structure_cache import get_or_compute as _cache_get_or_compute
 
 _LOCK = RLock()
 _LOG = logging.getLogger(__name__)
@@ -83,26 +87,37 @@ def _record_identity(result, arguments):
     )
 
 
-def rf3_native_sample_metrics(path, full, polymer_chains):
+def _load_rf3_atom_bfactors(path):
     from Bio.PDB.MMCIF2Dict import MMCIF2Dict
 
-    if path.suffix == ".gz":
-        with gzip.open(path, "rt", encoding="utf-8") as handle:
-            cif = MMCIF2Dict(StringIO(handle.read()))
-    elif path.suffix == ".cif":
-        cif = MMCIF2Dict(str(path))
-    else:
+    path = Path(path)
+    if path.suffix not in (".gz", ".cif"):
         raise ValueError("RF3 native residue/atom binding requires its CIF writer")
+
+    def _parse(resolved):
+        if resolved.suffix == ".gz":
+            with gzip.open(resolved, "rt", encoding="utf-8") as handle:
+                cif = MMCIF2Dict(StringIO(handle.read()))
+        else:
+            cif = MMCIF2Dict(str(resolved))
+        by_label = {}
+        for chain, residue, atom, bfactor in zip(
+            cif["_atom_site.auth_asym_id"], cif["_atom_site.auth_seq_id"],
+            cif["_atom_site.label_atom_id"], cif["_atom_site.B_iso_or_equiv"], strict=True,
+        ):
+            label = CoordinateLabel(chain, int(residue), atom)
+            if label in by_label:
+                raise ValueError("RF3 coordinates have duplicate atom labels")
+            by_label[label] = float(bfactor)
+        return MappingProxyType(by_label)
+
+    return _cache_get_or_compute(path, "rf3_atom_bfactors", _parse, freeze=False)
+
+
+def rf3_native_sample_metrics(path, full, polymer_chains):
+    by_label = _load_rf3_atom_bfactors(path)
+    polymer_set = frozenset(polymer_chains)
     atoms = tuple(CoordinateLabel(*row) for row in full["native_atoms"])
-    by_label = {}
-    for chain, residue, atom, bfactor in zip(
-        cif["_atom_site.auth_asym_id"], cif["_atom_site.auth_seq_id"],
-        cif["_atom_site.label_atom_id"], cif["_atom_site.B_iso_or_equiv"], strict=True,
-    ):
-        label = CoordinateLabel(chain, int(residue), atom)
-        if label in by_label:
-            raise ValueError("RF3 coordinates have duplicate atom labels")
-        by_label[label] = float(bfactor)
     native_plddt = np.asarray(full["atom_plddts"], dtype=float)
     if (native_plddt.shape != (len(atoms),) or len(atoms) != len(by_label)
             or set(atoms) != by_label.keys()
@@ -118,17 +133,17 @@ def rf3_native_sample_metrics(path, full, polymer_chains):
     for token in full["native_tokens"]:
         chain, position = token["chain_id"], token["residue_id"]
         members = token["atom_ids"]
-        if not members or (chain not in polymer_chains and len(members) != 1):
+        if not members or (chain not in polymer_set and len(members) != 1):
             raise ValueError("RF3 token has no unique physical atom/residue identity")
         observed_members.update(CoordinateLabel(chain, position, atom) for atom in members)
-        tokens.append(CoordinateLabel(chain, position, None if chain in polymer_chains else members[0]))
+        tokens.append(CoordinateLabel(chain, position, None if chain in polymer_set else members[0]))
     if observed_members != Counter(atoms):
         raise ValueError("RF3 native token atoms do not partition the sample atoms")
     token_axis = Axis("token", tuple(tokens))
     result = [Metric("atom_plddt", plddt, "fraction", (Axis("atom", atoms),))]
     residues = defaultdict(list)
     for atom, value in zip(atoms, plddt, strict=True):
-        if atom.chain_id in polymer_chains:
+        if atom.chain_id in polymer_set:
             residues[CoordinateLabel(atom.chain_id, atom.residue_index)].append(value)
     if residues:
         result.append(Metric(
@@ -144,3 +159,16 @@ def rf3_native_sample_metrics(path, full, polymer_chains):
         if mask.dtype.kind == "b" and mask.shape == (len(tokens),):
             result.append(Metric("reference_frame_mask", mask, "boolean", (token_axis,)))
     return tuple(result)
+
+
+def rf3_native_sample_metrics_batch(samples, polymer_chains, *, max_workers=None):
+    """Compute RF3 native sample metrics concurrently while preserving input order."""
+    polymer_set = frozenset(polymer_chains)
+    return tuple(
+        parallel_map_ordered(
+            lambda item: rf3_native_sample_metrics(item[0], item[1], polymer_set),
+            samples,
+            max_workers=max_workers,
+            preserve_context=False,
+        )
+    )

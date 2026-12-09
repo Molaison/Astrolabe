@@ -60,6 +60,21 @@ def verify_vendor(repo_path: str | os.PathLike[str]) -> Path:
     return repo
 
 
+def _run_with_deep_profile(label: str, fn):
+    """Run ``fn`` inside an env-gated deep profile and return (value, payload)."""
+    from astrolabe.profiling import deep_profile_scope
+
+    profiler = deep_profile_scope(label)
+    with profiler:
+        value = fn()
+    payload = (
+        profiler.to_dict()
+        if profiler.active and profiler.result is not None
+        else None
+    )
+    return value, payload
+
+
 def _runner_kwargs(
     settings: Mapping[str, Any], *, dump_dir: str
 ) -> dict[str, Any]:
@@ -434,11 +449,14 @@ class OpenDDEHandler:
         configs = self.runner.configs
         configs.dump_dir = out_dir
         configs["input_json_path"] = preprocessed
-        self._predict()
-        return {
+        _, deep_profile = _run_with_deep_profile("opendde.infer", self._predict)
+        result = {
             "input_json": preprocessed,
             "out_dir": out_dir,
         }
+        if deep_profile is not None:
+            result["deep_profile"] = deep_profile
+        return result
 
 
 def create_handler(settings: Mapping[str, Any]):
@@ -570,14 +588,16 @@ def create_served_handler(settings: Mapping[str, Any]):
                 # just configs.dump_dir. Bind them to this request before use.
                 runner.dumper.base_dir = out_dir
                 runner.error_dir = str(Path(out_dir) / "ERR")
-                runner.run_jobs(jobs)
+                _, deep_profile = _run_with_deep_profile("opendde.infer", lambda: runner.run_jobs(jobs))
             else:
                 runner.init_basics()
                 runner.init_dumper(
                     need_atom_confidence=configs.need_atom_confidence,
                     sorted_by_ranking_score=configs.sorted_by_ranking_score,
                 )
-                batch.infer_predict(runner, configs)
+                _, deep_profile = _run_with_deep_profile(
+                    "opendde.infer", lambda: batch.infer_predict(runner, configs),
+                )
             for job in jobs:
                 _validate_prediction_outputs(out_dir, job["name"], job["modelSeeds"], flags["n_sample"])
             if kit_stack is not None:
@@ -604,7 +624,10 @@ def create_served_handler(settings: Mapping[str, Any]):
                 if report.get("partial") or report.get("levers_unavailable"):
                     reasons = report.get("levers_fallback") or report.get("levers_unavailable")
                     raise RuntimeError(f"OpenDDE exact served runner reported partial activation: {reasons}")
-            return {"input_json": preprocessed, "out_dir": out_dir}
+            result = {"input_json": preprocessed, "out_dir": out_dir}
+            if deep_profile is not None:
+                result["deep_profile"] = deep_profile
+            return result
 
         return infer, {
             **metadata,

@@ -840,6 +840,9 @@ def _record_audit(eval_result, oligo_name: str, audit: Mapping[str, Any]) -> Non
     supports_oligomer_specific=True,
     result_scope="object",
     # Neutral/release are normalized scores; unpaired is a raw residue count.
+    # The process-global _NETWORK_CACHE and the audit attachment written onto
+    # the shared eval_result are not lock-protected.
+    thread_safe=False,
 )
 def ph_core_network(
     eval_result,

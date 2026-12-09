@@ -17,6 +17,8 @@ from typing import Any
 import numpy as np
 from omegaconf import OmegaConf
 
+from astrolabe.evaluators.worker_pool import GpuEvaluatorPool, resolve_workers_per_gpu
+from astrolabe.profiling import stage_span
 from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 from astrolabe.runtime.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
 
@@ -27,6 +29,7 @@ _REQUEST_ONLY_META_KEYS = frozenset(
         "fixed_ligands",
         "add_missing_atoms",
         "request_timeout",
+        "workers_per_gpu",
     }
 )
 
@@ -188,9 +191,66 @@ class RF3RunnerService:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._unknown: RequestOutcomeUnknown | None = None
+        self._unknown_lock = threading.Lock()
         self._cleanup_pending = False
+        # Opt-in single-GPU multi-slot execution; default 1 preserves the
+        # original serialized single-daemon behaviour exactly.
+        self.workers_per_gpu = resolve_workers_per_gpu(self.base_config.get("workers_per_gpu"))
+        if self.workers_per_gpu > 1 and self.python_bin is None:
+            raise ValueError(
+                "RF3 in-process execution requires workers_per_gpu=1 because "
+                "runner slots share Python, NumPy, and Torch RNG state"
+            )
+        self._pool: GpuEvaluatorPool | None = None
+        self._pool_lock = threading.Lock()
+        self._pool_cleanup_errors: list[BaseException] = []
         if self.python_bin is not None:
             atexit.register(self.shutdown)
+
+    def _clone(self) -> "RF3RunnerService":
+        """Create an isolated service (own daemon/engine cache) for one slot."""
+        clone = RF3RunnerService(self.base_config)
+        # A slot worker must never spawn its own nested pool.
+        clone.workers_per_gpu = 1
+        return clone
+
+    def _get_pool(self) -> GpuEvaluatorPool:
+        with self._pool_lock:
+            if self._pool is None:
+                self._pool = GpuEvaluatorPool(
+                    worker_factory=lambda _index, _device: self._clone(),
+                    workers_per_gpu=self.workers_per_gpu,
+                    backend="rf3",
+                    lazy_init=True,
+                    invoke=lambda worker, request: worker.submit(request),
+                    worker_closer=self._close_pool_worker,
+                )
+            return self._pool
+
+    def _close_pool_worker(self, worker) -> None:
+        try:
+            worker.shutdown()
+        except BaseException as error:
+            self._pool_cleanup_errors.append(error)
+            raise
+
+    def _unknown_outcome(self) -> RequestOutcomeUnknown | None:
+        lock = getattr(self, "_unknown_lock", None)
+        if lock is None:
+            return getattr(self, "_unknown", None)
+        with lock:
+            return getattr(self, "_unknown", None)
+
+    def _remember_unknown(self, error: RequestOutcomeUnknown) -> RequestOutcomeUnknown:
+        lock = getattr(self, "_unknown_lock", None)
+        if lock is None:
+            if getattr(self, "_unknown", None) is None:
+                self._unknown = error
+            return self._unknown
+        with lock:
+            if getattr(self, "_unknown", None) is None:
+                self._unknown = error
+            return self._unknown
 
     def _build_effective_config(self, overrides: dict[str, Any] | None) -> dict[str, Any]:
         effective = dict(self.base_config)
@@ -329,8 +389,7 @@ class RF3RunnerService:
         try:
             response = json_line_request(proc, payload, timeout=self.request_timeout)
         except RequestOutcomeUnknown as error:
-            self._unknown = error
-            raise
+            raise self._remember_unknown(error)
 
         try:
             status = response.get("status")
@@ -375,11 +434,11 @@ class RF3RunnerService:
                 raise FileNotFoundError("RF3 daemon reported success without a predicted structure")
             return result
         except Exception as error:
-            self._unknown = RequestOutcomeUnknown(
+            unknown = RequestOutcomeUnknown(
                 f"RF3 request outcome unknown; not replayed: {error}",
                 request_id=request.request_id, generation=str(proc.pid),
             )
-            raise self._unknown from error
+            raise self._remember_unknown(unknown) from error
 
     def _stop_daemon(self) -> None:
         proc = self._proc
@@ -391,18 +450,46 @@ class RF3RunnerService:
         self._cleanup_pending = False
 
     def shutdown(self) -> None:
-        with self._lock:
-            self._stop_daemon()
+        errors: list[BaseException] = []
+        pool = getattr(self, "_pool", None)
+        if pool is not None:
+            try:
+                pool.close(wait=True)
+            except BaseException as error:
+                errors.append(error)
+            errors.extend(getattr(self, "_pool_cleanup_errors", ()))
+        try:
+            with self._lock:
+                self._stop_daemon()
+        except BaseException as error:
+            errors.append(error)
+        if errors:
+            details = "; ".join(f"{type(error).__name__}: {error}" for error in errors)
+            raise RuntimeError(f"RF3 runner cleanup failed: {details}") from errors[0]
 
     def submit(self, request: RF3RunnerRequest) -> RF3RunnerResponse:
-        if self._unknown is not None:
-            raise self._unknown
+        """Submit one request, using isolated multi-slot workers when enabled."""
+        unknown = self._unknown_outcome()
+        if unknown is not None:
+            raise unknown
+        if self.workers_per_gpu > 1:
+            try:
+                return self._get_pool().evaluate(request)
+            except RequestOutcomeUnknown as error:
+                raise self._remember_unknown(error)
+        return self._submit_single(request)
+
+    def _submit_single(self, request: RF3RunnerRequest) -> RF3RunnerResponse:
+        unknown = self._unknown_outcome()
+        if unknown is not None:
+            raise unknown
         output_dir = Path(request.output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         try:
             if self.python_bin is not None:
-                with self._lock:
-                    return self._submit_via_daemon(request)
+                with stage_span("evaluator", "queue_wait", backend="RF3RunnerService"):
+                    with self._lock:
+                        return self._submit_via_daemon(request)
 
             with self._lock:
                 cached = self._get_engine(request.rf3_overrides)

@@ -6,10 +6,12 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 
 from astrolabe.evaluators.mol1_contract import (
     SOURCE_COMMIT, checkpoint_paths, configuration_errors, local_assets, selected_model,
 )
+from astrolabe.evaluators.worker_pool import GpuEvaluatorPool, resolve_workers_per_gpu
 
 
 class Mol1Runner:
@@ -21,6 +23,30 @@ class Mol1Runner:
         self._frozen_settings = None
         self._cleanup_pending = False
         self._request_failure = None
+        # Opt-in multi-slot execution; default one worker is unchanged.
+        self._workers_per_gpu = resolve_workers_per_gpu(None)
+        self._pool: GpuEvaluatorPool | None = None
+        self._pool_lock = threading.Lock()
+
+    def _clone(self) -> "Mol1Runner":
+        clone = type(self)(deepcopy(self.settings), constraint_hint=self._constraint_hint)
+        clone._workers_per_gpu = 1
+        return clone
+
+    def _get_pool(self) -> GpuEvaluatorPool:
+        with self._pool_lock:
+            if self._pool is None:
+                self._pool = GpuEvaluatorPool(
+                    worker_factory=lambda _index, _device: self._clone(),
+                    workers_per_gpu=self._workers_per_gpu,
+                    backend="mol1",
+                    lazy_init=True,
+                    invoke=lambda worker, request: worker.run_inference(
+                        input_json=request[0], out_dir=request[1],
+                    ),
+                    worker_closer=lambda worker: worker.shutdown(),
+                )
+            return self._pool
 
     @classmethod
     def from_config(cls, conf, *, constraint_hint=False):
@@ -99,6 +125,7 @@ class Mol1Runner:
                     python_bin=settings["python_bin"], cwd=source, env=env,
                     request_timeout=settings.get("timeout_seconds"), startup_timeout=600,
                     poolable=False,
+                    workers_per_gpu=1,
                 )
             except BaseException as error:
                 # Construction can leave failed cleanup in the native owner scope.
@@ -109,6 +136,11 @@ class Mol1Runner:
         return self._client
 
     def run_inference(self, *, input_json, out_dir):
+        if self._workers_per_gpu > 1:
+            return self._get_pool().evaluate((input_json, out_dir))
+        return self._run_inference_single(input_json=input_json, out_dir=out_dir)
+
+    def _run_inference_single(self, *, input_json, out_dir):
         jobs = json.loads(Path(input_json).read_text())
         if not isinstance(jobs, list) or len(jobs) != 1:
             raise ValueError("Mol-1 native request requires exactly one job")
@@ -120,8 +152,13 @@ class Mol1Runner:
         try:
             # No local retry or exception conversion: retain the native outcome.
             reply = client.request({"input_json": str(Path(input_json).resolve()), "out_dir": str(target.resolve())})
-            if reply != {"output_dir": str(target.resolve()), "job": job["name"], "modelSeeds": job["modelSeeds"],
-                         "model_name": self._owned_settings["model_name"]}:
+            expected = {"output_dir": str(target.resolve()), "job": job["name"],
+                        "modelSeeds": job["modelSeeds"],
+                        "model_name": self._owned_settings["model_name"]}
+            # ``deep_profile`` is optional non-scientific daemon metadata.
+            if (not isinstance(reply, dict)
+                    or any(reply.get(key) != value for key, value in expected.items())
+                    or set(reply) - set(expected) - {"deep_profile"}):
                 from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 
                 raise RequestOutcomeUnknown("Mol-1 returned mismatched output identity; native request must not be replayed")
@@ -131,6 +168,10 @@ class Mol1Runner:
         return target
 
     def shutdown(self):
+        with self._pool_lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.close(wait=True)
         if self._client is None:
             return
         self._cleanup_pending = True

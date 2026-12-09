@@ -22,7 +22,14 @@ from astrolabe.core.chain_resolution import chain_ids_for_oligo
 from astrolabe.core.cyclization import build_cyclic_offset_matrix
 from astrolabe.core.evaluation_conditions import AF2InitialGuess, CoreFeature, CyclicEncoding
 from astrolabe.core.folding_input import CoreInput
+from astrolabe.core.msa_utils import parse_a3m_sequences
 from astrolabe.core.protomer_config_parser import ProtomerTypes
+from astrolabe.evaluators.async_io import get_default_writer, wait_for_path
+from astrolabe.evaluators.preparation_cache import (
+    PreparationCache,
+    diff_same_length_sequences,
+    preparation_reuse_enabled,
+)
 from astrolabe.evaluators.runtime_stages import local_evaluator_guard
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import (
@@ -33,13 +40,48 @@ from astrolabe.evaluators.structure_output import project_structure, structure_d
 from astrolabe.evaluators.utils import shutdown_model_handles
 from astrolabe.evaluators.scores import OverallScores, PerResidueScores, ResiduePairScores, ScoreArtifacts, Scores
 from astrolabe.evaluators.wrappers.alphafold import (
+    _make_msa_features_from_homology,
+    _make_template_features_from_af3,
     make_AF2_features,
     make_AFM_features,
 )
-from astrolabe.profiling import span
 from astrolabe.utils.constant import DEFAULT_SEEDS
 
 logger = logging.getLogger(__name__)
+
+
+def _replace_a3m_query(sequence: str, msa_text: str | None) -> str | None:
+    if not msa_text:
+        return msa_text
+    records = parse_a3m_sequences(msa_text)
+    if not records or records[0][1] == sequence:
+        return msa_text
+    lines = msa_text.splitlines()
+    first_header = next(
+        (index for index, line in enumerate(lines) if line.lstrip().startswith(">")),
+        None,
+    )
+    if first_header is None:
+        return msa_text
+    next_header = next(
+        (index for index in range(first_header + 1, len(lines))
+         if lines[index].lstrip().startswith(">")),
+        len(lines),
+    )
+    rebuilt = lines[:first_header + 1] + [sequence] + lines[next_header:]
+    return "\n".join(rebuilt) + ("\n" if msa_text.endswith("\n") else "")
+
+
+def _af2_template_signature(chain) -> tuple:
+    """Stable identity for a chain's templates, independent of query residues."""
+    rows = []
+    for template in getattr(chain, "templates", None) or ():
+        mapping = getattr(template, "query_to_template_map", None) or {}
+        rows.append((
+            getattr(template, "mmcif", None) or getattr(template, "pdb", None) or "",
+            tuple(sorted((int(k), int(v)) for k, v in dict(mapping).items())),
+        ))
+    return tuple(rows)
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _AF2Input(CoreInput):
@@ -108,6 +150,22 @@ class AlphaFold2Evaluator(Evaluator):
         self._inputs: Dict[str, Any] = {}
         self._core_positions: dict[str, np.ndarray] = {}
         self._core_chain_order: dict[str, tuple[str, ...]] = {}
+        # Same-length mutation reuse: MSA/template feature arrays are invariant
+        # while chain identity, lengths and static configuration are unchanged.
+        self._preparation_cache = PreparationCache(max_entries=64, max_bytes=64 * 1024 * 1024)
+        self._template_feature_cache = PreparationCache(max_entries=256, max_bytes=128 * 1024 * 1024)
+        self._same_length_snapshot: dict[str, dict[str, Any]] = {}
+        self._reuse_hits = 0
+        self._reuse_invalidations = 0
+
+    def preparation_cache_stats(self):
+        return {
+            "enabled": preparation_reuse_enabled(),
+            "preparation": self._preparation_cache.stats(),
+            "template_features": self._template_feature_cache.stats(),
+            "same_length_hits": self._reuse_hits,
+            "invalidations": self._reuse_invalidations,
+        }
 
     @staticmethod
     def _as_projected_input(fold):
@@ -167,12 +225,11 @@ class AlphaFold2Evaluator(Evaluator):
 
     def _evaluate_core_projected(self, inputs, runtime_config):
         with self._evaluation_lock:
-            backend = type(self).__name__
-            with span("evaluator.prepare_input", backend=backend):
+            with self._stage_span("prepare"):
                 self._prepare_input(inputs, runtime_config, core=True)
-            with span("evaluator.run_host", backend=backend):
+            with self._stage_span("infer"):
                 outputs = self.run_function(inputs)
-            with span("evaluator.prepare_output", backend=backend):
+            with self._stage_span("postprocess"):
                 root = self.output_dir or (Path(resolve_runtime_context().runtime_resources.out_dir) / "alphafold2")
                 root.mkdir(parents=True, exist_ok=True)
                 archive = Path(mkdtemp(prefix="core-", dir=root))
@@ -834,6 +891,8 @@ class AlphaFold2Evaluator(Evaluator):
         oligo_name: str | None = None,
         initial_guess_templates: dict[str, dict[str, np.ndarray]] | None = None,
         native_chain_ids: dict[int, str] | None = None,
+        msa_features_by_chain: dict[str, dict[str, np.ndarray]] | None = None,
+        template_features_by_chain: dict[str, dict[str, np.ndarray]] | None = None,
     ):
         """Construct AlphaFold2 features using the official helpers."""
         protein_chains = [chain for chain in input_obj.protein_chains]
@@ -871,6 +930,12 @@ class AlphaFold2Evaluator(Evaluator):
                 }
                 if not templates and str(chain.id) in initial_guess_templates:
                     chain_data["template_features"] = initial_guess_templates[str(chain.id)]
+                # Reused arrays must win over recomputation inside the wrapper;
+                # keys are only supplied when they are provably invariant.
+                if template_features_by_chain and str(chain.id) in template_features_by_chain:
+                    chain_data["template_features"] = template_features_by_chain[str(chain.id)]
+                if msa_features_by_chain and str(chain.id) in msa_features_by_chain:
+                    chain_data["msa_features"] = msa_features_by_chain[str(chain.id)]
                 chain_homology[chain.id] = chain_data
             pair_and_merge_fn = getattr(runner, "pair_and_merge", None)
             if pair_and_merge_fn is None:
@@ -1044,6 +1109,58 @@ class AlphaFold2Evaluator(Evaluator):
                 if typed_guess.template_features:
                     templates = prepared_guess
             native_chain_ids = {} if core and runner.multimer_mode else None
+            # Same-length mutation reuse: only reuse when chain order, lengths,
+            # runner/config identity and template/cyclic configuration are
+            # unchanged. Any length/topology change strictly invalidates.
+            seq_map = {chain.id: chain.sequence for chain in ordered_chains}
+            static_signature = (
+                tuple(chain.id for chain in ordered_chains),
+                tuple(len(chain.sequence) for chain in ordered_chains),
+                id(runner),
+                bool(typed_guess is not None),
+                tuple(_af2_template_signature(chain) for chain in ordered_chains),
+                tuple(getattr(input_obj, "cyclic_chain_ids", ()) or ()),
+                tuple(getattr(input_obj, "cyclic_relative_patches", ()) or ()),
+                bool(core),
+            )
+            previous = self._same_length_snapshot.get(oligo_name)
+            diff = (
+                diff_same_length_sequences(previous["seq_map"], seq_map)
+                if previous is not None and previous["static"] == static_signature
+                else None
+            )
+            reuse = diff is not None and preparation_reuse_enabled()
+            if previous is not None and not reuse:
+                self._reuse_invalidations += 1
+            elif diff is not None and not diff.is_identical:
+                self._reuse_hits += 1
+            msa_features_by_chain: dict[str, Any] = {}
+            template_features_by_chain: dict[str, Any] = {}
+            if getattr(runner, "multimer_mode", False):
+                for chain in ordered_chains:
+                    unpaired = getattr(chain, "unpaired_msa", None) or ""
+                    paired = getattr(chain, "paired_msa", None) or ""
+                    template_key = (str(chain.id), len(chain.sequence), _af2_template_signature(chain))
+                    if reuse:
+                        cached_template = self._template_feature_cache.get(template_key)
+                        if cached_template is not None:
+                            template_features_by_chain[chain.id] = cached_template
+                    if chain.id not in msa_features_by_chain and (unpaired or paired):
+                        computed_msa = _make_msa_features_from_homology(
+                            chain.sequence, {
+                                "unpaired_msa": _replace_a3m_query(chain.sequence, unpaired),
+                                "paired_msa": _replace_a3m_query(chain.sequence, paired),
+                            },
+                        )
+                        if computed_msa is not None:
+                            msa_features_by_chain[chain.id] = computed_msa
+                    if chain.id not in template_features_by_chain and getattr(chain, "templates", None):
+                        computed_template = _make_template_features_from_af3(
+                            chain.sequence, chain.templates,
+                        )
+                        if computed_template is not None:
+                            self._template_feature_cache.put(template_key, computed_template)
+                            template_features_by_chain[chain.id] = computed_template
             feature_dict, is_multimer = self._build_feature_dict(
                 input_obj,
                 runner,
@@ -1051,7 +1168,13 @@ class AlphaFold2Evaluator(Evaluator):
                 oligo_name=oligo_name,
                 initial_guess_templates=templates,
                 native_chain_ids=native_chain_ids,
+                msa_features_by_chain=msa_features_by_chain,
+                template_features_by_chain=template_features_by_chain,
             )
+            self._same_length_snapshot[oligo_name] = {
+                "seq_map": dict(seq_map),
+                "static": static_signature,
+            }
             if native_chain_ids is not None:
                 chains_by_id = {chain.id: chain for chain in ordered_chains}
                 native_ids = np.asarray(feature_dict["asym_id"]).reshape(-1)
@@ -1139,136 +1262,138 @@ class AlphaFold2Evaluator(Evaluator):
     @local_evaluator_guard("alphafold2", "model_runners")
     def run_function(self, input_feat):
         """Execute AlphaFold2 inference for each oligomer."""
-        outputs = {}
+        names = list(input_feat.keys())
+        results = self._map_concurrent(
+            self._predict_oligo, names, workers_per_gpu=1,
+        )
+        return dict(zip(names, results, strict=True))
 
-        for oligo_name in input_feat.keys():
-            runner = self.model_runners[oligo_name]
-            initial_guess_cfg = self._resolve_initial_guess_cfg(runner, oligo_name)
-            seeds = self._seeds[oligo_name]
-            raw_features = self._raw_features[oligo_name]
-            is_multimer = self._is_multimer[oligo_name]
-            remove_leading_dim = not getattr(runner, "multimer_mode", False)
+    def _predict_oligo(self, oligo_name):
+        runner = self.model_runners[oligo_name]
+        initial_guess_cfg = self._resolve_initial_guess_cfg(runner, oligo_name)
+        seeds = self._seeds[oligo_name]
+        raw_features = self._raw_features[oligo_name]
+        is_multimer = self._is_multimer[oligo_name]
+        remove_leading_dim = not getattr(runner, "multimer_mode", False)
 
-            per_seed_results = []
-            for seed in seeds:
-                processed_features = runner.process_features(
-                    deepcopy(raw_features), random_seed=seed
+        per_seed_results = []
+        for seed in seeds:
+            processed_features = runner.process_features(
+                deepcopy(raw_features), random_seed=seed
+            )
+            self._maybe_add_multichain_residue_index_offsets(
+                processed_features,
+                input_obj=self._inputs[oligo_name],
+                multimer_mode=is_multimer,
+                oligo_name=oligo_name,
+            )
+            self._maybe_add_query_residue_index_jumps(
+                processed_features,
+                cfg=initial_guess_cfg,
+                oligo_name=oligo_name,
+                input_obj=self._inputs[oligo_name],
+            )
+            chain_order = self._core_chain_order.get(oligo_name)
+            if chain_order is not None and is_multimer and not np.array_equal(
+                processed_features["asym_id"], raw_features["asym_id"],
+            ):
+                raise ValueError("AF2 feature processing changed merged asym_id")
+            input_obj = self._inputs[oligo_name]
+            self._maybe_add_cyclic_offset(processed_features, input_obj, chain_order=chain_order)
+            typed_guess = getattr(input_obj, "initial_guess", None)
+            required_features = ()
+            if typed_guess is None:
+                self._maybe_add_initial_guess(
+                    processed_features, cfg=initial_guess_cfg,
+                    oligo_name=oligo_name, input_obj=input_obj,
                 )
-                self._maybe_add_multichain_residue_index_offsets(
-                    processed_features,
-                    input_obj=self._inputs[oligo_name],
-                    multimer_mode=is_multimer,
-                    oligo_name=oligo_name,
-                )
-                self._maybe_add_query_residue_index_jumps(
-                    processed_features,
-                    cfg=initial_guess_cfg,
-                    oligo_name=oligo_name,
-                    input_obj=self._inputs[oligo_name],
-                )
-                chain_order = self._core_chain_order.get(oligo_name)
-                if chain_order is not None and is_multimer and not np.array_equal(
-                    processed_features["asym_id"], raw_features["asym_id"],
-                ):
-                    raise ValueError("AF2 feature processing changed merged asym_id")
-                input_obj = self._inputs[oligo_name]
-                self._maybe_add_cyclic_offset(processed_features, input_obj, chain_order=chain_order)
-                typed_guess = getattr(input_obj, "initial_guess", None)
-                required_features = ()
-                if typed_guess is None:
-                    self._maybe_add_initial_guess(
-                        processed_features, cfg=initial_guess_cfg,
-                        oligo_name=oligo_name, input_obj=input_obj,
+            else:
+                if typed_guess.initial_positions:
+                    processed_features["initial_prev_pos"] = self._core_positions[oligo_name].copy()
+                required_features += self._initial_guess_feature_names(typed_guess)
+            if chain_order is not None:
+                if "cyclic_offset" in processed_features:
+                    required_features += ("cyclic_offset",)
+                if any(chain.templates for chain in input_obj.protein_chains):
+                    required_features += ("template_all_atom_positions",)
+            from astrolabe.evaluators.af2_stages import staged_predict
+
+            prediction = staged_predict(
+                runner, processed_features, random_seed=seed, required_features=required_features,
+            )
+            b_factors = np.tile(
+                prediction["plddt"][:, None],
+                (1, protein.residue_constants.atom_type_num),
+            )
+            predicted_protein = protein.from_prediction(
+                features=processed_features,
+                result=prediction,
+                b_factors=b_factors,
+                remove_leading_feature_dimension=remove_leading_dim,
+            )
+            chain_index = (
+                np.asarray(predicted_protein.chain_index)
+                .reshape(-1)
+                .astype(np.int32, copy=False)
+            )
+            if chain_index.size > 0:
+                chain_index = chain_index - chain_index.min()
+            predicted_protein = protein.Protein(
+                atom_positions=predicted_protein.atom_positions,
+                atom_mask=predicted_protein.atom_mask,
+                aatype=np.asarray(predicted_protein.aatype).reshape(-1),
+                residue_index=np.asarray(predicted_protein.residue_index)
+                .reshape(-1)
+                .astype(np.int32, copy=False),
+                chain_index=chain_index,
+                b_factors=predicted_protein.b_factors,
+            )
+            if (
+                not getattr(runner, "multimer_mode", False)
+                and self._inputs
+                and len(self._inputs[oligo_name].chains) > 1
+            ):
+                seq_lengths = [
+                    len(chain.sequence)
+                    for chain in self._inputs[oligo_name].chains
+                    if hasattr(chain, "sequence")
+                ]
+                total_len = sum(seq_lengths)
+                if total_len == predicted_protein.chain_index.shape[0]:
+                    new_chain_index = np.zeros_like(
+                        predicted_protein.chain_index, dtype=np.int32
                     )
-                else:
-                    if typed_guess.initial_positions:
-                        processed_features["initial_prev_pos"] = self._core_positions[oligo_name].copy()
-                    required_features += self._initial_guess_feature_names(typed_guess)
-                if chain_order is not None:
-                    if "cyclic_offset" in processed_features:
-                        required_features += ("cyclic_offset",)
-                    if any(chain.templates for chain in input_obj.protein_chains):
-                        required_features += ("template_all_atom_positions",)
-                from astrolabe.evaluators.af2_stages import staged_predict
-
-                prediction = staged_predict(
-                    runner, processed_features, random_seed=seed, required_features=required_features,
-                )
-                b_factors = np.tile(
-                    prediction["plddt"][:, None],
-                    (1, protein.residue_constants.atom_type_num),
-                )
-                predicted_protein = protein.from_prediction(
-                    features=processed_features,
-                    result=prediction,
-                    b_factors=b_factors,
-                    remove_leading_feature_dimension=remove_leading_dim,
-                )
-                chain_index = (
-                    np.asarray(predicted_protein.chain_index)
-                    .reshape(-1)
-                    .astype(np.int32, copy=False)
-                )
-                if chain_index.size > 0:
-                    chain_index = chain_index - chain_index.min()
-                predicted_protein = protein.Protein(
-                    atom_positions=predicted_protein.atom_positions,
-                    atom_mask=predicted_protein.atom_mask,
-                    aatype=np.asarray(predicted_protein.aatype).reshape(-1),
-                    residue_index=np.asarray(predicted_protein.residue_index)
-                    .reshape(-1)
-                    .astype(np.int32, copy=False),
-                    chain_index=chain_index,
-                    b_factors=predicted_protein.b_factors,
-                )
-                if (
-                    not getattr(runner, "multimer_mode", False)
-                    and self._inputs
-                    and len(self._inputs[oligo_name].chains) > 1
-                ):
-                    seq_lengths = [
-                        len(chain.sequence)
-                        for chain in self._inputs[oligo_name].chains
-                        if hasattr(chain, "sequence")
-                    ]
-                    total_len = sum(seq_lengths)
-                    if total_len == predicted_protein.chain_index.shape[0]:
-                        new_chain_index = np.zeros_like(
-                            predicted_protein.chain_index, dtype=np.int32
+                    new_residue_index = np.zeros_like(
+                        predicted_protein.residue_index, dtype=np.int32
+                    )
+                    start = 0
+                    for chain_idx, chain_len in enumerate(seq_lengths):
+                        end = start + chain_len
+                        new_chain_index[start:end] = chain_idx
+                        new_residue_index[start:end] = np.arange(
+                            1, chain_len + 1, dtype=np.int32
                         )
-                        new_residue_index = np.zeros_like(
-                            predicted_protein.residue_index, dtype=np.int32
-                        )
-                        start = 0
-                        for chain_idx, chain_len in enumerate(seq_lengths):
-                            end = start + chain_len
-                            new_chain_index[start:end] = chain_idx
-                            new_residue_index[start:end] = np.arange(
-                                1, chain_len + 1, dtype=np.int32
-                            )
-                            start = end
-                        predicted_protein = protein.Protein(
-                            atom_positions=predicted_protein.atom_positions,
-                            atom_mask=predicted_protein.atom_mask,
-                            aatype=predicted_protein.aatype,
-                            residue_index=new_residue_index,
-                            chain_index=new_chain_index,
-                            b_factors=predicted_protein.b_factors,
-                        )
+                        start = end
+                    predicted_protein = protein.Protein(
+                        atom_positions=predicted_protein.atom_positions,
+                        atom_mask=predicted_protein.atom_mask,
+                        aatype=predicted_protein.aatype,
+                        residue_index=new_residue_index,
+                        chain_index=new_chain_index,
+                        b_factors=predicted_protein.b_factors,
+                    )
 
-                predicted_protein = self._apply_plddt_to_b_factors(
-                    predicted_protein, prediction
-                )
-                per_seed_results.append(
-                    {
-                        "seed": seed,
-                        "prediction": prediction,
-                        "protein": predicted_protein,
-                    }
-                )
-            outputs[oligo_name] = per_seed_results
-
-        return outputs
+            predicted_protein = self._apply_plddt_to_b_factors(
+                predicted_protein, prediction
+            )
+            per_seed_results.append(
+                {
+                    "seed": seed,
+                    "prediction": prediction,
+                    "protein": predicted_protein,
+                }
+            )
+        return per_seed_results
 
     def _core_multimer_pdb_protein(self, state, fold, prot):
         """Project verified native asym IDs to physical PDB labels, without moving rows."""
@@ -1375,8 +1500,9 @@ class AlphaFold2Evaluator(Evaluator):
             writer_protein = best_result["protein"]
             if archive is not None and self._is_multimer.get(oligo_name):
                 writer_protein = self._core_multimer_pdb_protein(oligo_name, inputs[oligo_name], writer_protein)
-            with open(pdb_path, "w") as handle:
-                handle.write(protein.to_pdb(writer_protein))
+            with self._stage_span("write_io"):
+                get_default_writer().write_text(pdb_path, protein.to_pdb(writer_protein))
+                wait_for_path(pdb_path)
             if archive is None:
                 project_structure(pdb_path, runtime_ctx.runtime_resources.out_dir, alias)
             else:
@@ -1388,11 +1514,14 @@ class AlphaFold2Evaluator(Evaluator):
                     for chain_id in chain_order for position in range(1, lengths[chain_id] + 1)
                 ))
                 chain_axis = Axis("chain", tuple(CoordinateLabel(chain_id) for chain_id in chain_order))
-                samples = tuple(
-                    _af2_sample(index, result, pdb_path if index == selected_index else None,
-                                residue_axis, chain_axis)
-                    for index, result in enumerate(per_seed_results)
-                )
+                samples = tuple(self._parallel_map(
+                    lambda item: _af2_sample(
+                        item[0], item[1],
+                        pdb_path if item[0] == selected_index else None,
+                        residue_axis, chain_axis,
+                    ),
+                    list(enumerate(per_seed_results)),
+                ))
                 states.append(StatePrediction(oligo_name, samples, samples[selected_index].key))
             complex_paths[oligo_name] = pdb_path
 

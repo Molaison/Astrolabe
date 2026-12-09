@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import dataclasses
 import functools
+import io
 import itertools
 import logging
 import os
@@ -14,6 +15,12 @@ import typing
 import uuid
 from collections import Counter, defaultdict
 from typing import Sequence, Callable
+
+from astrolabe.evaluators.async_io import (
+    get_default_writer,
+    parallel_map_ordered,
+    wait_for_path,
+)
 
 import haiku as hk
 import jax
@@ -647,93 +654,92 @@ def calculate_mean_lis(transformed_pae, subunit_number):
     return mean_lis_matrix
 
 
+_PER_STR_SCORE_INDICATORS = (
+    "ranking_score",
+    "fraction_disordered",
+    "predicted_tm_score",
+    "predicted_distance_error",
+    "interface_predicted_tm_score",
+    "ptm",
+    "iptm",
+    "actifptm",
+    "ptm_iptm_average",
+    "ranking_confidence",
+    "ranking_confidence_pae",
+)
+
+_CHAIN_PAIR_SCORE_INDICATORS = (
+    "chain_ptm",
+    "chain_iptm",
+    "chain_pair_pde_mean",
+    "chain_pair_pde_min",
+    "chain_pair_pae_min",
+    "chain_pair_iptm",
+    "chain_pair_lis",
+    "chain_pair_contact_lis",
+    "chain_pair_actifptm",
+)
+
+_INTER_O_CROSS_SCORE_INDICATORS = (
+    "intra_chain_single_pde",
+    "cross_chain_single_pde",
+    "pae_ichain",
+    "pae_xchain",
+    "iptm_ichain",
+    "iptm_xchain",
+)
+
+
+def _af3_sample_scores(infer_rslt):
+    """Score one independent native sample (safe for concurrent execution)."""
+    metadata = infer_rslt.metadata
+    predicted_structure = infer_rslt.predicted_structure
+    # AlphaFold3 stores per-chain summary arrays under `iptm_ichain`/`iptm_xchain`
+    # (see vendor `StructureConfidenceSummary.from_inference_result`). Expose them
+    # using the more descriptive `chain_ptm`/`chain_iptm` keys used elsewhere in
+    # this codebase (e.g. binder_ptm/binder_iptm losses).
+    if "chain_ptm" not in metadata and "iptm_ichain" in metadata:
+        metadata["chain_ptm"] = metadata["iptm_ichain"]
+    if "chain_iptm" not in metadata and "iptm_xchain" in metadata:
+        metadata["chain_iptm"] = metadata["iptm_xchain"]
+    take_scores = lambda name, data: {
+        key: value for key, value in data.items() if key in name
+    }
+    chain_pair_lis, chain_pair_contact_lis = get_LIS_scores(infer_rslt)
+    infer_rslt.metadata["chain_pair_lis"] = chain_pair_lis
+    infer_rslt.metadata["chain_pair_contact_lis"] = chain_pair_contact_lis
+    chain_plddt = extract_plddt(
+        predicted_structure.chain_id,
+        predicted_structure.res_auth_seq_id,
+        predicted_structure.atom_b_factor,
+    )
+    return {
+        "per_str_scores": take_scores(_PER_STR_SCORE_INDICATORS, metadata),
+        "chain_pair_scores": take_scores(_CHAIN_PAIR_SCORE_INDICATORS, metadata),
+        "inter_o_cross_scores": take_scores(_INTER_O_CROSS_SCORE_INDICATORS, metadata),
+        "per_res_scores": {
+            "per_res_plddt": list(itertools.chain.from_iterable(chain_plddt.values())),
+            "per_chain_plddt": chain_plddt,
+        },
+    }
+
+
 def get_af3_scores(all_inference_results):
     # only take the inference result of first seeds
 
     # to be moved into process_output
     all_inference_results = all_inference_results[0]
-    result_scores = defaultdict(list)
-    for infer_rslt in all_inference_results.inference_results:
-        # iter scores by all_inference_results.inference_results[0].metadata['token_res_ids']
-        metadata = infer_rslt.metadata
-        predicted_structure = infer_rslt.predicted_structure
-        # AlphaFold3 stores per-chain summary arrays under `iptm_ichain`/`iptm_xchain`
-        # (see vendor `StructureConfidenceSummary.from_inference_result`). Expose them
-        # using the more descriptive `chain_ptm`/`chain_iptm` keys used elsewhere in
-        # this codebase (e.g. binder_ptm/binder_iptm losses).
-        if "chain_ptm" not in metadata and "iptm_ichain" in metadata:
-            metadata["chain_ptm"] = metadata["iptm_ichain"]
-        if "chain_iptm" not in metadata and "iptm_xchain" in metadata:
-            metadata["chain_iptm"] = metadata["iptm_xchain"]
-        take_scores = lambda name, data: {
-            key: value for key, value in data.items() if key in name
-        }
-        per_str_scores_indicators = (
-            "ranking_score",
-            "fraction_disordered",
-            "predicted_tm_score",
-            "predicted_distance_error",
-            "interface_predicted_tm_score",
-            "ptm",
-            "iptm",
-            "actifptm",
-            "ptm_iptm_average",
-            "ranking_confidence",
-            "ranking_confidence_pae",
-        )
-
-        chain_pair_scores_indicators = (
-            "chain_ptm",
-            "chain_iptm",
-            "chain_pair_pde_mean",
-            "chain_pair_pde_min",
-            "chain_pair_pae_min",
-            "chain_pair_iptm",
-            "chain_pair_lis",
-            "chain_pair_contact_lis",
-            "chain_pair_actifptm",
-        )
-
-        inter_o_cross_scores_indicators = (
-            "intra_chain_single_pde",
-            "cross_chain_single_pde",
-            "pae_ichain",
-            "pae_xchain",
-            "iptm_ichain",
-            "iptm_xchain",
-        )
-        chain_pair_lis, chain_pair_contact_lis = get_LIS_scores(infer_rslt)
-        infer_rslt.metadata["chain_pair_lis"] = chain_pair_lis
-        infer_rslt.metadata["chain_pair_contact_lis"] = chain_pair_contact_lis
-        result_scores["per_str_scores"].append(
-            take_scores(per_str_scores_indicators, metadata)
-        )
-        result_scores["chain_pair_scores"].append(
-            take_scores(chain_pair_scores_indicators, metadata)
-        )
-        result_scores["inter_o_cross_scores"].append(
-            take_scores(inter_o_cross_scores_indicators, metadata)
-        )
-        chain_plddt = extract_plddt(
-            predicted_structure.chain_id,
-            predicted_structure.res_auth_seq_id,
-            predicted_structure.atom_b_factor,
-        )
-        result_scores["per_res_scores"].append({
-            "per_res_plddt": list(itertools.chain.from_iterable(chain_plddt.values())),
-            "per_chain_plddt": chain_plddt,
-        })
-
+    # Samples are independent; parallel_map_ordered keeps native sample order
+    # and propagates the lowest-index failure deterministically.
+    per_sample = parallel_map_ordered(
+        _af3_sample_scores, list(all_inference_results.inference_results)
+    )
     fmt_result_scores = {}
-
-    for score_name, score_ls in result_scores.items():
-        fmt_result_scores[score_name] = {}
-        for score in score_ls:
+    for sample in per_sample:
+        for score_name, score in sample.items():
+            bucket = fmt_result_scores.setdefault(score_name, {})
             for key, value in score.items():
-                if key not in fmt_result_scores[score_name]:
-                    fmt_result_scores[score_name][key] = []
-                fmt_result_scores[score_name][key].append(value)
-
+                bucket.setdefault(key, []).append(value)
     return fmt_result_scores
     # input_chains = all_inference_results.full_fold_input.chains
     # chain_ids = np.array([chain.id for chain in input_chains])
@@ -848,6 +854,8 @@ def write_outputs(
     output_terms = ""
 
     os.makedirs(output_dir, exist_ok=True)
+    artifact_writer = get_default_writer()
+    pending_paths = []
     for results_for_seed in all_inference_results:
         seed = results_for_seed.seed
         for sample_idx, result in enumerate(results_for_seed.inference_results):
@@ -858,12 +866,16 @@ def write_outputs(
                 )
                 os.makedirs(sample_dir, exist_ok=True)
                 sample_name = f"{job_name}_seed-{seed}_sample-{sample_idx}"
-                post_processing.write_output(
+                sample_path = pathlib.Path(sample_dir) / f"{sample_name}_model.cif"
+                artifact_writer.submit(
+                    post_processing.write_output,
                     inference_result=result,
                     output_dir=sample_dir,
                     name=sample_name,
+                    path=sample_path,
                 )
-                sample_paths[key] = pathlib.Path(sample_dir) / f"{sample_name}_model.cif"
+                sample_paths[key] = sample_path
+                pending_paths.append(sample_path)
             ranking_score = float(result.metadata["ranking_score"])
             ranking_scores.append((seed, sample_idx, ranking_score))
             if max_ranking_score is None or ranking_score > max_ranking_score:
@@ -872,18 +884,27 @@ def write_outputs(
                 selected = key
 
     if max_ranking_result is not None:  # True iff ranking_scores non-empty.
-        post_processing.write_output(
+        selected_path = pathlib.Path(output_dir) / f"{job_name}_model.cif"
+        artifact_writer.submit(
+            post_processing.write_output,
             inference_result=max_ranking_result,
             output_dir=output_dir,
             # The output terms of use are the same for all seeds/samples.
             terms_of_use=output_terms,
             name=job_name,
+            path=selected_path,
         )
-        sample_paths.setdefault(selected, pathlib.Path(output_dir) / f"{job_name}_model.cif")
+        sample_paths.setdefault(selected, selected_path)
+        pending_paths.append(selected_path)
         # Save csv of ranking scores with seeds and sample indices, to allow easier
         # comparison of ranking scores across different runs.
-        with open(os.path.join(output_dir, "ranking_scores.csv"), "wt") as f:
-            writer = csv.writer(f)
-            writer.writerow(["seed", "sample", "ranking_score"])
-            writer.writerows(ranking_scores)
+        buffer = io.StringIO(newline="")
+        csv_writer = csv.writer(buffer)
+        csv_writer.writerow(["seed", "sample", "ranking_score"])
+        csv_writer.writerows(ranking_scores)
+        csv_path = pathlib.Path(output_dir) / "ranking_scores.csv"
+        artifact_writer.write_text(csv_path, buffer.getvalue())
+        pending_paths.append(csv_path)
+    # Callers immediately read the selected CIF and sample archive.
+    artifact_writer.wait_all(pending_paths)
     return AF3OutputArchive(selected, sample_paths)

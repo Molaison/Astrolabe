@@ -35,6 +35,8 @@ from astrolabe.design.store import BlobUnavailable, DataStore, DataclassCodec, d
 from astrolabe.design.types import Blob, Candidate, Chemical, Key, SequenceEntity, key_for
 from astrolabe.runtime.runtime_requirements import task_requirements
 from astrolabe.evaluators.aggregation import evaluator_aliases
+from astrolabe.evaluators.async_io import flush_default_writer
+from astrolabe.profiling.stages import stage_span
 
 
 LOGGER = logging.getLogger(__name__)
@@ -2885,10 +2887,13 @@ def _run_configured_refinement_locked(
                     )
                     if draw_limit < 1:
                         raise RuntimeError("branch policy requested a proposal beyond its configured quota")
-                    rejection = supply.stage_next(
-                        args, session.stage_manager, batch_scores, runtime_config,
-                        step=int(step), accepted_revision=int(parent_id), draw_limit=draw_limit,
-                    )
+                    with stage_span(
+                        "mutator", "propose", step=int(step), alias="proposal_batch",
+                    ):
+                        rejection = supply.stage_next(
+                            args, session.stage_manager, batch_scores, runtime_config,
+                            step=int(step), accepted_revision=int(parent_id), draw_limit=draw_limit,
+                        )
                     slot = runtime_config.get("proposal_supply_slot")
                     if slot is not None:
                         proposal_router.register(supply, slot["slot_id"])
@@ -2999,28 +3004,31 @@ def _run_configured_refinement_locked(
                     step=int(step),
                 )
                 proposal_evaluations_by_slot[slot["slot_id"]] = int(proposal_id)
-            return run_module.perform_evaluation(
-                args,
-                evaluator.value,
-                evaluation_runtime,
-                int(step),
-                list(assemblies),
-                loss_computer=session.loss_computer,
-                **_prediction_capture(
-                    search.prediction_artifact,
-                    data,
-                    (
-                        layout.dedup_structures_root
-                        if not retention_policy.keep_ephemeral_inputs
-                        else output / "frozen-af3"
+            with stage_span(
+                "controller", "step", step=int(step), alias="configured_refinement",
+            ):
+                return run_module.perform_evaluation(
+                    args,
+                    evaluator.value,
+                    evaluation_runtime,
+                    int(step),
+                    list(assemblies),
+                    loss_computer=session.loss_computer,
+                    **_prediction_capture(
+                        search.prediction_artifact,
+                        data,
+                        (
+                            layout.dedup_structures_root
+                            if not retention_policy.keep_ephemeral_inputs
+                            else output / "frozen-af3"
+                        ),
+                        confidence_request_id(proposal_id, candidate),
+                        frozen_plan,
+                        sample_plan,
+                        deduplicate_structures=not retention_policy.keep_ephemeral_inputs,
+                        sync_files=retention_policy.sync_worker_sidecars,
                     ),
-                    confidence_request_id(proposal_id, candidate),
-                    frozen_plan,
-                    sample_plan,
-                    deduplicate_structures=not retention_policy.keep_ephemeral_inputs,
-                    sync_files=retention_policy.sync_worker_sidecars,
-                ),
-            )
+                )
 
         def measure(
             candidate: Candidate,
@@ -3096,15 +3104,18 @@ def _run_configured_refinement_locked(
             encoding="utf-8",
         ) as journal:
             def event(kind: str, fields: Mapping[str, Any] | None = None) -> None:
-                journal.write(
-                    json.dumps(
-                        {"event": kind, **dict(fields or {})},
-                        sort_keys=True,
-                        allow_nan=False,
+                with stage_span(
+                    "controller", "checkpoint", alias="evaluation_journal",
+                ):
+                    journal.write(
+                        json.dumps(
+                            {"event": kind, **dict(fields or {})},
+                            sort_keys=True,
+                            allow_nan=False,
+                        )
+                        + "\n"
                     )
-                    + "\n"
-                )
-                journal.flush()
+                    journal.flush()
 
             try:
                 if not search.resume:
@@ -3381,6 +3392,9 @@ def _run_configured_refinement_locked(
                     raw_dir=getattr(args, "raw_model_results_dir", None),
                 )
                 _write_json(output / summary_path, summary)
+                # Synchronous archival barrier before the completion marker so
+                # a background write failure takes the search_failed path.
+                flush_default_writer()
                 if "search_completed" not in prior_events:
                     event(
                         "search_completed",
@@ -3416,6 +3430,9 @@ def _run_configured_refinement_locked(
                 event("search_failed", {"error": repr(error)})
                 raise
 
+        # Never advertise completion (or allow raw cleanup to delete evidence)
+        # until pending archival writes have been flushed successfully.
+        flush_default_writer()
         succeeded = True
         if not completed_existing:
             run_module._finish_run_provenance(args, "completed")
@@ -3444,7 +3461,14 @@ def _run_configured_refinement_locked(
                         if runtime is not None:
                             runtime.close()
                     finally:
-                        reset_runtime_context()
+                        try:
+                            # Surface a background archival write failure
+                            # synchronously, but never mask an exception that is
+                            # already unwinding (for example KeyboardInterrupt).
+                            from .native_flow import _flush_exit_barrier
+                            _flush_exit_barrier()
+                        finally:
+                            reset_runtime_context()
 
 
 __all__ = ["run_configured_refinement"]

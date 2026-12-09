@@ -4,6 +4,7 @@ from collections import defaultdict
 
 import numpy as np
 
+from astrolabe.evaluators.async_io import parallel_map_ordered
 from astrolabe.evaluators.contract import Axis, CoordinateLabel, Metric
 
 
@@ -85,3 +86,15 @@ def opendde_sample_metrics(path, full, chain_order):
         if frames.shape == token_asym.shape and np.isin(frames, (0, 1)).all():
             metrics.append(Metric("reference_frame_mask", frames.astype(bool), "boolean", (token_axis,)))
     return tuple(metrics), chain_axis
+
+
+def opendde_sample_metrics_batch(samples, chain_order, *, max_workers=None):
+    """Compute native sample metrics concurrently while preserving input order."""
+    return tuple(
+        parallel_map_ordered(
+            lambda item: opendde_sample_metrics(item[0], item[1], chain_order),
+            samples,
+            max_workers=max_workers,
+            preserve_context=False,
+        )
+    )

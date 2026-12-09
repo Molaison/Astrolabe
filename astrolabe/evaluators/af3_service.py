@@ -44,6 +44,56 @@ def load_service_config(path):
         "alphafold3", OmegaConf.to_container(config, resolve=True), path="alphafold3"))
 
 
+def service_workers_per_gpu(config) -> int:
+    """Resolve opt-in single-GPU slots from config or ``ASTROLABE_WORKERS_PER_GPU``."""
+    from astrolabe.evaluators.worker_pool import resolve_workers_per_gpu
+
+    raw = config.get("workers_per_gpu") if hasattr(config, "get") else None
+    return resolve_workers_per_gpu(raw)
+
+
+def pooled_service_handler(handler, *, workers_per_gpu, worker_factory, device="cuda:0"):
+    """Bind an opt-in multi-slot :class:`GpuEvaluatorPool` in front of a handler.
+
+    ``workers_per_gpu=1`` returns the original handler unchanged. With more
+    slots the service stops holding its single-GPU lock (``request_local_rng``)
+    and dispatches each request onto an independent slot worker.
+    """
+    if workers_per_gpu <= 1:
+        return handler
+    if getattr(handler, "request_local_rng", None) is not True:
+        raise ValueError(
+            "AF3 multi-slot service requires an owner with request_local_rng=True"
+        )
+    from astrolabe.evaluators.worker_pool import GpuEvaluatorPool
+
+    pool = GpuEvaluatorPool(
+        worker_factory=worker_factory,
+        workers_per_gpu=workers_per_gpu,
+        device=device,
+        lazy_init=True,
+        worker_closer=lambda worker: getattr(worker, "close", lambda: None)(),
+    )
+
+    def predict(request):
+        return pool.evaluate(request)
+
+    predict.request_local_rng = True
+    for attribute in ("describe_snapshot", "adaptive_control", "opaque_proxy"):
+        if hasattr(handler, attribute):
+            setattr(predict, attribute, getattr(handler, attribute))
+    predict.close = pool.close
+    return predict
+
+
+def _slot_zero_worker(base_handler):
+    def slot_zero(request):
+        return base_handler(request)
+
+    slot_zero.close = lambda: None
+    return slot_zero
+
+
 def inference_handler(runner, config, *, device_kernel=None):
     """Adopt a ready runner using the same stages as the native daemon."""
     from astrolabe.runtime.evaluation import adaptive_settings, require_private_evaluator_owner
@@ -143,6 +193,11 @@ def main(argv=None):
     from astrolabe.runtime.evaluation import adaptive_settings, require_private_evaluator_owner
     adaptive = adaptive_settings(config.get("_service_adaptive"))
     require_private_evaluator_owner(adaptive.enabled or resident)
+    workers = service_workers_per_gpu(config)
+    if workers > 1 and not (adaptive.enabled or resident):
+        raise ValueError(
+            "AF3 multi-slot inference requires an owner with request-local RNG state"
+        )
     if resident and args.pipeline:
         raise ValueError("Resident AF3 uses its native request scheduler, not legacy --pipeline")
     if adaptive.enabled and not resident:
@@ -197,6 +252,37 @@ def main(argv=None):
             # The native kernel still runs all three stages. Do not funnel the
             # opt-in owner through the legacy two-thread RPC envelope pool.
             handler = inference_handler(runner, config, device_kernel=kernel)
+            base_handler = handler
+            if workers > 1 and not adaptive.enabled:
+                binding_adaptive = adaptive
+                binding_config = config
+
+                def slot_factory(index, device):
+                    if index == 0:
+                        # Slot 0 reuses the already-loaded owner; the outer
+                        # finally block owns its kernel lifetime.
+                        return _slot_zero_worker(base_handler)
+                    slot_runner = load_runner(binding_config)
+                    slot_kernel = DirectKernel({}, lambda settings: (
+                        evaluator_stages(
+                            slot_runner, binding_config,
+                            allow_extraction=True, adaptive=binding_adaptive,
+                        ),
+                        {"backend": "alphafold3", "device": str(slot_runner._device)},
+                    ), lifecycle={
+                        "backend": "alphafold3", "residency": "resident_model",
+                        "device": configured_device_hint(binding_config, default="cuda:0"),
+                        "weights_loaded": True, "concurrency_certified": False,
+                        "request_local_rng": True,
+                    })
+                    return inference_handler(slot_runner, binding_config, device_kernel=slot_kernel)
+
+                handler = pooled_service_handler(
+                    base_handler,
+                    workers_per_gpu=workers,
+                    worker_factory=slot_factory,
+                    device=configured_device_hint(config, default="cuda:0"),
+                )
             if transport == "buffers":
                 from astrolabe.evaluators.af3_buffers import BufferHandler
                 handler = BufferHandler(handler, buffer_root)

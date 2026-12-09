@@ -14,6 +14,9 @@ import os
 from pathlib import Path
 import tempfile
 
+from .deep import parse_pstats_files
+from .stages import summarize_stage_events
+
 
 _LIMITATIONS = [
     "Profiling can perturb the measured run; these are observational diagnostics.",
@@ -112,7 +115,115 @@ def _load(directory):
     for process in processes:
         if process.get("written_events") and process.get("event_file") not in {path.name for path in files}:
             warnings.append(f"Recorder declares written records in missing file {process.get('event_file')!r}.")
-    return root, session, records, warnings, [root / "session.json", *files, *sidecars], processes
+    extra_sources = sorted({
+        *root.glob("stage_events*.jsonl"),
+        *root.glob("*.pstats"),
+        *root.glob("deep_hotspots*.jsonl"),
+        *root.glob("deep-hotspots*.jsonl"),
+    })
+    return root, session, records, warnings, [root / "session.json", *files, *sidecars, *extra_sources], processes
+
+
+def _load_layered_artifacts(root, records, warnings):
+    """Load shallow stage_events.jsonl, .pstats files, and deep hotspot JSONL files."""
+    stage_files = sorted(root.glob("stage_events*.jsonl"))
+    stage_rows = []
+    seen_stage_keys = set()
+
+    def _stage_dedup_key(row):
+        return (
+            row.get("ts_ns"),
+            row.get("name"),
+            row.get("pid"),
+            row.get("tid"),
+            row.get("duration_ns"),
+        )
+
+    for path in stage_files:
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                for lineno, raw in enumerate(handle, 1):
+                    text = raw.strip()
+                    if not text:
+                        continue
+                    try:
+                        row = _json(text)
+                        if not isinstance(row, dict):
+                            raise ValueError("stage record must be an object")
+                        stage_rows.append(row)
+                        seen_stage_keys.add(_stage_dedup_key(row))
+                    except ValueError as exc:
+                        warnings.append(f"{path.name}:{lineno}: skipped invalid stage record: {exc}")
+        except OSError as exc:
+            warnings.append(f"Cannot read {path.name}: {exc}")
+
+    for row in records:
+        if row.get("kind") == "span":
+            key = _stage_dedup_key(row)
+            if key not in seen_stage_keys:
+                stage_rows.append(row)
+
+    stage_summary = summarize_stage_events(stage_rows)
+
+    pstats_files = sorted(root.glob("*.pstats"))
+    pstats_hotspots = []
+    if pstats_files:
+        try:
+            pstats_hotspots = parse_pstats_files(pstats_files, top_n=50)
+        except Exception as exc:
+            warnings.append(f"Cannot parse .pstats files ({len(pstats_files)}): {exc}")
+
+    deep_files = sorted({*root.glob("deep_hotspots*.jsonl"), *root.glob("deep-hotspots*.jsonl")})
+    deep_reports = []
+    deep_hotspots = []
+    for path in deep_files:
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                for lineno, raw in enumerate(handle, 1):
+                    text = raw.strip()
+                    if not text:
+                        continue
+                    try:
+                        report_row = _json(text)
+                        if not isinstance(report_row, dict):
+                            raise ValueError("deep hotspot record must be an object")
+                        deep_reports.append(report_row)
+                        label = report_row.get("label")
+                        mode = report_row.get("mode", "function")
+                        for entry in report_row.get("hotspots") or []:
+                            if not isinstance(entry, dict):
+                                continue
+                            enriched = dict(entry)
+                            enriched.setdefault("source", f"deep.{mode}")
+                            if label is not None:
+                                enriched.setdefault("label", label)
+                            if "cumtime_ms" not in enriched and "inclusive_ms" in enriched:
+                                enriched["cumtime_ms"] = enriched["inclusive_ms"]
+                            if "tottime_ms" not in enriched and "exclusive_ms" in enriched:
+                                enriched["tottime_ms"] = enriched["exclusive_ms"]
+                            if "ncalls" not in enriched and "hits" in enriched:
+                                enriched["ncalls"] = enriched["hits"]
+                            deep_hotspots.append(enriched)
+                    except ValueError as exc:
+                        warnings.append(f"{path.name}:{lineno}: skipped invalid deep hotspot record: {exc}")
+        except OSError as exc:
+            warnings.append(f"Cannot read {path.name}: {exc}")
+
+    ranked = sorted(
+        [*deep_hotspots, *pstats_hotspots],
+        key=lambda item: (
+            -(float(item.get("cumtime_ms") or 0.0)),
+            -(float(item.get("tottime_ms") or 0.0)),
+            str(item.get("location") or ""),
+        ),
+    )[:50]
+
+    hotspots = {
+        "pstats": pstats_hotspots,
+        "deep": deep_reports,
+        "ranked": ranked,
+    }
+    return stage_summary, hotspots
 
 
 def _union(intervals):
@@ -384,6 +495,7 @@ def _summary(root, session, records, warnings, processes):
     if not completed:
         warnings.append("No timed evaluator.infer_completed records: inference host-completion timing is unknown.")
     resources = _resource_stats(records, session, full, warnings)
+    stage_summary, hotspots = _load_layered_artifacts(root, records, warnings)
     return dict(
         report_schema_version=1, classification="observational_diagnostic", directory=str(root),
         session=session, process_manifests=processes, full_run_window=full,
@@ -396,6 +508,8 @@ def _summary(root, session, records, warnings, processes):
         modules={name: _span_stats(rows) for name, rows in sorted(groups.items())},
         thread_modules=[dict(hostname=host, pid=pid, tid=tid, name=name, **_span_stats(rows))
                         for (host, pid, tid, name), rows in sorted(lanes.items())],
+        stage_summary=stage_summary,
+        hotspots=hotspots,
         resources=resources,
         statistics_policy={"percentiles": "nearest rank", "intervals": "half-open [start,end)",
                            "inclusive_cpu": "Thread CPU sums can double-count nested spans; not total CPU work.",
@@ -531,6 +645,50 @@ def _html(summary, title="Astrolabe profiling report", records=None):
         sections.append("<h2>Observed host windows</h2>" + _table(("host", "window extent (ms)", "union active (ms)"),
                         [(host, _ms(data["window"]["duration_ns"]), _ms(data["union_active_wall_ns"]))
                          for host, data in summary["observed_span_windows_by_hostname"].items()]))
+        stage_summary = _dict(summary.get("stage_summary"))
+        stages = _dict(stage_summary.get("stages"))
+        if stages:
+            sections.append(
+                "<h2>Stage summary</h2>"
+                + "<p>Totals sum inclusive span durations; nested and concurrent "
+                "spans can double-count elapsed wall time.</p>"
+                + _table(
+                    ("stage", "count", "inclusive_total_ms", "mean_ms", "p50_ms", "p95_ms", "inclusive_pct"),
+                    [
+                        (
+                            name,
+                            data.get("count"),
+                            f"{data['inclusive_total_ms']:.3f}"
+                            if _number(data.get("inclusive_total_ms")) else None,
+                            f"{data['mean_ms']:.3f}" if _number(data.get("mean_ms")) else None,
+                            f"{data['p50_ms']:.3f}" if _number(data.get("p50_ms")) else None,
+                            f"{data['p95_ms']:.3f}" if _number(data.get("p95_ms")) else None,
+                            f"{data['inclusive_pct']:.2f}%"
+                            if _number(data.get("inclusive_pct")) else None,
+                        )
+                        for name, data in stages.items()
+                    ],
+                )
+            )
+        ranked_hotspots = _dict(summary.get("hotspots")).get("ranked") or []
+        if ranked_hotspots:
+            sections.append(
+                "<h2>Hotspots (file:line)</h2>"
+                + _table(
+                    ("location", "source", "label", "ncalls", "cumtime (ms)", "tottime (ms)"),
+                    [
+                        (
+                            item.get("location"),
+                            item.get("source"),
+                            item.get("label") or "",
+                            item.get("ncalls"),
+                            f"{item['cumtime_ms']:.3f}" if _number(item.get("cumtime_ms")) else None,
+                            f"{item['tottime_ms']:.3f}" if _number(item.get("tottime_ms")) else None,
+                        )
+                        for item in ranked_hotspots
+                    ],
+                )
+            )
     else:
         sections.append("<h2>Same-module diagnostic comparison</h2>")
         ordered = sorted(summary["modules"].items(), key=lambda item: (-(item[1]["total_inclusive_wall_ns"]["candidate"] or item[1]["total_inclusive_wall_ns"]["baseline"] or 0), item[0]))

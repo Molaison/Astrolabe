@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
 import copy
 import functools
 import hashlib
@@ -8,6 +10,8 @@ import inspect
 import json
 import logging
 import math
+import os
+import time
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import PurePath
@@ -47,6 +51,7 @@ from astrolabe.selectors.backends import HOLE
 from astrolabe.selectors.frozen_reference import frozen_references_active
 from astrolabe.selectors.spec import SAMPLE
 from astrolabe.config.stage_config import expression_text
+from astrolabe.profiling.stages import stage_span
 from astrolabe.selectors.utils import selector_backends
 from astrolabe.utils.log_events import event_span, summarize_event_items
 
@@ -57,6 +62,54 @@ if TYPE_CHECKING:
 loss_registry = LossRegistry()
 logger = logging.getLogger(__name__)
 DYNAMIC_BINDING_SITE_LOSS = "dynamic_binding_site_allowed_min_dist"
+_LOSS_WORKERS_ENV = "ASTROLABE_LOSS_WORKERS"
+
+
+def _resolve_loss_workers(parallel_count: int) -> int:
+    """Resolve bounded worker thread count for independent loss terms."""
+    if parallel_count < 2:
+        return 1
+    raw = os.environ.get(_LOSS_WORKERS_ENV)
+    if raw is None or not raw.strip():
+        default_workers = min(4, os.cpu_count() or 1)
+        return min(default_workers, parallel_count)
+    try:
+        requested = int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(
+            f"{_LOSS_WORKERS_ENV} must be a positive integer, got {raw!r}"
+        ) from exc
+    if requested < 1:
+        raise ValueError(f"{_LOSS_WORKERS_ENV} must be >= 1, got {raw!r}")
+    return min(requested, parallel_count)
+
+
+@dataclass
+class _PreparedLossSpec:
+    index: int
+    loss_name: str
+    spec: str
+    loss_func: Any
+    metadata: Any
+    definition: str | None
+    requested_oligomers: list[Any]
+    call_params: dict[str, Any]
+    sample_loss: bool
+    this_eval_result: Any
+    oligo: str | None
+    no_matching_object: bool
+    thread_safe: bool
+    needs_selector_context: bool
+
+
+@dataclass
+class _LossOutcome:
+    """One loss term's isolated result, error and measured duration."""
+
+    scores: Any = None
+    error: BaseException | None = None
+    skipped: bool = False
+    duration_ns: int = 0
 
 
 LossRuntimeContext = ActiveRuntimeContext
@@ -1188,16 +1241,41 @@ class LossEngine:
         loss_per_term_per_oligo = {}
         measurement_records: dict[str, dict[str, Any]] = {}
         measurement_values: dict[str, LossMeasurement] = {}
-        selector_context = None
         stage, step = self._event_context()
 
-        for loss_name, (spec, loss_func, params) in loss_specs.items():
+        # Shared lazy inputs. They are materialized on the main thread but only
+        # when a term actually needs them, so a later term's preparation error
+        # cannot preempt an earlier term's compute result.
+        shared_protomers: dict[str, Any] = {"loaded": False, "value": None}
+        shared_selector_context: dict[str, Any] = {"loaded": False, "value": None}
+
+        def _protomers_snapshot():
+            if not shared_protomers["loaded"]:
+                shared_protomers["value"] = self.runtime_context.design_state.protomers
+                shared_protomers["loaded"] = True
+            return shared_protomers["value"]
+
+        def _selector_context():
+            if not shared_selector_context["loaded"]:
+                from astrolabe.selectors.selection import SelectionContext
+
+                # _for restricts output, not the complexes supplying a shared identity mask.
+                shared_selector_context["value"] = SelectionContext.from_evaluation(
+                    eval_result,
+                    _protomers_snapshot(),
+                    preparation=self.runtime_context.selector_preparation,
+                )
+                shared_selector_context["loaded"] = True
+            return shared_selector_context["value"]
+
+        def _prepare_spec(index: int, loss_name: str, spec: str, loss_func, params):
             metadata = self.registry.get_metadata(spec)
+            signature_params = inspect.signature(loss_func).parameters
             definition = None
             if metadata.result_scope is not None:
                 effective_params = {
                     name: parameter.default
-                    for name, parameter in inspect.signature(loss_func).parameters.items()
+                    for name, parameter in signature_params.items()
                     if parameter.default is not inspect.Parameter.empty
                     and name not in {"selector_context", "selector_protomers"}
                 }
@@ -1230,83 +1308,261 @@ class LossEngine:
             oligo = summarize_event_items(oligo_names)
             if oligo is None and oligomer_specific is not None:
                 oligo = summarize_event_items(requested_oligomers)
-            with event_span(
-                logger=logger,
-                component="loss",
-                alias=loss_name,
-                stage=stage,
-                step=step,
-                oligo=oligo,
-                detail=spec,
-            ) as span:
-                if sample_loss:
-                    call_params["selector_protomers"] = self.runtime_context.design_state.protomers
-                    if spec in PAIR_PAE_LOSSES:
-                        call_params["loss_alias"] = loss_name
-                if spec in {"frozen_af3_region_ipsae2", "frozen_af3_mixed_ipsae2", "frozen_af3_mixed_ipsae2_summary"}:
-                    call_params["loss_alias"] = loss_name
-                if no_matching_object:
-                    scores = {str(name): None for name in requested_oligomers}
-                    logger.warning(
-                        "Loss %r skipped at stage=%r step=%s: requested complexes %s are absent; "
-                        "the term remains unavailable",
-                        loss_name, stage, step, requested_oligomers,
-                    )
-                    span.skip(
-                        result="unavailable",
-                        measurement_status="unavailable",
-                        reason="no_matching_evaluation_object",
-                        object_ids=requested_oligomers,
-                    )
-                else:
-                    if (not sample_loss and call_params.get("selector") is not None
-                            and "selector_context" in inspect.signature(loss_func).parameters):
-                        if selector_context is None:
-                            from astrolabe.selectors.selection import SelectionContext
 
-                            # _for restricts output, not the complexes supplying a shared identity mask.
-                            selector_context = SelectionContext.from_evaluation(
-                                eval_result, self.runtime_context.design_state.protomers,
-                                preparation=self.runtime_context.selector_preparation,
-                            )
-                        call_params["selector_context"] = selector_context
+            if sample_loss and spec in PAIR_PAE_LOSSES:
+                call_params["loss_alias"] = loss_name
+            if spec in {"frozen_af3_region_ipsae2", "frozen_af3_mixed_ipsae2", "frozen_af3_mixed_ipsae2_summary"}:
+                call_params["loss_alias"] = loss_name
+
+            needs_selector_context = (
+                not no_matching_object
+                and not sample_loss
+                and call_params.get("selector") is not None
+                and "selector_context" in signature_params
+            )
+            if sample_loss:
+                call_params["selector_protomers"] = _protomers_snapshot()
+            if needs_selector_context:
+                call_params["selector_context"] = _selector_context()
+
+            return _PreparedLossSpec(
+                index=index,
+                loss_name=loss_name,
+                spec=spec,
+                loss_func=loss_func,
+                metadata=metadata,
+                definition=definition,
+                requested_oligomers=requested_oligomers,
+                call_params=call_params,
+                sample_loss=sample_loss,
+                this_eval_result=this_eval_result,
+                oligo=oligo,
+                no_matching_object=no_matching_object,
+                thread_safe=bool(getattr(metadata, "thread_safe", True)),
+                needs_selector_context=needs_selector_context,
+            )
+
+        def _matching_oligomers(params) -> list[Any]:
+            oligomer_specific = params.get("oligomer_specific", None)
+            if oligomer_specific is None:
+                return list(eval_result.names)
+            allowed = (
+                {oligomer_specific} if isinstance(oligomer_specific, str)
+                else set(oligomer_specific)
+            )
+            return [name for name in eval_result.names if name in allowed]
+
+        parallel_count = sum(
+            1
+            for _loss_name, (spec, _loss_func, params) in loss_specs.items()
+            if bool(getattr(self.registry.get_metadata(spec), "thread_safe", True))
+            and _matching_oligomers(params)
+        )
+        workers = _resolve_loss_workers(parallel_count)
+
+        def _execute_item(item: _PreparedLossSpec) -> _LossOutcome:
+            started_ns = time.monotonic_ns()
+            try:
+                with stage_span(
+                    "loss",
+                    "term",
+                    alias=item.loss_name,
+                    step=step,
+                    stage_name=stage,
+                    detail=item.spec,
+                    thread_safe=item.thread_safe,
+                ):
+                    if item.no_matching_object:
+                        logger.warning(
+                            "Loss %r skipped at stage=%r step=%s: requested complexes %s are absent; "
+                            "the term remains unavailable",
+                            item.loss_name, stage, step, item.requested_oligomers,
+                        )
+                        return _LossOutcome(
+                            scores={str(name): None for name in item.requested_oligomers},
+                            skipped=True,
+                            duration_ns=max(0, time.monotonic_ns() - started_ns),
+                        )
                     try:
                         with use_runtime_context(self.runtime_context):
-                            scores = loss_func(this_eval_result, **call_params)
+                            scores = item.loss_func(item.this_eval_result, **item.call_params)
                     except ValueError as exc:
-                        if not sample_loss:
+                        if not item.sample_loss:
                             raise
-                        raise ValueError(f"Loss {loss_name!r}: {exc}") from exc
-                    if metadata.result_scope is not None and (
-                        isinstance(scores, dict) != (metadata.result_scope == "object")
+                        raise ValueError(f"Loss {item.loss_name!r}: {exc}") from exc
+                    if item.metadata.result_scope is not None and (
+                        isinstance(scores, dict) != (item.metadata.result_scope == "object")
                     ):
                         raise ValueError(
-                            f"Loss {loss_name!r} returned a result outside its declared "
-                            f"{metadata.result_scope!r} scope"
+                            f"Loss {item.loss_name!r} returned a result outside its declared "
+                            f"{item.metadata.result_scope!r} scope"
                         )
-                    if isinstance(scores, dict):
-                        values = [float(value) for value in scores.values() if value is not None]
-                        complete = bool(scores) and len(values) == len(scores)
-                        span.finish(
-                            result="per_oligomer",
-                            result_count=len(scores),
-                            result_mean=float(np.mean(values)) if values else None,
-                            measurement_status=(
-                                "present" if complete else "partial" if values else "unavailable"
-                            ),
-                        )
+                return _LossOutcome(
+                    scores=scores,
+                    duration_ns=max(0, time.monotonic_ns() - started_ns),
+                )
+            except BaseException as exc:
+                return _LossOutcome(
+                    error=exc,
+                    duration_ns=max(0, time.monotonic_ns() - started_ns),
+                )
+
+        def _emit_item_event(item: _PreparedLossSpec, outcome: _LossOutcome) -> None:
+            """Emit one loss term's log span on the main thread, in spec order."""
+            span = event_span(
+                logger=logger,
+                component="loss",
+                alias=item.loss_name,
+                stage=stage,
+                step=step,
+                oligo=item.oligo,
+                detail=item.spec,
+            )
+            # Report the measured execution duration even though emission is
+            # deferred until ordering is known.
+            span._start_time = time.perf_counter() - outcome.duration_ns / 1_000_000_000.0
+            span.start()
+            if outcome.error is not None:
+                span.finish(
+                    status="error",
+                    event="span_error",
+                    error=type(outcome.error).__name__,
+                    detail=str(outcome.error) or None,
+                )
+                return
+            if item.no_matching_object:
+                span.skip(
+                    result="unavailable",
+                    measurement_status="unavailable",
+                    reason="no_matching_evaluation_object",
+                    object_ids=item.requested_oligomers,
+                )
+                return
+            scores = outcome.scores
+            if isinstance(scores, dict):
+                values = [float(value) for value in scores.values() if value is not None]
+                complete = bool(scores) and len(values) == len(scores)
+                span.finish(
+                    result="per_oligomer",
+                    result_count=len(scores),
+                    result_mean=float(np.mean(values)) if values else None,
+                    measurement_status=(
+                        "present" if complete else "partial" if values else "unavailable"
+                    ),
+                )
+            else:
+                try:
+                    scalar_value = None if scores is None else float(scores)
+                except (TypeError, ValueError, OverflowError):
+                    scalar_value = None
+                if scalar_value is not None and not math.isfinite(scalar_value):
+                    scalar_value = None
+                span.finish(
+                    result="scalar",
+                    result_value=scalar_value,
+                    measurement_status="present" if scalar_value is not None else "unavailable",
+                )
+
+        outcomes: dict[int, _LossOutcome] = {}
+        ordered_items: list[_PreparedLossSpec] = []
+        with stage_span(
+            "loss",
+            "total",
+            step=step,
+            stage_name=stage,
+            num_terms=len(loss_specs),
+            parallel_workers=workers,
+        ):
+            if workers <= 1:
+                # Strict per-term prepare -> execute -> record ordering.
+                for index, (loss_name, (spec, loss_func, params)) in enumerate(loss_specs.items()):
+                    item = _prepare_spec(index, loss_name, spec, loss_func, params)
+                    outcome = _execute_item(item)
+                    outcomes[index] = outcome
+                    ordered_items.append(item)
+                    _emit_item_event(item, outcome)
+                    if outcome.error is not None:
+                        raise outcome.error
+            else:
+                prepared_entries: list[tuple[int, _PreparedLossSpec | None, BaseException | None]] = []
+                first_error_index: int | None = None
+                for index, (loss_name, (spec, loss_func, params)) in enumerate(loss_specs.items()):
+                    try:
+                        item = _prepare_spec(index, loss_name, spec, loss_func, params)
+                    except BaseException as exc:
+                        prepared_entries.append((index, None, exc))
+                        if first_error_index is None or index < first_error_index:
+                            first_error_index = index
                     else:
-                        try:
-                            scalar_value = None if scores is None else float(scores)
-                        except (TypeError, ValueError, OverflowError):
-                            scalar_value = None
-                        if scalar_value is not None and not math.isfinite(scalar_value):
-                            scalar_value = None
-                        span.finish(
-                            result="scalar",
-                            result_value=scalar_value,
-                            measurement_status="present" if scalar_value is not None else "unavailable",
-                        )
+                        prepared_entries.append((index, item, None))
+
+                with ThreadPoolExecutor(
+                    max_workers=workers,
+                    thread_name_prefix="astrolabe-loss",
+                ) as executor:
+                    futures: dict[int, Any] = {}
+
+                    def _drain() -> None:
+                        nonlocal first_error_index
+                        for idx in sorted(futures):
+                            outcomes[idx] = futures[idx].result()
+                        futures.clear()
+                        for idx, outcome in outcomes.items():
+                            if (outcome.error is not None
+                                    and (first_error_index is None or idx < first_error_index)):
+                                first_error_index = idx
+
+                    for index, item, prep_error in prepared_entries:
+                        if first_error_index is not None and index > first_error_index:
+                            continue
+                        if prep_error is not None:
+                            outcomes[index] = _LossOutcome(error=prep_error)
+                            if first_error_index is None or index < first_error_index:
+                                first_error_index = index
+                            continue
+                        # thread_safe=False terms are strict ordering barriers:
+                        # all earlier work completes before they run.
+                        if item.thread_safe and not item.no_matching_object:
+                            # Each submission owns a fresh Context so worker
+                            # threads observe the caller's frozen context.
+                            ctx = contextvars.copy_context()
+                            futures[index] = executor.submit(ctx.run, _execute_item, item)
+                        else:
+                            _drain()
+                            if first_error_index is not None and index > first_error_index:
+                                continue
+                            outcomes[index] = _execute_item(item)
+                            if (outcomes[index].error is not None
+                                    and (first_error_index is None or index < first_error_index)):
+                                first_error_index = index
+                    _drain()
+
+                for index, item, _prep_error in prepared_entries:
+                    if item is not None:
+                        ordered_items.append(item)
+                # Deliver measurement events strictly in spec/alias order and
+                # never for terms after the first failed term.
+                for index, item, _prep_error in prepared_entries:
+                    if first_error_index is not None and index > first_error_index:
+                        break
+                    outcome = outcomes.get(index)
+                    if item is not None and outcome is not None:
+                        _emit_item_event(item, outcome)
+                for index, _item, _prep_error in prepared_entries:
+                    outcome = outcomes.get(index)
+                    if outcome is not None and outcome.error is not None:
+                        raise outcome.error
+
+        # Assemble all outputs and measurement state deterministically on the main thread.
+        for item in ordered_items:
+            scores = outcomes[item.index].scores
+            loss_name = item.loss_name
+            spec = item.spec
+            metadata = item.metadata
+            definition = item.definition
+            requested_oligomers = item.requested_oligomers
+            no_matching_object = item.no_matching_object
+
             if isinstance(scores, dict):
                 expected_objects = requested_oligomers or list(scores)
                 object_values: dict[str, float | None] = {}

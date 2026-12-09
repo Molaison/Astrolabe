@@ -241,7 +241,9 @@ class SelectionContext:
         snapshot = self._shared_coordinate_snapshot(name)
         if snapshot is not None:
             return snapshot.model.clone()
-        return self._coordinate_model(name)
+        # The local snapshot model is still shared with every other caller of
+        # this context; hand out a clone so no caller can mutate it in place.
+        return self._coordinate_model(name).clone()
 
     def _shared_coordinate_snapshot(self, name):
         if name not in self._coordinate_slots:

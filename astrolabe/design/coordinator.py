@@ -13,9 +13,86 @@ from pathlib import Path
 
 from astrolabe.runtime.model_execution import model_run_scope
 
-from .runtime import BudgetExhausted, ContractConflict, OutcomeUnknown
-from .store import design_codec
-from .types import History, RunManifest, RunResult, TrialOutcome, key_for, make_candidate
+from .runtime import (
+    BudgetExhausted,
+    ContractConflict,
+    OutcomeUnknown,
+    RecoveryDataUnavailable,
+    _restore_rng_snapshot,
+    _rng_snapshot,
+)
+from .store import BlobUnavailable, JSONCodec, design_codec
+from .types import (
+    Blob,
+    History,
+    Key,
+    RunManifest,
+    RunResult,
+    TrialOutcome,
+    key_for,
+    make_candidate,
+)
+
+_HISTORY_NODE_SCHEMA = "astrolabe.design.history-node/v1"
+
+
+class _HistoryNodeCodec:
+    """Versioned history-node codec that exposes its real blob references.
+
+    Legacy nodes were stored with the generic JSON codec, whose ``references``
+    is empty, so a copied checkpoint could silently omit the ancestor chain and
+    its outcomes. Encoding the same payload under this identity lets a
+    ``DataStore.import_references`` closure follow ``parent`` and ``outcomes``
+    while decoding legacy JSON nodes stays supported by codec selection.
+    """
+
+    identity = _HISTORY_NODE_SCHEMA
+
+    def __init__(self) -> None:
+        self._json = JSONCodec()
+
+    def encode(self, value):
+        return self._json.encode(value)
+
+    def decode(self, data):
+        return self._json.decode(data)
+
+    def references(self, value):
+        if not isinstance(value, dict):
+            raise TypeError("history node must be a dictionary")
+        references = []
+        parent = value.get("parent")
+        if parent is not None:
+            references.append(_history_node_blob(parent))
+        outcomes = value.get("outcomes")
+        if not isinstance(outcomes, list):
+            raise TypeError("history node outcomes must be a list")
+        references.extend(_history_node_blob(item) for item in outcomes)
+        return tuple(references)
+
+    def persistence_references(self, value):
+        # The coordinator persists each node's outcomes and parent in the step
+        # that created them. Walking the whole chain on every checkpoint would
+        # make durable persistence quadratic; import_references still follows
+        # ``references`` to copy the complete closure.
+        return ()
+
+    def compatibility_key(self):
+        return (type(self).__name__, self.identity)
+
+
+def _history_node_blob(record) -> Blob:
+    if not isinstance(record, dict):
+        raise TypeError("history node reference must be a dictionary")
+    return Blob(Key(record["identity"]), record["codec"])
+
+
+history_node_codec = _HistoryNodeCodec()
+
+
+def _history_node_decoder(reference: Blob):
+    # Legacy checkpoints stored these nodes under the generic JSON codec.
+    return history_node_codec if reference.codec == _HISTORY_NODE_SCHEMA else None
 
 
 def drive(policy, trial, state, *, transition=None):
@@ -29,15 +106,15 @@ def drive(policy, trial, state, *, transition=None):
     def change(function, *args):
         if transition is not None:
             return transition(function, *args)
-        from astrolabe.runtime.model_execution import capture_random_state, restore_random_state
-        before = capture_random_state()
+        before = _rng_snapshot()
         try:
             result = function(*args)
         except BaseException:
-            restore_random_state(before)
+            if _rng_snapshot() != before:
+                _restore_rng_snapshot(before)
             raise
-        if key_for(capture_random_state()) != key_for(before):
-            restore_random_state(before)
+        if _rng_snapshot() != before:
+            _restore_rng_snapshot(before)
             raise ValueError("Control policy transitions must be pure; stochastic work belongs to the trial")
         return result
 
@@ -68,19 +145,168 @@ class _MolecularBatch:
 @dataclass(frozen=True)
 class _MolecularOutcomes:
     outcomes: tuple[TrialOutcome, ...]
+    outcome_blobs: tuple[Blob, ...] = ()
 
 
 def _transition(runtime, function, *arguments):
-    before = runtime._capture_rng()
+    before = _rng_snapshot()
     try:
         value = function(*arguments)
     except BaseException:
-        runtime._restore_rng(before)
+        if _rng_snapshot() != before:
+            _restore_rng_snapshot(before)
         raise
-    if runtime._capture_rng() != before:
-        runtime._restore_rng(before)
+    if _rng_snapshot() != before:
+        _restore_rng_snapshot(before)
         raise ValueError("SearchPolicy transitions must be pure; put stochastic decisions in a named operation")
     return value
+
+
+def _next_history_revision(prev_revision: Key, outcome_blobs: tuple[Blob, ...]) -> Key:
+    revision = prev_revision
+    for blob in outcome_blobs:
+        revision = key_for(("history/v2", revision, blob))
+    return revision
+
+
+def _make_history_node(
+    runtime,
+    prev_node: Blob | None,
+    revision: Key,
+    count: int,
+    outcome_blobs: tuple[Blob, ...],
+    *,
+    legacy_revision: Key | None = None,
+) -> Blob:
+    payload = {
+        "schema": _HISTORY_NODE_SCHEMA,
+        "revision": revision.digest,
+        "count": count,
+        "parent": (
+            None
+            if prev_node is None
+            else {"identity": prev_node.identity.digest, "codec": prev_node.codec}
+        ),
+        "outcomes": [
+            {"identity": blob.identity.digest, "codec": blob.codec}
+            for blob in outcome_blobs
+        ],
+    }
+    if legacy_revision is not None:
+        payload["legacy_revision"] = legacy_revision.digest
+    return runtime.data.put(payload, history_node_codec)
+
+
+def _pack_checkpoint(current: dict) -> dict:
+    history = current["history"]
+    return {
+        "state": current["state"],
+        "history_revision": history.revision,
+        "history_count": len(history.records),
+        "history_node": current["history_node"],
+        "pending": current["pending"],
+        "finished": current["finished"],
+        "rng": current["rng"],
+    }
+
+
+def _unpack_checkpoint(runtime, raw: dict) -> dict:
+    if not isinstance(raw, dict):
+        raise ContractConflict("Run checkpoint must be a dictionary")
+    if "history_node" in raw:
+        expected_revision = raw["history_revision"]
+        expected_count = raw["history_count"]
+        head = raw["history_node"]
+        if head is None:
+            revision = key_for(())
+            records: tuple[TrialOutcome, ...] = ()
+        else:
+            nodes: list[dict] = []
+            cursor: Blob | None = head
+            seen_nodes: set[Blob] = set()
+            while cursor is not None:
+                if cursor in seen_nodes:
+                    raise ContractConflict("History checkpoint chain contains a cycle")
+                seen_nodes.add(cursor)
+                try:
+                    node = runtime.data.get(
+                        cursor, _history_node_decoder(cursor) or runtime._json,
+                    )
+                except (BlobUnavailable, FileNotFoundError) as error:
+                    raise RecoveryDataUnavailable(
+                        f"history node {cursor.identity.digest}", error
+                    ) from error
+                if not isinstance(node, dict) or node.get("schema") != _HISTORY_NODE_SCHEMA:
+                    raise ContractConflict("Invalid history checkpoint node")
+                if not isinstance(node.get("outcomes"), list):
+                    raise ContractConflict("Invalid history checkpoint outcomes")
+                nodes.append(node)
+                parent = node.get("parent")
+                cursor = (
+                    None
+                    if parent is None
+                    else Blob(Key(parent["identity"]), parent["codec"])
+                )
+            records_list: list[TrialOutcome] = []
+            revision = key_for(())
+            for node in reversed(nodes):
+                legacy_rev = node.get("legacy_revision")
+                chunk_blobs = tuple(
+                    Blob(Key(item["identity"]), item["codec"])
+                    for item in node["outcomes"]
+                )
+                for blob in chunk_blobs:
+                    try:
+                        outcome = runtime.data.get(blob, design_codec)
+                    except (BlobUnavailable, FileNotFoundError) as error:
+                        raise RecoveryDataUnavailable(
+                            f"history outcome {blob.identity.digest}", error
+                        ) from error
+                    if not isinstance(outcome, TrialOutcome):
+                        raise ContractConflict("History checkpoint outcome has wrong type")
+                    records_list.append(outcome)
+                if legacy_rev is not None:
+                    revision = Key(legacy_rev)
+                else:
+                    revision = _next_history_revision(revision, chunk_blobs)
+            records = tuple(records_list)
+        if len(records) != expected_count or revision != expected_revision:
+            raise ContractConflict("Recovered history does not match checkpoint revision or count")
+        return {
+            "state": raw["state"],
+            "history": History(revision, records),
+            "history_node": head,
+            "pending": raw["pending"],
+            "finished": raw["finished"],
+            "rng": raw["rng"],
+        }
+    if "history" in raw and isinstance(raw["history"], History):
+        legacy_history = raw["history"]
+        history_node = None
+        if legacy_history.records:
+            outcome_blobs = tuple(
+                runtime.data.put(record, design_codec)
+                for record in legacy_history.records
+            )
+            history_node = _make_history_node(
+                runtime,
+                None,
+                legacy_history.revision,
+                len(legacy_history.records),
+                outcome_blobs,
+                legacy_revision=legacy_history.revision,
+            )
+            if runtime.root is not None:
+                runtime._durable(*outcome_blobs, history_node)
+        return {
+            "state": raw["state"],
+            "history": legacy_history,
+            "history_node": history_node,
+            "pending": raw["pending"],
+            "finished": raw["finished"],
+            "rng": raw["rng"],
+        }
+    raise ContractConflict("Run checkpoint is missing history state")
 
 
 def _implementation(owner):
@@ -146,8 +372,9 @@ def _run(system, initial, trial, policy, runtime, *, capacity):
         with runtime.bind("bootstrap", empty, entry=(system, initial, contract)):
             bootstrap(runtime)
             _verified_attempts(runtime, "bootstrap")
-    checkpoint = runtime.load("run/state")
-    if checkpoint is None:
+    raw_checkpoint = runtime.load("run/state")
+    last_checkpoint_ref: Blob | None = None
+    if raw_checkpoint is None:
         empty = History(key_for(()), ())
         root = runtime._load_completion("run/root")
         if root is None:
@@ -159,10 +386,34 @@ def _run(system, initial, trial, policy, runtime, *, capacity):
                 _verified_attempts(runtime, "root")
                 runtime._save_completion("run/root", root)
         state = _transition(runtime, policy.start, (root,))
-        checkpoint = dict(state=runtime.data.put(state, policy.codec), history=empty,
-                          pending=(), finished=False, rng=runtime._capture_rng())
-        runtime.save("run/state", checkpoint)
+        checkpoint = dict(
+            state=runtime.data.put(state, policy.codec),
+            history=empty,
+            history_node=None,
+            pending=(),
+            finished=False,
+            rng=runtime._capture_rng(),
+        )
+        last_checkpoint_ref = runtime.save("run/state", _pack_checkpoint(checkpoint))
+    else:
+        checkpoint = _unpack_checkpoint(runtime, raw_checkpoint)
+        record = runtime._read("checkpoint", "run/state")
+        if record is not None:
+            last_checkpoint_ref = Blob(Key(record["identity"]), record["codec"])
     runtime._restore_rng(checkpoint["rng"])
+    delivered_works = {record.work for record in checkpoint["history"].records}
+    cached_state_ref = None
+    cached_state_value = None
+
+    def _get_state(state_ref):
+        nonlocal cached_state_ref, cached_state_value
+        if state_ref == cached_state_ref and cached_state_value is not None:
+            return cached_state_value
+        value = runtime.data.get(state_ref, policy.codec)
+        cached_state_ref = state_ref
+        cached_state_value = value
+        return value
+
     class MolecularSteps:
         request_type = _MolecularBatch
         result_type = _MolecularOutcomes
@@ -170,21 +421,20 @@ def _run(system, initial, trial, policy, runtime, *, capacity):
         def finished(self, current):
             if current["finished"]:
                 return True
-            state = runtime.data.get(current["state"], policy.codec)
-            return _transition(runtime, policy.finished, state)
+            state = _get_state(current["state"])
+            return policy.finished(state)
 
         def ask(self, current):
-            state = runtime.data.get(current["state"], policy.codec)
+            state = _get_state(current["state"])
             history = current["history"]
             pending = current["pending"]
             if not pending:
-                pending = _transition(runtime, lambda: tuple(policy.ask(state, history, capacity)))
+                pending = tuple(policy.ask(state, history, capacity))
                 if not pending:
                     raise RuntimeError("SearchPolicy neither finished nor produced work")
                 if len({work.identity for work in pending}) != len(pending):
                     raise ValueError("SearchPolicy produced duplicate work IDs")
-                delivered = {record.work for record in history.records}
-                if any(work.identity in delivered for work in pending):
+                if any(work.identity in delivered_works for work in pending):
                     raise ContractConflict("SearchPolicy reissued already delivered work")
                 if runtime.data.put(state, policy.codec) != current["state"]:
                     raise ValueError("SearchPolicy.ask mutated its checkpoint")
@@ -197,9 +447,12 @@ def _run(system, initial, trial, policy, runtime, *, capacity):
             current = batch.checkpoint
             pending, history = current["pending"], current["history"]
             outcomes = []
+            outcome_blobs = []
             for work in pending:
-                outcome = runtime._load_completion(f"outcome/{work.identity}")
-                if outcome is None:
+                loaded = runtime._load_completion_with_ref(f"outcome/{work.identity}")
+                if loaded is not None:
+                    outcome, outcome_blob = loaded
+                else:
                     with runtime.bind(work.identity, history, entry=work):
                         try:
                             outcome = trial.perform(work, runtime)
@@ -217,33 +470,68 @@ def _run(system, initial, trial, policy, runtime, *, capacity):
                             raise OutcomeUnknown(work.identity)
                         for child in outcome.children:
                             _validate_scored(child, system, initial, runtime)
-                        if outcome.continuation is not None:
+                        if outcome.continuation is not None and not any(
+                            child is outcome.continuation.successor for child in outcome.children
+                        ):
                             _validate_scored(outcome.continuation.successor, system, initial, runtime)
                         outcome = replace(outcome, attempts=_verified_attempts(runtime, work.identity))
-                        runtime._save_completion(f"outcome/{work.identity}", outcome)
+                        outcome_blob = runtime._save_completion(f"outcome/{work.identity}", outcome)
+                        if outcome_blob is None:
+                            outcome_blob = runtime.data.put(outcome, design_codec)
                 outcomes.append(outcome)
-            return _MolecularOutcomes(tuple(outcomes))
+                outcome_blobs.append(outcome_blob)
+            return _MolecularOutcomes(tuple(outcomes), tuple(outcome_blobs))
 
         def tell(self, current, delivery):
-            state = runtime.data.get(current["state"], policy.codec)
-            state = _transition(runtime, policy.tell, state, delivery.outcomes)
-            records = current["history"].records + delivery.outcomes
-            history = History(key_for(records), records)
-            return dict(state=runtime.data.put(state, policy.codec), history=history,
-                        pending=(), finished=_transition(runtime, policy.finished, state),
-                        rng=runtime._capture_rng())
+            nonlocal cached_state_ref, cached_state_value
+            state = _get_state(current["state"])
+            state = policy.tell(state, delivery.outcomes)
+            prev_history = current["history"]
+            outcome_blobs = delivery.outcome_blobs or tuple(
+                runtime.data.put(outcome, design_codec) for outcome in delivery.outcomes
+            )
+            revision = _next_history_revision(prev_history.revision, outcome_blobs)
+            records = prev_history.records + delivery.outcomes
+            history = History(revision, records)
+            delivered_works.update(outcome.work for outcome in delivery.outcomes)
+            history_node = _make_history_node(
+                runtime,
+                current["history_node"],
+                revision,
+                len(records),
+                outcome_blobs,
+            )
+            state_ref = runtime.data.put(state, policy.codec)
+            cached_state_ref = state_ref
+            cached_state_value = state
+            return dict(
+                state=state_ref,
+                history=history,
+                history_node=history_node,
+                pending=(),
+                finished=policy.finished(state),
+                rng=runtime._capture_rng(),
+            )
 
         def checkpoint(self, current, *, request):
-            runtime.save("run/state", current)
+            nonlocal last_checkpoint_ref
+            last_checkpoint_ref = runtime.save("run/state", _pack_checkpoint(current))
 
         def selected(self, current):
             return current
 
     steps = MolecularSteps()
-    checkpoint = drive(steps, steps, checkpoint)
+    checkpoint = drive(
+        steps,
+        steps,
+        checkpoint,
+        transition=lambda fn, *args: _transition(runtime, fn, *args),
+    )
     if not checkpoint["finished"]:
         checkpoint = dict(checkpoint, finished=True)
-        runtime.save("run/state", checkpoint)
+        last_checkpoint_ref = runtime.save("run/state", _pack_checkpoint(checkpoint))
+    if last_checkpoint_ref is None:
+        last_checkpoint_ref = runtime.data.put(_pack_checkpoint(checkpoint), design_codec)
     runtime.history = checkpoint["history"]
     selected = _transition(runtime, lambda: tuple(policy.selected(
         runtime.data.get(checkpoint["state"], policy.codec))))
@@ -259,6 +547,6 @@ def _run(system, initial, trial, policy, runtime, *, capacity):
         temporary.replace(summary)
     manifest = RunManifest(contract, preflight.identity, policy.codec.identity,
         design_codec.identity, runtime.root / "journal.sqlite" if runtime.root else Path("<memory>"),
-        runtime.data.put(checkpoint, design_codec), summary)
+        last_checkpoint_ref, summary)
     runtime.save("run/manifest", manifest)
     return RunResult(selected, manifest)

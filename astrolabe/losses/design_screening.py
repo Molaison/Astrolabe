@@ -14,6 +14,11 @@ from typing import Iterable, Optional
 import numpy as np
 
 from astrolabe.losses.base import loss_registry
+from astrolabe.losses.structure_cache import (
+    get_or_compute as _cache_get_or_compute,
+    load_biopdb_model_copy,
+    load_residue_structure as _load_cached_residue_structure,
+)
 from astrolabe.selectors.measurement import CoordinateSelection, pose_residue_indices, whole_chain_selector
 from astrolabe.selectors.selection import AtomName
 from astrolabe.selectors.structure import require_bfactor_measurement
@@ -40,7 +45,12 @@ def _to_pdb_path(structure_path: Path) -> Path:
         return structure_path
     import gemmi
 
-    st = gemmi.read_structure(str(structure_path))
+    st = _cache_get_or_compute(
+        structure_path,
+        "gemmi_structure",
+        lambda resolved: gemmi.read_structure(str(resolved)),
+        freeze=False,
+    )
     f = tempfile.NamedTemporaryFile("w+", suffix=".pdb", delete=False)
     f.close()
     st.write_pdb(f.name)
@@ -320,6 +330,9 @@ def _run_odesign_tmscore(structure_a: Path, structure_b: Path, *, tmscore_bin: P
     required_params=["reference_structure"],
     optional_params=["tmscore_cpp", "tmscore_bin"],
     supports_oligomer_specific=True,
+    # The first call compiles a shared binary path without a lock; concurrent
+    # compile attempts would race on the same output file.
+    thread_safe=False,
 )
 def odesign_tmscore(
     eval_result,
@@ -339,17 +352,20 @@ def odesign_tmscore(
 
 
 def _load_biopython_structure(path: Path):
+    """Return an isolated BioPython structure backed by one cached parse.
+
+    B-factor readers need mutable BioPython atoms, so each caller receives a
+    deep copy. Parsing happens once per file revision under the shared cache.
+    """
     try:
-        from Bio.PDB import MMCIFParser, PDBParser  # type: ignore
+        from Bio.PDB import Structure as BioStructure  # type: ignore
     except Exception as exc:  # pragma: no cover
         raise ImportError("biopython is required for structure parsing.") from exc
 
-    path = Path(path)
-    if path.suffix.lower() in {".pdb", ".ent"}:
-        parser = PDBParser(QUIET=True)
-    else:
-        parser = MMCIFParser(QUIET=True)
-    return parser.get_structure("model", str(path))
+    model = load_biopdb_model_copy(path)
+    structure = BioStructure.Structure("model")
+    structure.add(model)
+    return structure
 
 
 def _extract_ca_coords(path: Path, *, chain_id: Optional[str]) -> np.ndarray:
@@ -831,7 +847,7 @@ def _bindcraft_target_pdb_rmsd(
     chain_ids_string: str,
 ) -> float:
     try:
-        from Bio.PDB import PDBParser, Superimposer  # type: ignore
+        from Bio.PDB import Superimposer  # type: ignore
         from Bio.PDB.Polypeptide import is_aa  # type: ignore
     except Exception as exc:  # pragma: no cover
         raise ImportError("BindCraft target RMSD requires biopython (Bio.PDB).") from exc
@@ -839,9 +855,8 @@ def _bindcraft_target_pdb_rmsd(
     trajectory_pdb = _to_pdb_path(trajectory_pdb)
     starting_pdb = _to_pdb_path(starting_pdb)
 
-    parser = PDBParser(QUIET=True)
-    structure_trajectory = parser.get_structure("trajectory", str(trajectory_pdb))
-    structure_starting = parser.get_structure("starting", str(starting_pdb))
+    structure_trajectory = _load_biopython_structure(trajectory_pdb)
+    structure_starting = _load_biopython_structure(starting_pdb)
 
     chain_trajectory = structure_trajectory[0]["A"]
 
@@ -974,7 +989,7 @@ def _bindcraft_ss_metrics(
     if require_confidence:
         require_bfactor_measurement(structure_path)
     try:
-        from Bio.PDB import DSSP, PDBParser  # type: ignore
+        from Bio.PDB import DSSP  # type: ignore
         from Bio.PDB.Polypeptide import is_aa  # type: ignore
     except Exception as exc:  # pragma: no cover
         raise ImportError(
@@ -982,9 +997,7 @@ def _bindcraft_ss_metrics(
         ) from exc
 
     pdb_path = _to_pdb_path(structure_path)
-    parser = PDBParser(QUIET=True)
-    structure = parser.get_structure("protein", str(pdb_path))
-    model = structure[0]
+    model = next(_load_biopython_structure(pdb_path).get_models())
     dssp = DSSP(model, str(pdb_path), dssp=dssp_path)
 
     chain = model[str(binder_chain)]
@@ -1427,6 +1440,9 @@ def _require_interface_analyzer_chains(evaluation, name, chain_a, chain_b, left,
     required_params=["chain_a", "chain_b", "baseline_sc", "baseline_dg", "sc_scale", "dg_scale"],
     optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
+    # InterfaceAnalyzerMover packs separated partners with the process-global
+    # Rosetta RNG; concurrent aliases would share stochastic state.
+    thread_safe=False,
 )
 def physical_interface_score(
     eval_result,
@@ -1584,6 +1600,9 @@ def sap_score(
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
+    # InterfaceAnalyzerMover packs separated partners with the process-global
+    # Rosetta RNG; concurrent aliases would share stochastic state.
+    thread_safe=False,
 )
 def bindcraft_interface_sc(
     eval_result,
@@ -1602,6 +1621,9 @@ def bindcraft_interface_sc(
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
+    # InterfaceAnalyzerMover packs separated partners with the process-global
+    # Rosetta RNG; concurrent aliases would share stochastic state.
+    thread_safe=False,
 )
 def bindcraft_interface_dG(
     eval_result,
@@ -1620,6 +1642,9 @@ def bindcraft_interface_dG(
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
+    # InterfaceAnalyzerMover packs separated partners with the process-global
+    # Rosetta RNG; concurrent aliases would share stochastic state.
+    thread_safe=False,
 )
 def bindcraft_interface_dSASA(
     eval_result,
@@ -1675,6 +1700,9 @@ def _bindcraft_interface_composition(evaluation, target_chain, binder_chain, sel
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
+    # InterfaceAnalyzerMover packs separated partners with the process-global
+    # Rosetta RNG; concurrent aliases would share stochastic state.
+    thread_safe=False,
 )
 def bindcraft_interface_interface_hbonds(
     eval_result,
@@ -1693,6 +1721,9 @@ def bindcraft_interface_interface_hbonds(
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
+    # InterfaceAnalyzerMover packs separated partners with the process-global
+    # Rosetta RNG; concurrent aliases would share stochastic state.
+    thread_safe=False,
 )
 def bindcraft_interface_delta_unsat_hbonds(
     eval_result,
@@ -1711,6 +1742,8 @@ def bindcraft_interface_delta_unsat_hbonds(
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
+    # The shared analyzer pose is packed with the process-global Rosetta RNG.
+    thread_safe=False,
 )
 def bindcraft_binder_score(
     eval_result,
@@ -1729,6 +1762,8 @@ def bindcraft_binder_score(
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
+    # The shared analyzer pose is packed with the process-global Rosetta RNG.
+    thread_safe=False,
 )
 def bindcraft_surface_hydrophobicity(
     eval_result,
@@ -1795,13 +1830,7 @@ def _stack_pae_matrices(value) -> list[np.ndarray]:
 
 
 def _chain_residue_indices(structure_path: Path, chain_id: str) -> np.ndarray:
-    from astrolabe.utils.file_parser import parse_mmcif, parse_pdb
-
-    path_str = str(structure_path)
-    if path_str.endswith(".pdb") or path_str.endswith(".ent"):
-        parsed = parse_pdb(path_str)
-    else:
-        parsed = parse_mmcif(path_str)
+    parsed = _load_cached_residue_structure(structure_path)
     pdb_idx = parsed.get("pdb_idx", [])
     idx = [i for i, (c, _r) in enumerate(pdb_idx) if str(c) == str(chain_id)]
     return np.asarray(idx, dtype=int)

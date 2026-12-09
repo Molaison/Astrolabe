@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from copy import deepcopy
 from dataclasses import replace
+import io
+import json
 import logging
+import shutil
 from numbers import Integral
 from pathlib import Path
-from shutil import copyfile
 from tempfile import mkdtemp
 from threading import RLock
 from typing import Any
@@ -16,7 +19,9 @@ from astrolabe.core.component_contracts import ESMFOLD2_DEFAULT_MODEL, ESMFOLD2_
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.folding_input import ProteinChain
 from astrolabe.core.protomer_config_parser import ProtomerTypes
+from astrolabe.evaluators.async_io import wait_for_path
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.preparation_cache import PreparationCache, preparation_reuse_enabled
 from astrolabe.evaluators.contract import (
     Axis,
     CoordinateLabel,
@@ -51,7 +56,7 @@ def _axis(kind, coordinates, size):
     return Axis(kind)
 
 
-def _prepare_cif(source_path, sample_path):
+def _prepare_cif(source_path, sample_path, artifact_writer=None):
     # Biohub omits occupancy for its single-conformer predictions, but
     # downstream structure readers require it. Keep the native file
     # untouched and preserve every existing CIF value (no float rewrite).
@@ -61,11 +66,17 @@ def _prepare_cif(source_path, sample_path):
     cif = MMCIF2Dict(str(source_path))
     if "_atom_site.id" in cif and "_atom_site.occupancy" not in cif:
         cif["_atom_site.occupancy"] = ["1.0"] * len(cif["_atom_site.id"])
-        writer = MMCIFIO()
-        writer.set_dict(cif)
-        writer.save(str(sample_path))
+        cif_writer = MMCIFIO()
+        cif_writer.set_dict(cif)
+        buffer = io.StringIO()
+        cif_writer.save(buffer)
+        text = buffer.getvalue()
     else:
-        sample_path.write_text(source_path.read_text(encoding="utf-8"), encoding="utf-8")
+        text = source_path.read_text(encoding="utf-8")
+    if artifact_writer is None:
+        sample_path.write_text(text, encoding="utf-8")
+    else:
+        artifact_writer.write_text(sample_path, text)
 
 
 def _core_prediction(job, path):
@@ -172,6 +183,8 @@ class ESMFold2Evaluator(Evaluator):
         self._model_name = runner.model_name if isinstance(runner, ESMFold2Runner) else model_name
         self._device = device
         self._evaluation_lock = RLock()
+        # Prepared job dicts are invariant across identical static inputs.
+        self._preparation_cache = PreparationCache(max_entries=128, max_bytes=16 * 1024 * 1024)
         self.raw_model_results_dir = Path(raw_model_results_dir) if raw_model_results_dir else None
         self.runner = runner or ESMFold2Runner(
             python_bin=python_bin,
@@ -208,6 +221,9 @@ class ESMFold2Evaluator(Evaluator):
         if self._model_name == ESMFOLD2_FAST_MODEL:
             fields = fields - {CoreInputField.UNPAIRED_MSA}
         self.core_contract = replace(self.core_contract, execution=execution, inputs=fields)
+
+    def preparation_cache_stats(self):
+        return {"enabled": preparation_reuse_enabled(), "preparation": self._preparation_cache.stats()}
 
     def prepare_input(self, inputs, runtime_config, *, core=False):
         native_21 = self._model_name in ESMFOLD2_MODEL_REVISIONS
@@ -267,7 +283,13 @@ class ESMFold2Evaluator(Evaluator):
                     raise ValueError("ESMFold2.1 requires a uint32 fold seed")
                 job["seed"] = int(seeds[0])
             jobs.append(job)
-        return jobs
+        if preparation_reuse_enabled():
+            cache_key = json.dumps(jobs, sort_keys=True, default=str)
+            cached = self._preparation_cache.get(cache_key)
+            if cached is not None:
+                return deepcopy(cached)
+            self._preparation_cache.put(cache_key, deepcopy(jobs))
+        return deepcopy(jobs)
 
     def _chain_spans(self, oligo_name, core_inputs=None):
         design = self._runtime_context.design_state
@@ -290,11 +312,68 @@ class ESMFold2Evaluator(Evaluator):
         if raw_dir is None:
             raw_dir = self._runtime_context.runtime_resources.out_dir / "raw_model_results" / "esmfold2"
         raw_dir.mkdir(parents=True, exist_ok=True)
-        return self.runner.run(input_feat, raw_dir)
+        result = self.runner.run(input_feat, raw_dir)
+        request = result.get("_astrolabe_request") if isinstance(result, dict) else None
+        if request is None:
+            return result
+
+        expected_names = [job["name"] for job in input_feat]
+        observed_names = [job.get("name") for job in result.get("jobs", ())]
+        if request.get("job_names") != expected_names or observed_names != expected_names:
+            raise ValueError("ESMFold2 result does not match the submitted request jobs")
+        work_dir = Path(request["work_dir"]).resolve()
+        if work_dir.parent != raw_dir.resolve() or not work_dir.name.startswith("request-"):
+            raise ValueError("ESMFold2 result points outside its request directory")
+        input_path = work_dir / "esmfold2_input.json"
+        payload = json.loads(input_path.read_text(encoding="utf-8"))
+        from astrolabe.evaluators.wrappers.esmfold2 import _request_payload_identity
+
+        if _request_payload_identity(payload) != request.get("payload_identity"):
+            raise ValueError("ESMFold2 request payload identity does not match its result")
+        for filename in (
+            "esmfold2_input.json", "esmfold2_output.json",
+            "esmfold2.stdout.log", "esmfold2.stderr.log",
+        ):
+            source = work_dir / filename
+            if source.is_file():
+                target = raw_dir / filename
+                temp_target = target.with_name(f".{target.name}.{work_dir.name}.tmp")
+                shutil.copyfile(source, temp_target)
+                temp_target.replace(target)
+        return result
 
     def evaluate(self, inputs=None, runtime_config=None):
         with self._evaluation_lock:
             return super().evaluate(inputs, runtime_config)
+
+    def _esmfold2_job_payload(self, job, inputs, *, core, structure_dir, sample_directory):
+        """Extract one native job's per-residue scores without writing files."""
+        oligo_name = job["name"]
+        jobname = f"step_{self._runtime_context.current_run_state.step:03d}_{oligo_name}"
+        source_path = Path(job["structure_path"])
+        target_path = structure_dir / f"{jobname}_model.cif"
+        sample_path = sample_directory / target_path.name if core else target_path
+        # One modified residue can comprise many native atom tokens.
+        residue_plddt = _as_array(job.get("residue_plddt", job["plddt"]))
+        chain_scores = []
+        offset = 0
+        for chain_id, chain_len in self._chain_spans(oligo_name, inputs if core else None):
+            chain_scores.append((chain_id, residue_plddt[offset : offset + chain_len]))
+            offset += chain_len
+        return {
+            "job": job,
+            "oligo_name": oligo_name,
+            "source_path": source_path,
+            "target_path": target_path,
+            "sample_path": sample_path,
+            "plddt": float(job["plddt_mean"]),
+            "ptm": float(job["ptm"]) if job.get("ptm") is not None else None,
+            "iptm": float(job["iptm"]) if job.get("iptm") is not None else None,
+            "pae": _as_array(job["pae"]) if job.get("pae") is not None else None,
+            "pde": _as_array(job["pde"]) if job.get("pde") is not None else None,
+            "chain_ptm": _as_array(job["chain_ptm"]) if job.get("chain_ptm") is not None else None,
+            "chain_scores": chain_scores,
+        }
 
     def prepare_output(self, output, inputs, runtime_config, *, sample_directory=None):
         core = sample_directory is not None
@@ -311,8 +390,19 @@ class ESMFold2Evaluator(Evaluator):
         per_proto_scores = defaultdict(list)
         journal = self._runtime_context.components.evaluation_journal
 
-        for job in output["jobs"]:
-            oligo_name = job["name"]
+        # Independent per-job score extraction runs concurrently while input
+        # order (and therefore output order) is preserved deterministically.
+        payloads = self._parallel_map(
+            lambda job: self._esmfold2_job_payload(
+                job, inputs, core=core, structure_dir=structure_dir,
+                sample_directory=sample_directory,
+            ),
+            output["jobs"],
+        )
+        writer = self._artifact_writer()
+        for payload in payloads:
+            job = payload["job"]
+            oligo_name = payload["oligo_name"]
             if "fold_counts" in job:
                 if journal is not None:
                     alias = getattr(self, "alias", "esmfold2")
@@ -321,35 +411,29 @@ class ESMFold2Evaluator(Evaluator):
                     logging.info("ESMFold2 native fold count arguments for %s: %s", oligo_name, job["fold_counts"])
             if core and (device := (job.get("sample_evidence") or {}).get("native_token_device")) is not None:
                 logging.info("ESMFold2 Core native token features for %s used %s", oligo_name, device)
-            jobname = f"step_{self._runtime_context.current_run_state.step:03d}_{oligo_name}"
-            source_path = Path(job["structure_path"])
-            target_path = structure_dir / f"{jobname}_model.cif"
-            sample_path = sample_directory / target_path.name if core else target_path
-            _prepare_cif(source_path, sample_path)
-            if core:
-                copyfile(sample_path, target_path)
-            project_structure(target_path, self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
+            target_path = payload["target_path"]
+            _prepare_cif(payload["source_path"], payload["sample_path"], artifact_writer=writer)
+            with self._stage_span("write_io"):
+                wait_for_path(payload["sample_path"])
+                if core:
+                    writer.copy_file(payload["sample_path"], target_path)
+                    wait_for_path(target_path)
+                project_structure(target_path, self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
             complex_paths[oligo_name] = target_path
 
-            # One modified residue can comprise many native atom tokens.
-            residue_plddt = _as_array(job.get("residue_plddt", job["plddt"]))
-            plddt[oligo_name] = Scores._maybe_scale_unit_interval_list([float(job["plddt_mean"])])
-            if job.get("ptm") is not None:
-                ptm[oligo_name] = [float(job["ptm"])]
-            if job.get("iptm") is not None:
-                iptm[oligo_name] = [float(job["iptm"])]
-            if job.get("pae") is not None:
-                pae[oligo_name] = [_as_array(job["pae"])]
-            if job.get("pde") is not None:
-                pde[oligo_name] = [_as_array(job["pde"])]
-            if job.get("chain_ptm") is not None:
-                chain_pair_scores[oligo_name] = {"chain_ptm": [_as_array(job["chain_ptm"])]}
-
-            offset = 0
-            chain_spans = self._chain_spans(oligo_name, inputs if core else None)
-            for chain_id, chain_len in chain_spans:
-                per_proto_scores[chain_id].append(residue_plddt[offset : offset + chain_len])
-                offset += chain_len
+            plddt[oligo_name] = Scores._maybe_scale_unit_interval_list([payload["plddt"]])
+            if payload["ptm"] is not None:
+                ptm[oligo_name] = [payload["ptm"]]
+            if payload["iptm"] is not None:
+                iptm[oligo_name] = [payload["iptm"]]
+            if payload["pae"] is not None:
+                pae[oligo_name] = [payload["pae"]]
+            if payload["pde"] is not None:
+                pde[oligo_name] = [payload["pde"]]
+            if payload["chain_ptm"] is not None:
+                chain_pair_scores[oligo_name] = {"chain_ptm": [payload["chain_ptm"]]}
+            for chain_id, chain_values in payload["chain_scores"]:
+                per_proto_scores[chain_id].append(chain_values)
 
         overall_metrics = {"plddt": plddt}
         overall_units = {"plddt": "fraction"} if plddt else {}
@@ -402,12 +486,15 @@ class ESMFold2Evaluator(Evaluator):
         # Keep the step paths as legacy projections and copy samples into
         # the Core request's own directory before returning them.
         with self._evaluation_lock:
-            prepared = self.prepare_input(inputs, runtime_config, core=True)
-            output = self.run_function(prepared)
+            with self._stage_span("prepare"):
+                prepared = self.prepare_input(inputs, runtime_config, core=True)
+            with self._stage_span("infer"):
+                output = self.run_function(prepared)
             if sample_directory is None:
                 root = structure_directory(self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
                 sample_directory = Path(mkdtemp(prefix="core-", dir=root))
-            scores = self.prepare_output(output, inputs, runtime_config, sample_directory=sample_directory)
+            with self._stage_span("postprocess"):
+                scores = self.prepare_output(output, inputs, runtime_config, sample_directory=sample_directory)
             return scores, tuple(
                 _core_prediction(job, sample_directory / scores.complex_paths[job["name"]].name)
                 for job in output["jobs"]

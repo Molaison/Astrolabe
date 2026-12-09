@@ -1,5 +1,6 @@
 """Coordinate snapshots and bounded preparation for proven canonical occurrences."""
 
+import hashlib
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -87,15 +88,33 @@ class CoordinateSource:
     format_name: str | None
 
 
-def read_coordinate_source(path):
-    """Bind a standard-format file without loading a geometry backend."""
+def read_coordinate_source(path, *, fresh=False):
+    """Bind a standard-format file without loading a geometry backend.
+
+    The byte snapshot is shared through the process-wide structure cache, so
+    parallel loss terms evaluating the same sample read the file once and all
+    observe the same content revision. ``fresh=True`` bypasses that stat-keyed
+    cache and must be used where the caller verifies a revision (e.g. a frozen
+    reference whose file may be swapped with an identical size and mtime).
+    """
+    from astrolabe.losses.structure_cache import get_or_compute
+
     path = Path(path)
     format_name = _FORMATS.get(path.suffix.lower())
     if format_name is None:
         # Keep each backend's path-based reader for other formats.
         return CoordinateSource(path, None, None)
     path = path.expanduser().resolve(strict=True)
-    return CoordinateSource(path, path.read_bytes(), format_name)
+    if fresh:
+        contents = path.read_bytes()
+    else:
+        contents = get_or_compute(
+            path,
+            "coordinate_source_bytes",
+            lambda resolved: resolved.read_bytes(),
+            freeze=False,
+        )
+    return CoordinateSource(path, contents, format_name)
 
 
 @dataclass(frozen=True, eq=False)
@@ -120,10 +139,26 @@ class _CoordinateSnapshot:
 
 
 def _read_snapshot(source, *, cache=None, slot=None):
+    from astrolabe.losses.structure_cache import get_or_compute
     from astrolabe.selectors.structure import read_model
 
     def parse():
-        model = read_model(source.path, contents=source.contents, format_name=source.format_name)
+        if source.contents is None:
+            model = read_model(source.path, contents=None, format_name=source.format_name)
+        else:
+            # Share the parsed geometry model across independent
+            # SelectionContexts. The content hash keeps manually bound
+            # snapshots distinct from the current on-disk revision.
+            digest = hashlib.sha256(source.contents).hexdigest()
+            model = get_or_compute(
+                source.path,
+                "selector_model",
+                lambda resolved: read_model(
+                    resolved, contents=source.contents, format_name=source.format_name,
+                ),
+                extra_key=(source.format_name, digest),
+                freeze=False,
+            )
         return _CoordinateSnapshot(source, model)
 
     if cache is None:

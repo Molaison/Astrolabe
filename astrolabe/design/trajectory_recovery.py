@@ -1054,12 +1054,11 @@ class DurableTrajectory:
             proposals.journal = self
         if self.supply is not None and self.supply.prefetch is not None:
             self.supply.prefetch.journal = self.prefetch_journal
-        from .native_flow import NativeScientificContext
-        self.initial_loader = initial_loader
-        self.scientific_context = NativeScientificContext(
-            self.args, loss, stages, runtime_config,
-            self.run_module.perform_evaluation, self.run_module._evaluate_trajectory_proposal,
+        from .native_flow import (
+            NativeScientificContext, _capture_proposal_buffer, _release_proposal_buffer,
+            _flush_exit_barrier,
         )
+        self.initial_loader = initial_loader
         self.decisions = self.current = None
         self.context = LegacyContext()
         for mutator in runtime_context.components.mutators.values():
@@ -1075,6 +1074,13 @@ class DurableTrajectory:
             if len(mutators) != 1 or not isinstance(mutators[0], RFD4Mutator):
                 raise ValueError("Ordinary variable-length recovery requires an exclusive RFD4 Mutator")
         policy = AcceptedSuccessorPolicy(rounds=max(0, int(self.args.steps) - 1), seed=int(self.args.seed))
+        # Capture the trajectory-owned buffer only once setup can no longer
+        # raise, so its reference is always balanced by the ``finally`` release.
+        self.scientific_context = NativeScientificContext(
+            self.args, loss, stages, runtime_config,
+            self.run_module.perform_evaluation, self.run_module._evaluate_trajectory_proposal,
+            proposal_buffer=_capture_proposal_buffer(),
+        )
         token = _ACTIVE.set(self)
         state = "failed"
         try:
@@ -1083,6 +1089,10 @@ class DurableTrajectory:
             if self.supply is not None:
                 self.supply.shutdown()
             self.decisions.dump_results(Path(self.args.out_dir), incremental=False)
+            # Flush archival writes before recording the terminal state; a
+            # background failure must not be reported as a completed run.
+            from astrolabe.evaluators.async_io import flush_default_writer
+            flush_default_writer()
             state = "completed"
             return self.current
         except (BlobUnavailable, FileNotFoundError) as error:
@@ -1091,8 +1101,14 @@ class DurableTrajectory:
             ) from error
         finally:
             _ACTIVE.reset(token)
-            if state == "completed" or not self.previously_completed:
-                try:
-                    _write_execution_summary(self.args, self.runtime, state=state, recovery="durable")
-                except Exception:
-                    logging.exception("Could not write ordinary trajectory execution summary")
+            _release_proposal_buffer(self.scientific_context.proposal_buffer)
+            try:
+                if state == "completed" or not self.previously_completed:
+                    try:
+                        _write_execution_summary(
+                            self.args, self.runtime, state=state, recovery="durable",
+                        )
+                    except Exception:
+                        logging.exception("Could not write ordinary trajectory execution summary")
+            finally:
+                _flush_exit_barrier()

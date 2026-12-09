@@ -247,6 +247,10 @@ def read_saved_rosetta_endpoints(paths, local_residues):
 
 def _prepare_original(path, binder_chains, target_chains, local_residues, root, *, strict_partition=False,
                       sequence_context=False):
+    # Runs inside the isolated endpoint worker, which intentionally has no
+    # Astrolabe installation or shared structure cache. The strict
+    # PERMISSIVE=False parser contract is preserved here; the main-process
+    # readers apply wait_for_path before binding the source bytes.
     from Bio.PDB import MMCIFParser, PDBParser, PDBIO, Select
 
     parser = MMCIFParser(QUIET=True) if Path(path).suffix.lower() in {".cif", ".mmcif"} else PDBParser(QUIET=True, PERMISSIVE=False)
@@ -774,7 +778,10 @@ def _wyman_worker(request):
 
 @lru_cache(maxsize=8)
 def _live_cached(request_json, source_sha256):
+    from astrolabe.evaluators.async_io import wait_for_path
+
     request = json.loads(request_json)
+    wait_for_path(request["path"])
     _require(hashlib.sha256(Path(request['path']).read_bytes()).hexdigest() == source_sha256, "Source changed before scoring")
     if request["kind"] == "proton":
         python_bin = request["proton_config"]["python_bin"]
@@ -847,6 +854,9 @@ def _proton_sequence(path, *, chains, proton_config, local_residues=None, residu
                                                            for c in chains) and len(set(chains)) == len(chains),
              "Proton sequence scoring requires distinct physical chain IDs")
     keys = None if local_residues is None else _mask(local_residues)
+    from astrolabe.evaluators.async_io import wait_for_path
+
+    wait_for_path(path)
     path = Path(path).resolve(strict=True)
     request = dict(kind="proton", scope="sequence", path=str(path), binder_chains=list(chains),
                    target_chains=[], local_residues=keys, residue_types=_validated_proton_residues(residue_types),
@@ -873,6 +883,7 @@ def _proton_pair_scores(path, **options):
     supports_oligomer_specific=True,
     result_scope="object",
     unit="model_energy",
+    thread_safe=False,
 )
 def proton_state_gap(eval_result, chains, proton_config, local_residues=None, residue_types=("H",),
                      selector=None, selector_context=None):
@@ -893,6 +904,7 @@ def proton_state_gap(eval_result, chains, proton_config, local_residues=None, re
     optional_params=["seed", "proton_config", "wyman_python", "ph_window", "residue_types", "local_residues", "selector"],
     supports_oligomer_specific=True,
     result_scope="object",
+    thread_safe=False,
     # The metric selects Rosetta scores, learned energies or a Wyman integral.
 )
 def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local_residues=None,
@@ -926,7 +938,11 @@ def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local
     for name in eval_result.names:
         keys = (fixed_keys if selector is None else
                 _scored_centers(selector, selector_context, name, set(binder + target)))
-        path = Path(eval_result.artifacts.structures[name]).resolve(strict=True)
+        from astrolabe.evaluators.async_io import wait_for_path
+
+        structure_path = eval_result.artifacts.structures[name]
+        wait_for_path(structure_path)
+        path = Path(structure_path).resolve(strict=True)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         kind = metric if metric in {"proton", "wyman"} else "rosetta"
         request = dict(kind=kind, path=str(path),

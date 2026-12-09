@@ -18,6 +18,13 @@ from tqdm import tqdm
 
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.folding_input import ProteinChain, Ligand, RnaChain, DnaChain
+from astrolabe.evaluators.preparation_cache import (
+    PreparationCache,
+    StaticFileArtifactCache,
+    preparation_reuse_enabled,
+    sha256_bytes,
+)
+from astrolabe.evaluators.worker_pool import GpuEvaluatorPool, resolve_workers_per_gpu
 from astrolabe.evaluators.x_masking import preserve_unknown_residue_sequence
 try:
     from alphafold3.common.folding_input import (
@@ -438,7 +445,14 @@ def _protein_msa_path_for_boltz(*, cplx_name: str, chain_id: str) -> Path:
     )
 
 
-def _resolve_protein_msa_for_boltz(*, chain, cplx_name: str, chain_id: str) -> str:
+def _resolve_protein_msa_for_boltz(
+    *,
+    chain,
+    cplx_name: str,
+    chain_id: str,
+    artifact_cache: StaticFileArtifactCache | None = None,
+    prep_cache: PreparationCache | None = None,
+) -> str:
     for raw in (getattr(chain, "unpaired_msa", None), getattr(chain, "paired_msa", None)):
         candidate = str(raw or "").strip()
         if not candidate or "\n" in candidate:
@@ -454,10 +468,22 @@ def _resolve_protein_msa_for_boltz(*, chain, cplx_name: str, chain_id: str) -> s
         return "empty"
 
     msa_path = _protein_msa_path_for_boltz(cplx_name=cplx_name, chain_id=chain_id)
+    # The destination is shared by requests for this chain. Always let the
+    # artifact cache verify its current bytes before returning the path.
+    return _stage_boltz_msa(msa_path, msa_text, artifact_cache)
+
+
+def _stage_boltz_msa(
+    msa_path: Path,
+    msa_text: str,
+    artifact_cache: StaticFileArtifactCache | None,
+) -> str:
     msa_path.parent.mkdir(parents=True, exist_ok=True)
+    if artifact_cache is not None:
+        artifact_cache.stage_text(msa_path, msa_text)
+        return str(msa_path)
     if msa_path.exists() and msa_path.read_text(encoding="utf-8") == msa_text:
         return str(msa_path)
-
     msa_path.write_text(msa_text, encoding="utf-8")
     return str(msa_path)
 
@@ -509,7 +535,14 @@ def _collect_head_to_tail_cyclic_chains_for_boltz(*, input_obj, protein_lengths:
     return out
 
 
-def from_af3_to_boltz(input_obj, *, core_pocket=None, remap_cyclic_chain_ids=False):
+def from_af3_to_boltz(
+    input_obj,
+    *,
+    core_pocket=None,
+    remap_cyclic_chain_ids=False,
+    artifact_cache: StaticFileArtifactCache | None = None,
+    prep_cache: PreparationCache | None = None,
+):
     sequences = []
     # fixme: boltz cannot handle multiple ccd codes for a single ligand, try to specify the chain name
     chain_idx = 1
@@ -560,6 +593,8 @@ def from_af3_to_boltz(input_obj, *, core_pocket=None, remap_cyclic_chain_ids=Fal
                     chain=chain,
                     cplx_name=cplx_name,
                     chain_id=input_chain_id,
+                    artifact_cache=artifact_cache,
+                    prep_cache=prep_cache,
                 ),
             }
             if str(getattr(chain, "id", "")) in cyclic_chain_ids:
@@ -717,6 +752,57 @@ class Boltz1Runner:
     def run_core_inference(self, data, out_dir):
         self.run_prediction(data, out_dir, capture_samples=True)
 
+    def _spawn_slot_worker(self, index: int, device: str) -> "Boltz1Runner":
+        """Create an isolated runner for one opt-in single-GPU slot."""
+        return type(self)(copy.deepcopy(self.config))
+
+    @staticmethod
+    def _dispatch_request(worker: "Boltz1Runner", request):
+        data, out_dir, capture_samples = request
+        return worker.run_prediction(data, out_dir, capture_samples=capture_samples)
+
+    def run_requests(
+        self,
+        requests,
+        *,
+        workers_per_gpu: int | None = None,
+        worker_factory=None,
+    ):
+        """Dispatch independent prediction requests across ``workers_per_gpu`` slots.
+
+        ``workers_per_gpu=1`` (the default) keeps the historical sequential path
+        with no pool overhead. ``requests`` items are ``(data, out_dir,
+        capture_samples)`` tuples and results keep exact input order.
+        """
+        requests = list(requests)
+        configured = (
+            self.config.get("workers_per_gpu")
+            if isinstance(self.config, dict)
+            else getattr(self.config, "workers_per_gpu", None)
+        )
+        workers = resolve_workers_per_gpu(
+            workers_per_gpu if workers_per_gpu is not None else configured
+        )
+        if workers > 1:
+            raise ValueError(
+                "Boltz in-process run_requests requires workers_per_gpu=1; "
+                "multi-slot inference requires isolated daemon workers"
+            )
+        if workers <= 1 or len(requests) <= 1:
+            return [self._dispatch_request(self, request) for request in requests]
+        pool = GpuEvaluatorPool(
+            worker_factory=worker_factory or self._spawn_slot_worker,
+            workers_per_gpu=workers,
+            device=str(getattr(self, "accelerator", "cuda:0")),
+            lazy_init=True,
+            invoke=self._dispatch_request,
+            worker_closer=lambda worker: getattr(worker, "close", lambda: None)(),
+        )
+        try:
+            return pool.map(requests)
+        finally:
+            pool.close()
+
     def run_prediction(
         self,
         data,
@@ -777,6 +863,8 @@ class Boltz1Runner:
             datamodule=data_module,
             return_predictions=False,
         )
+        if capture_samples:
+            pred_writer.flush_identity_writes()
 
     def load_model_once(
         self,

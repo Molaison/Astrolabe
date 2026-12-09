@@ -13,12 +13,31 @@ import Bio
 import numpy as np
 from Bio.PDB.DSSP import dssp_dict_from_pdb_file
 from Bio.PDB.Polypeptide import is_aa
-from Bio.PDB import PDBIO, PDBParser, MMCIFParser, Select
+from Bio.PDB import PDBIO, Select, Structure as BioStructure
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 from astrolabe.config.loss_config import parse_tmscore_selector
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
+from astrolabe.losses.structure_cache import (
+    get_or_compute,
+    load_biopdb_model_copy,
+    load_readonly_model,
+)
 from astrolabe.selectors.measurement import CoordinateSelection
+
+
+def _read_gemmi_structure(resolved: pathlib.Path):
+    import gemmi
+
+    return gemmi.read_structure(str(resolved))
+
+
+def _load_full_structure(path, structure_id: str):
+    """Isolated mutable structure copied from the shared cached parse."""
+    model = load_biopdb_model_copy(path)
+    structure = BioStructure.Structure(structure_id)
+    structure.add(model)
+    return structure
 
 
 @loss_registry.register(
@@ -44,18 +63,17 @@ def interface_backbone_rmsd(
     from scipy.spatial import cKDTree
 
     from astrolabe.core.chain_resolution import resolve_selector_chain_ids
-    from astrolabe.losses.design_screening import _load_biopython_structure
 
     if not np.isfinite(contact_cutoff) or contact_cutoff <= 0:
         raise ValueError("contact_cutoff must be positive and finite (angstrom).")
-    reference = next(_load_biopython_structure(pathlib.Path(reference_complex)).get_models())
+    reference = load_readonly_model(reference_complex)
     scores = {}
     for name in eval_result.names:
         binder = resolve_selector_chain_ids(name, binder_chain)
         target = resolve_selector_chain_ids(name, target_chain)
         if not binder or not target or set(binder) & set(target):
             raise ValueError("binder_chain and target_chain must select existing, disjoint chains.")
-        prediction = next(_load_biopython_structure(pathlib.Path(eval_result.artifacts.structures[name])).get_models())
+        prediction = load_readonly_model(eval_result.artifacts.structures[name])
         ref_residues, pred_residues = {}, {}
         for chain in binder + target:
             if chain not in reference or chain not in prediction:
@@ -160,11 +178,7 @@ def _write_protein_chain_subset_pdb(
     chain_ids: list[str],
     output_path: pathlib.Path,
 ) -> None:
-    if structure_path.suffix.lower() == ".cif":
-        parser = MMCIFParser(QUIET=True)
-    else:
-        parser = PDBParser(QUIET=True)
-    structure = parser.get_structure("protein_subset", str(structure_path))
+    structure = _load_full_structure(structure_path, "protein_subset")
     io = PDBIO()
     io.set_structure(structure)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -601,8 +615,7 @@ def _write_legacy_tm_chain(source, output, chain_id):
     # Keep the historical whole-author-chain PDB export, including its
     # treatment of nonpolymer records. Do not reinterpret these old strings
     # as protomer names, Selector expressions, or partial polymer positions.
-    parser = MMCIFParser(QUIET=True) if source.suffix.lower() == ".cif" else PDBParser(QUIET=True)
-    structure = parser.get_structure("tmscore", str(source))
+    structure = _load_full_structure(source, "tmscore")
     if not any(chain.id == chain_id for chain in structure.get_chains()):
         raise ValueError(f"physical chain {chain_id!r} is absent from {source}")
 
@@ -884,10 +897,9 @@ def _radius_of_gyration_from_coords(coords: np.ndarray) -> float:
 
 
 def _chain_coords_from_structure_file(path: str, chain_id: str, *, ca_only: bool = False) -> np.ndarray:
-    # gemmi supports both mmCIF and PDB.
-    import gemmi
-
-    st = gemmi.read_structure(path)
+    # gemmi supports both mmCIF and PDB; the parsed model is stat-cached and
+    # only ever read here.
+    st = get_or_compute(path, "gemmi_structure", _read_gemmi_structure, freeze=False)
     coords = []
     for model in st:
         for chain in model:
@@ -1198,8 +1210,7 @@ def min_dssp_fractions(eval_result, EHL_fractions, selector=None):
         if selector is not None:
             region = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
             wanted = region.polymer_residues()
-            parser = MMCIFParser(QUIET=True) if pathlib.Path(path).suffix.lower() in {".cif", ".mmcif"} else PDBParser(QUIET=True)
-            model = next(parser.get_structure(oligo_name, str(path)).get_models())
+            model = load_readonly_model(path)
             residues = [residue for residue in model.get_residues() if residue.id[0] == " " and is_aa(residue)]
             if len(residues) != len(dssp_list):
                 raise ValueError(f"DSSP does not cover the complete original protein in {oligo_name!r}")

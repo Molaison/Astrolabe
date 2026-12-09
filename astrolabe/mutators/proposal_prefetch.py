@@ -1,9 +1,11 @@
-"""One speculative CPU proposal batch, owned and reconciled by ordinary Trial."""
+"""One speculative proposal batch, owned and reconciled by ordinary Trial."""
 
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import Context
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
+import json
 import pickle
 from pathlib import Path
 from threading import Event
@@ -35,6 +37,9 @@ class FrozenCpuProposal:
         identity = (self.alias, self.budget, self.count, self.seed, self.body)
         return hashlib.sha256(pickle.dumps(identity, protocol=5)).hexdigest()
 
+    def with_seed(self, seed):
+        return replace(self, seed=seed)
+
     def receipt(self, proposal_request_id):
         return {
             "alias": self.alias, "budget": self.budget, "count": self.count, "seed": self.seed,
@@ -47,6 +52,67 @@ class FrozenCpuProposal:
                         pickle.loads(self.body), proposal_request_id=proposal_request_id)
 
 
+@dataclass(frozen=True, eq=False)
+class FrozenGenericProposal:
+    """Detached, mutator-agnostic frozen proposal task for background prefetch.
+
+    Equality and ``input_digest`` depend only on immutable scientific inputs
+    ``(alias, budget, count, seed, payload_digest)`` so deterministic re-checks
+    at claim time succeed without comparing callable object identities.
+    """
+
+    alias: str
+    budget: int
+    count: int
+    seed: int
+    payload_digest: str
+    runner: Callable[[int, str | None], AliasProposal]
+
+    @classmethod
+    def prepare(cls, alias, budget, count, seed, payload_identity, runner):
+        encoded = json.dumps(
+            payload_identity, sort_keys=True, separators=(",", ":"),
+            default=str, allow_nan=False,
+        ).encode("utf-8")
+        digest = hashlib.sha256(encoded).hexdigest()
+        return cls(alias, int(budget), int(count), int(seed), digest, runner)
+
+    @property
+    def input_digest(self):
+        encoded = json.dumps(
+            (self.alias, self.budget, self.count, self.seed, self.payload_digest),
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _identity_tuple(self):
+        return (self.alias, self.budget, self.count, self.seed, self.payload_digest)
+
+    def __eq__(self, other):
+        if not isinstance(other, FrozenGenericProposal):
+            return NotImplemented
+        return self._identity_tuple() == other._identity_tuple()
+
+    def __hash__(self):
+        return hash(self._identity_tuple())
+
+    def with_seed(self, seed):
+        return FrozenGenericProposal(
+            self.alias, self.budget, self.count, int(seed), self.payload_digest, self.runner,
+        )
+
+    def receipt(self, proposal_request_id):
+        return {
+            "alias": self.alias, "budget": self.budget, "count": self.count, "seed": self.seed,
+            "input_digest": self.input_digest,
+            "proposal_request_id": proposal_request_id,
+        }
+
+    def dispatch(self, client, dispatch, proposal_request_id=None):
+        del client, dispatch
+        return self.runner(self.seed, proposal_request_id)
+
+
 def _execute(client, dispatch, requests, request_ids, stop_sending, journal=None, path=None):
     """Dispatch frozen inputs until the coordinator revokes further sends."""
     producer_started_ns = time.monotonic_ns()
@@ -56,16 +122,20 @@ def _execute(client, dispatch, requests, request_ids, stop_sending, journal=None
         if not send and journal is None:
             outcomes.extend({"outcome": "not_sent"} for _ in requests[len(outcomes):])
             break
-        previous_receipt = client.last_runtime_receipt
+        previous_receipt = getattr(client, "last_runtime_receipt", None)
         try:
-            if journal is None:
-                result = request.dispatch(client, dispatch, proposal_id)
+            if journal is None or not isinstance(request, FrozenCpuProposal):
+                if not send:
+                    result = None
+                else:
+                    result = request.dispatch(client, dispatch, proposal_id)
             else:
                 result = journal.execute(path, index, request, client, dispatch, proposal_id, send=send)
         except BaseException as error:
             unknown = outcome_is_unknown(error)
             details = {}
-            if client.last_runtime_receipt and client.last_runtime_receipt is not previous_receipt:
+            current_receipt = getattr(client, "last_runtime_receipt", None)
+            if client is not None and current_receipt and current_receipt is not previous_receipt:
                 try:
                     details = proposal_daemon_receipt(client)
                 except BaseException as observation_error:
@@ -86,7 +156,11 @@ def _execute(client, dispatch, requests, request_ids, stop_sending, journal=None
             outcomes.append({"outcome": "not_sent"})
             continue
         results[request.alias] = result
-        receipt = result.requests[-1]
+        receipt = (
+            result.requests[-1]
+            if result.requests
+            else {"request_id": proposal_id, "alias": request.alias, "seed": request.seed}
+        )
         outcomes.append({**receipt, "runtime_request_id": receipt["request_id"], "outcome": "completed"})
     return results, outcomes, None, producer_started_ns, time.monotonic_ns()
 
@@ -97,7 +171,7 @@ class _Pending:
     receipt: dict
     parent: tuple
     scores: Any
-    requests: tuple[FrozenCpuProposal, ...]
+    requests: tuple[FrozenCpuProposal | FrozenGenericProposal, ...]
     stop_sending: Event
     future: Future[tuple[dict[str, AliasProposal], list[dict], BaseException | None, int, int]]
     evaluator_windows: list[tuple[int, int, int]]
@@ -112,17 +186,31 @@ class ProposalPrefetch:
         self.pending = None
         self.journal = None
 
-    def start(self, *, path, parent, scores, parent_receipt, step, requests, client, dispatch,
+    def start(self, *, path, parent, scores, parent_receipt, step, requests, client=None, dispatch=None,
               dispatch_count=1, discard_reason=None):
         if self.pending is not None:
             raise RuntimeError("A speculative proposal batch is already outstanding")
         if not requests:
             return
-        if self.journal is None:
+        if self.journal is not None:
+            # Durable mode must never silently drop journaling (terminal
+            # fencing/stable IDs) for the whole batch just because one request
+            # is a generic closure. Reject the unsupported mix instead.
+            unsupported = [
+                request.alias for request in requests
+                if not isinstance(request, FrozenCpuProposal)
+            ]
+            if unsupported:
+                raise ValueError(
+                    "Durable proposal journaling does not support "
+                    "FrozenGenericProposal requests: " + ", ".join(unsupported)
+                )
+            use_journal = True
+            journal_path, request_ids = self.journal.plan(step, parent_receipt["parent_digest"], requests)
+        else:
+            use_journal = False
             journal_path = None
             request_ids = tuple(uuid.uuid4().hex for _ in requests)
-        else:
-            journal_path, request_ids = self.journal.plan(step, parent_receipt["parent_digest"], requests)
         receipt = {
             **parent_receipt, "status": "pending", "trigger_step": step - 1, "step": step,
             "dispatch_count": dispatch_count,
@@ -139,13 +227,15 @@ class ProposalPrefetch:
             stop_sending.set()
         future = self.executor.submit(
             Context().run, _execute, client, dispatch, requests, request_ids, stop_sending,
-            self.journal, journal_path,
+            self.journal if use_journal else None, journal_path,
         )
         self.pending = _Pending(path, receipt, parent, scores, requests, stop_sending, future,
                                 [], discard_reason)
 
     def checkpoint(self):
         if (pending := self.pending) is None:
+            return None
+        if not all(isinstance(request, FrozenCpuProposal) for request in pending.requests):
             return None
         return {
             "path": pending.path, "parent": pending.parent, "step": pending.receipt["step"],

@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 import random
 import re
@@ -43,7 +44,9 @@ from astrolabe.mutators.proposal_composition import AtomicDraws, Draw, proposal_
 from astrolabe.mutators.proposal_contract import (
     AliasProposal, AtomicSample, MutationSequenceProvenance, ProposalRequest, StructureProposal, mutation_sequence_view,
 )
-from astrolabe.mutators.proposal_prefetch import FrozenCpuProposal, ProposalPrefetch
+from astrolabe.mutators.proposal_prefetch import (
+    FrozenCpuProposal, FrozenGenericProposal, ProposalPrefetch,
+)
 from astrolabe.mutators.random_substitution import (
     PoreBlockingSubstitutionMutator, RandomSubstitutionMutator, generate_aa_freqs,
 )
@@ -446,11 +449,62 @@ def _cpu_payload(request):
     return prepare(request.mutator, request.base, request.scores, request.runtime)
 
 
-def _prefetch_compatible(mutator):
+_PREFETCH_ALL_ENV = "ASTROLABE_PROPOSAL_PREFETCH_ALL"
+_ISOLATED_PREFETCH_FAMILIES = frozenset({
+    "mpnn", "vdm_pair", "vdm_ligand", "coupled", "sequence", "specialized",
+})
+
+
+def _prefetch_all_enabled(allow_all=None):
+    if allow_all is not None:
+        return bool(allow_all)
+    return os.environ.get(_PREFETCH_ALL_ENV, "").strip().lower() in {"1", "true", "yes"}
+
+
+def _cpu_prefetch_compatible(mutator):
     return (type(mutator) in (RandomSubstitutionMutator, XMixMutator)
-            and mutator.proposal_kind in {"mcmc", "xmix"}
+            and getattr(mutator, "proposal_kind", None) in {"mcmc", "xmix"}
             and not getattr(mutator, "predocker", None)
-            and is_sequence_proposal_selector(mutator.position_selector))
+            and is_sequence_proposal_selector(getattr(mutator, "position_selector", None)))
+
+
+def _prefetch_capability(mutator, *, allow_all=None):
+    """Return the safe prefetch mode for ``mutator``, or ``None`` if uncertified/unsafe.
+
+    Returns:
+      - ``"cpu_frozen"`` for exact MCMC/XMix sequence-only CPU daemon prefetch.
+      - ``"generic_isolated"`` for mutators/adapters that support isolated or
+        parent-bound batch proposal generation without per-attempt side effects.
+      - ``None`` when the mutator opts out, has per-attempt blockers, or is uncertified.
+    """
+    if getattr(mutator, "supports_proposal_prefetch", None) is False:
+        return None
+    if _cpu_prefetch_compatible(mutator):
+        return "cpu_frozen"
+    if _parent_batch_blockers((mutator,)):
+        return None
+    kind = getattr(mutator, "proposal_kind", None)
+    family = PROPOSAL_ADAPTERS.get(kind)
+    # A bare ``prepare_frozen_prefetch``/``prepare_proposal`` callable is not an
+    # isolation contract: it can still close over mutable module/global state.
+    # Only an explicit boolean declaration or a known isolated adapter family
+    # certifies that prefetch captures frozen inputs and derives explicit seeds.
+    declares_capability = (
+        getattr(mutator, "supports_proposal_prefetch", None) is True
+        or getattr(mutator, "supports_batch_proposal", None) is True
+        or getattr(mutator, "isolated_seed_mode", None) is True
+    )
+    if declares_capability or family in _ISOLATED_PREFETCH_FAMILIES:
+        return "generic_isolated"
+    if _prefetch_all_enabled(allow_all) and (
+        family is not None or callable(getattr(mutator, "propose", None))
+    ):
+        return "generic_isolated"
+    return None
+
+
+def _prefetch_compatible(mutator, *, allow_all=None):
+    return _prefetch_capability(mutator, allow_all=allow_all) is not None
 
 
 def _structure_scores(scores, reference):
@@ -1311,7 +1365,11 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                 if prepared is None:
                     result = _adapter(request)
                 elif result is None:
-                    result = frozen.dispatch(pool.client("mcmc_proposal", _CPU_FACTORY), _dispatch_cpu_proposal)
+                    client = (
+                        pool.client("mcmc_proposal", _CPU_FACTORY)
+                        if isinstance(frozen, FrozenCpuProposal) else None
+                    )
+                    result = frozen.dispatch(client, _dispatch_cpu_proposal)
             except EmptyMutationSelection:
                 empty_selections.add(mutator.alias)
                 frames[key] = None
@@ -1500,9 +1558,19 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                         request, contexts = prepare_request(mutator, base, {}, {}, 0, allocated_budget(mutator))
                         try:
                             with proposal_condition_scores(scores), proposal_allocation(mutator.alias, request.budget):
-                                frozen = FrozenCpuProposal.prepare(
-                                    mutator.alias, request.budget, request.count, request.seed, _cpu_payload(request),
-                                )
+                                if _cpu_prefetch_compatible(mutator):
+                                    frozen = FrozenCpuProposal.prepare(
+                                        mutator.alias, request.budget, request.count, request.seed, _cpu_payload(request),
+                                    )
+                                elif callable(getattr(mutator, "prepare_frozen_prefetch", None)):
+                                    frozen = mutator.prepare_frozen_prefetch(request)
+                                    if not isinstance(frozen, (FrozenCpuProposal, FrozenGenericProposal)):
+                                        raise TypeError(
+                                            f"{mutator.alias!r}.prepare_frozen_prefetch must return "
+                                            "FrozenCpuProposal or FrozenGenericProposal"
+                                        )
+                                else:
+                                    continue
                         except EmptyMutationSelection:
                             empty_selections.add(mutator.alias)
                             skipped_aliases.add(mutator.alias)
@@ -1578,7 +1646,7 @@ def _parent_batch_blockers(mutators):
 
     blockers = []
     for mutator in mutators:
-        alias = mutator.alias
+        alias = getattr(mutator, "alias", type(mutator).__name__)
         owner = getattr(mutator, "proposal_input_owner", mutator)
         selectors = {option: getattr(owner, option, None)
                      for option in ("position_selector", "helix_selector", "loop_selector")}
@@ -1687,6 +1755,10 @@ class TrajectoryProposalSupply:
         self._slot_lock = threading.RLock()
         self.readiness = {"requests": 0, "queue_empty_requests": 0,
                           "proposal_request_latency_ns": 0,
+                          "starvation_wait_ns": 0,
+                          "ready_hits": 0,
+                          "refill_count": 0,
+                          "discarded_on_parent_change": 0,
                           "preparation_barrier_wait_ns": 0,
                           "prefetch_claim_wait_ns": 0,
                           "producer_overlap_sample_ns": 0, "producer_windows_omitted": 0,
@@ -1717,6 +1789,21 @@ class TrajectoryProposalSupply:
     def ready_draws(self):
         return 0 if self.receipt is None else len(self.receipt["draw_attempts"]) - self.next_draw
 
+    def starvation_telemetry(self):
+        """Snapshot anti-starvation counters and wait timings for this supply."""
+        with self._slot_lock:
+            starvation_ns = int(self.readiness["starvation_wait_ns"])
+            return {
+                "starvation_wait_ns": starvation_ns,
+                "starvation_wait_ms": starvation_ns / 1_000_000.0,
+                "ready_hits": int(self.readiness["ready_hits"]),
+                "refill_count": int(self.readiness["refill_count"]),
+                "discarded_on_parent_change": int(self.readiness["discarded_on_parent_change"]),
+                "requests": int(self.readiness["requests"]),
+                "queue_empty_requests": int(self.readiness["queue_empty_requests"]),
+                "prefetch_claim_wait_ns": int(self.readiness["prefetch_claim_wait_ns"]),
+            }
+
     def checkpoint(self, current_scores):
         """Retain the undispatched draws only while their parent is current."""
         pool = None if self.scores is not current_scores or self.receipt is None else {
@@ -1728,7 +1815,12 @@ class TrajectoryProposalSupply:
         if self.prefetch is None:
             return {**(pool or {}), "slot_records": self.slot_records,
                     "readiness": self.readiness}
-        return {"pool": pool, "cpu_requests": tuple(asdict(request) for request in self.cpu_requests),
+        serializable_requests = (
+            tuple(asdict(request) for request in self.cpu_requests)
+            if all(isinstance(request, FrozenCpuProposal) for request in self.cpu_requests)
+            else ()
+        )
+        return {"pool": pool, "cpu_requests": serializable_requests,
                 "pending": self.prefetch.checkpoint(), "slot_records": self.slot_records,
                 "readiness": self.readiness}
 
@@ -1775,6 +1867,10 @@ class TrajectoryProposalSupply:
         self.scores = current_scores
 
     def invalidate(self, reason="run_failed"):
+        if (self.receipt is not None and self.ready_draws > 0
+                and reason not in {"run_ended", "run_failed"}):
+            with self._slot_lock:
+                self.readiness["discarded_on_parent_change"] += self.ready_draws
         self._stale_unconsumed_slots(reason)
         self._clear_pool()
         if self.prefetch is not None:
@@ -2006,6 +2102,10 @@ class TrajectoryProposalSupply:
                 "evaluator_request_slots": requests,
                 "queue_empty_slots": self.readiness["queue_empty_requests"],
                 "proposal_request_latency_total_ns": self.readiness["proposal_request_latency_ns"],
+                "starvation_wait_ns": self.readiness["starvation_wait_ns"],
+                "ready_hits": self.readiness["ready_hits"],
+                "refill_count": self.readiness["refill_count"],
+                "discarded_on_parent_change": self.readiness["discarded_on_parent_change"],
                 "preparation_barrier_wait_ns": self.readiness["preparation_barrier_wait_ns"],
                 "prefetch_claim_wait_ns": self.readiness["prefetch_claim_wait_ns"],
                 "producer_overlap_sample_ns": self.readiness["producer_overlap_sample_ns"],
@@ -2100,9 +2200,28 @@ class TrajectoryProposalSupply:
             raise ValueError("proposal draw_limit must be a positive integer")
         mutators = stage_manager.current_mutators
         if self.prefetch is not None and not all(_prefetch_compatible(mutator) for mutator in mutators):
-            raise ValueError("mutator.proposal_batch.prefetch: runtime requires exact MCMC/XMix with sequence-only Selectors")
+            incompatible = [
+                getattr(mutator, "alias", type(mutator).__name__)
+                for mutator in mutators if not _prefetch_compatible(mutator)
+            ]
+            raise ValueError(
+                "mutator.proposal_batch.prefetch: mutator(s) are uncertified or unsafe for "
+                f"speculative prefetch: {', '.join(incompatible)}"
+            )
         if self.prefetch is not None:
             self.prefetch.require_verified()
+        cpu_prefetch = (
+            self.prefetch is not None
+            and all(_cpu_prefetch_compatible(mutator) for mutator in mutators)
+        )
+        frozen_prefetch = self.prefetch is not None and (
+            cpu_prefetch
+            or any(
+                _cpu_prefetch_compatible(mutator)
+                or callable(getattr(mutator, "prepare_frozen_prefetch", None))
+                for mutator in mutators
+            )
+        )
         blockers = _parent_batch_blockers(mutators) if settings.count > 1 else []
         reusable = not blockers
         record_pore_draw = (settings.count > 1 and reusable and len(mutators) == 1
@@ -2146,11 +2265,14 @@ class TrajectoryProposalSupply:
         if not same_pool:
             refilled = True
             if self.receipt is not None and self.ready_draws:
+                with self._slot_lock:
+                    self.readiness["discarded_on_parent_change"] += self.ready_draws
                 reason = self._pool_invalidation_reason(parent, scores)
                 self._stale_unconsumed_slots(reason)
             self._clear_pool()
             contexts = []
             live_refill = False
+            refill_started_ns = time.monotonic_ns()
 
             def claim_cpu_refill(requests):
                 nonlocal prefetch_claimed
@@ -2177,11 +2299,16 @@ class TrajectoryProposalSupply:
                         if reusable and draw_limit is not None
                         else None if reusable else 1
                     ),
-                    claim_cpu_refill=claim_cpu_refill if self.prefetch is not None else None,
+                    claim_cpu_refill=claim_cpu_refill if frozen_prefetch else None,
                 )
                 result = receipt, tuple(contexts)
                 if self.prefetch is not None:
-                    return (*result, tuple(asdict(request) for request in self.cpu_requests))
+                    serializable = (
+                        tuple(asdict(request) for request in self.cpu_requests)
+                        if all(isinstance(request, FrozenCpuProposal) for request in self.cpu_requests)
+                        else ()
+                    )
+                    return (*result, serializable)
                 return result
 
             from astrolabe.design.native_flow import native_proposal_refill
@@ -2190,25 +2317,34 @@ class TrajectoryProposalSupply:
                 result = native_proposal_refill(
                     refill, parent=parent, scores=scores, step=step
                 )
+            refill_wait_ns = time.monotonic_ns() - refill_started_ns
+            with self._slot_lock:
+                self.readiness["refill_count"] += 1
+                self.readiness["starvation_wait_ns"] += refill_wait_ns
             self.input_files = (*parent_files, *input_files.values())
             if not self.inputs_current():
                 raise RuntimeError("An external proposal input changed while preparing the batch")
             self.receipt, self.selector_contexts = result[:2]
             self.last_refilled = True
             if self.prefetch is not None:
-                self.cpu_requests = tuple(FrozenCpuProposal(**request) for request in result[2])
                 if not live_refill:
+                    self.cpu_requests = tuple(FrozenCpuProposal(**request) for request in result[2])
                     prefetch_claimed = self.prefetch.pending is not None
                     self.prefetch.claim(step=step, parent=parent, scores=scores, requests=self.cpu_requests)
+                elif cpu_prefetch:
+                    self.cpu_requests = tuple(FrozenCpuProposal(**request) for request in result[2])
             self.parent = parent
             self.parent_identity = parent_identity
             self.scores = scores
             input_digests = ({"input_digests": {request.alias: request.input_digest for request in self.cpu_requests}}
-                             if self.prefetch is not None else {})
+                             if self.prefetch is not None and self.cpu_requests else {})
             self._publish(out / f"supply-{step:06d}.json", {
                 **parent_receipt, **self.receipt, **input_digests, "parent_batch_blockers": blockers,
                 **({"external_input_paths": list(input_files)} if input_files else {}),
             })
+        else:
+            with self._slot_lock:
+                self.readiness["ready_hits"] += 1
         draw = self.next_draw
         self.next_draw += 1
         source = ("prefetch" if prefetch_claimed else
@@ -2252,13 +2388,15 @@ class TrajectoryProposalSupply:
             # Stable adapters already prepared this payload on the accepted
             # graph. Advance only its seed for the next refill.
             requests = tuple(
-                replace(request, seed=_proposal_seed(args.seed, next_step, request.alias))
+                request.with_seed(_proposal_seed(args.seed, next_step, request.alias))
                 for request in self.cpu_requests
             )
+            has_cpu = any(isinstance(request, FrozenCpuProposal) for request in requests)
             self.prefetch.start(
                 path=out / f"prefetch-{next_step:06d}.json", parent=parent, scores=scores,
                 parent_receipt=parent_receipt, step=next_step, requests=requests,
-                client=self.daemons.client("mcmc_proposal", _CPU_FACTORY), dispatch=_dispatch_cpu_proposal,
+                client=(self.daemons.client("mcmc_proposal", _CPU_FACTORY) if has_cpu else None),
+                dispatch=(_dispatch_cpu_proposal if has_cpu else None),
                 dispatch_count=settings.dispatch_count,
             )
         self._write_readiness()

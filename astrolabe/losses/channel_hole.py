@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
 import numpy as np
-from Bio.PDB import MMCIFParser, PDBIO, PDBParser
+from Bio.PDB import PDBIO, Structure as BioStructure
 
 from astrolabe.core.repeat_symmetry import (
     apply_transform,
@@ -21,6 +21,7 @@ from astrolabe.core.repeat_symmetry import (
 )
 from astrolabe.structure_processors.hole_assets import hole_asset_options, require_hole_assets
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
+from astrolabe.losses.structure_cache import load_biopdb_model_copy
 
 
 DEFAULT_EFFECTIVE_RADIUS_CUTOFF = 4.0
@@ -65,16 +66,18 @@ def _normalize_vector(vec: np.ndarray) -> np.ndarray:
     return arr / norm
 
 
-def _parser_for_path(path: pathlib.Path):
-    if path.suffix.lower() in {".cif", ".mmcif"}:
-        return MMCIFParser(QUIET=True)
-    return PDBParser(QUIET=True)
-
-
 def _load_structure(path_like: str | pathlib.Path):
+    """Return an isolated mutable copy of the cached parse.
+
+    Alignment writes transformed coordinates back into this model, so every
+    caller receives its own copy and the cached template can never be poisoned
+    by a concurrent loss thread.
+    """
     path = _as_path(path_like)
-    parser = _parser_for_path(path)
-    return parser.get_structure(path.stem, str(path))
+    model = load_biopdb_model_copy(path)
+    structure = BioStructure.Structure(path.stem)
+    structure.add(model)
+    return structure
 
 
 def _polymer_residues(chain) -> list[Any]:
@@ -957,6 +960,9 @@ def _channel_hole_metrics_by_oligo(
     description="Best-of-9 HOLE score using a reference-spheres frame or the current exact-cyclic axis.",
     result_scope="object",
     unit="dimensionless",
+    # Scans write shared per-step output directories and build a process-global
+    # runtime context; concurrent metrics could race on those paths.
+    thread_safe=False,
 )
 def channel_hole(
     eval_result,
@@ -1005,6 +1011,7 @@ def channel_hole(
     description="Effective path length of the best channel_hole scan.",
     result_scope="object",
     unit="angstrom",
+    thread_safe=False,
 )
 def best_channel_effective_path_len(
     eval_result,
@@ -1056,6 +1063,7 @@ def best_channel_effective_path_len(
     description="Minimum radius of the best channel_hole scan.",
     result_scope="object",
     unit="angstrom",
+    thread_safe=False,
 )
 def best_channel_min_radius(
     eval_result,
@@ -1109,6 +1117,7 @@ def best_channel_min_radius(
     description="Smooth negative softplus penalty over all valid HOLE scan minimum radii.",
     result_scope="object",
     unit="angstrom",
+    thread_safe=False,
 )
 def channel_softplus_radius(
     eval_result,

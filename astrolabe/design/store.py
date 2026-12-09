@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import threading
 from typing import Any, Generic, TypeVar
 from urllib.parse import quote, unquote
 
@@ -28,6 +29,7 @@ from .types import Blob, Codec, Key
 
 
 T = TypeVar("T")
+_EXACT_PRIMITIVE_TYPES = frozenset((int, str, bool, type(None)))
 
 
 class BlobUnavailable(KeyError):
@@ -96,7 +98,12 @@ class JSONCodec:
     def decode(self, data: bytes) -> Any:
         if not isinstance(data, bytes):
             raise TypeError("encoded JSON data must be bytes")
-        return _decode_json(data)
+        value = _decode_json(data)
+        # ``json.loads`` maps an overflowing literal such as ``1e999`` to
+        # ``inf`` without invoking ``parse_constant``. Validate the decoded
+        # tree so reload enforces the same finite-float contract as encode.
+        _validate_json_native(value, path="$")
+        return value
 
     def references(self, value: Any) -> tuple[Blob, ...]:
         _validate_json_native(value, path="$")
@@ -176,6 +183,46 @@ class DataclassCodec(Generic[T]):
                 raise TypeError("nested_types entries must be dataclass types")
             registered[_type_tag(nested_type)] = nested_type
         self._types = registered
+        self._field_cache: dict[
+            type[Any],
+            tuple[
+                str,
+                tuple[tuple[str, bool], ...],
+                frozenset[str],
+                frozenset[str],
+                tuple[str, ...],
+            ],
+        ] = {}
+
+    def _type_info(
+        self,
+        value_type: type[Any],
+    ) -> tuple[
+        str,
+        tuple[tuple[str, bool], ...],
+        frozenset[str],
+        frozenset[str],
+        tuple[str, ...],
+    ]:
+        cached = self._field_cache.get(value_type)
+        if cached is not None:
+            return cached
+        tag = _type_tag(value_type)
+        dc_fields = fields(value_type)
+        encode_fields = tuple(
+            (item.name, bool(item.metadata.get("omit_none")))
+            for item in dc_fields
+        )
+        all_names = frozenset(item.name for item in dc_fields)
+        required_names = frozenset(
+            item.name
+            for item in dc_fields
+            if not (item.metadata.get("omit_none") and item.default is None)
+        )
+        ref_fields = tuple(item.name for item in dc_fields)
+        info = (tag, encode_fields, all_names, required_names, ref_fields)
+        self._field_cache[value_type] = info
+        return info
 
     def register_types(self, *value_types: type[Any]) -> None:
         """Register additional dataclass types before first encode/decode use."""
@@ -199,21 +246,59 @@ class DataclassCodec(Generic[T]):
         # still needs its separate check after dataclass constructors have run.
         if self.value_type is not object:
             self._validate_root(value)
-        return _json_bytes(self._encode_value(value, path="$"))
+        try:
+            encoded = self._encode_value_fast(value)
+        except (TypeError, ValueError):
+            encoded = self._encode_value(value, path="$")
+        return _json_bytes(encoded)
+
+    def _encode_with_references(self, value: T) -> tuple[bytes, tuple[Blob, ...]]:
+        """Encode value and collect its Blob references in a single traversal."""
+        self._sealed = True
+        if self.value_type is not object:
+            self._validate_root(value)
+        refs: list[Blob] = []
+        try:
+            encoded = self._encode_value_fast(value, refs)
+        except (TypeError, ValueError):
+            encoded = self._encode_value(value, path="$")
+            return _json_bytes(encoded), self.references(value)
+        return _json_bytes(encoded), tuple(refs)
 
     def decode(self, data: bytes) -> T:
         self._sealed = True
         if not isinstance(data, bytes):
             raise TypeError("encoded dataclass data must be bytes")
-        value = self._decode_value(_decode_json(data), path="$")
+        parsed = _decode_json(data)
+        try:
+            value = self._decode_value_fast(parsed)
+        except (TypeError, ValueError):
+            value = self._decode_value(parsed, path="$")
         self._validate_root(value)
         return value
+
+    def _decode_references(self, data: bytes) -> tuple[Blob, ...]:
+        """Decode and validate encoded bytes, returning all contained Blob references."""
+        self._sealed = True
+        if not isinstance(data, bytes):
+            raise TypeError("encoded dataclass data must be bytes")
+        parsed = _decode_json(data)
+        try:
+            value = self._decode_value_fast(parsed)
+        except (TypeError, ValueError):
+            value = self._decode_value(parsed, path="$")
+        return self.references(value)
 
     def references(self, value: T) -> tuple[Blob, ...]:
         self._sealed = True
         if self.value_type is not object:
             self._validate_root(value)
-        return tuple(self._collect_references(value, path="$"))
+        result: list[Blob] = []
+        try:
+            self._collect_references_fast(value, result)
+        except (TypeError, ValueError):
+            return tuple(self._collect_references(value, path="$"))
+        return tuple(result)
 
     def compatibility_key(self) -> tuple[Any, ...]:
         root = "*" if self.value_type is object else _type_tag(self.value_type)
@@ -226,7 +311,10 @@ class DataclassCodec(Generic[T]):
 
     def _validate_root(self, value: Any) -> None:
         if self.value_type is object:
-            self._validate_structured_value(value, path="$")
+            try:
+                self._validate_structured_value_fast(value)
+            except (TypeError, ValueError):
+                self._validate_structured_value(value, path="$")
             return
         if not is_dataclass(value) or isinstance(value, type):
             raise TypeError(
@@ -240,6 +328,279 @@ class DataclassCodec(Generic[T]):
         tag = _type_tag(type(value))
         if tag not in self._types:
             raise TypeError(f"dataclass type {tag!r} is not registered")
+
+    def _validate_structured_value_fast(self, value: Any) -> None:
+        vtype = type(value)
+        if value is None or vtype is str or vtype is int or vtype is bool or vtype is bytes:
+            return
+        if vtype is float:
+            if not math.isfinite(value):
+                raise ValueError("non-finite float")
+            return
+        if vtype is tuple or vtype is list:
+            if not value or set(map(type, value)) <= _EXACT_PRIMITIVE_TYPES:
+                return
+            for item in value:
+                self._validate_structured_value_fast(item)
+            return
+        if vtype is dict:
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise TypeError("dictionary keys must be strings")
+                self._validate_structured_value_fast(item)
+            return
+        cached = self._field_cache.get(vtype)
+        if cached is not None:
+            tag, _, _, _, ref_fields = cached
+            if tag not in self._types:
+                raise TypeError(f"dataclass type {tag!r} is not registered")
+            for name in ref_fields:
+                self._validate_structured_value_fast(getattr(value, name))
+            return
+        if isinstance(value, (str, bool, int, bytes, Path)):
+            return
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError("non-finite float")
+            return
+        if isinstance(value, (tuple, list, set, frozenset)):
+            for item in value:
+                self._validate_structured_value_fast(item)
+            return
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise TypeError("dictionary keys must be strings")
+                self._validate_structured_value_fast(item)
+            return
+        if is_dataclass(value) and not isinstance(value, type):
+            tag, _, _, _, ref_fields = self._type_info(vtype)
+            if tag not in self._types:
+                raise TypeError(f"dataclass type {tag!r} is not registered")
+            for name in ref_fields:
+                self._validate_structured_value_fast(getattr(value, name))
+            return
+        raise TypeError("unsupported structured value")
+
+    def _encode_value_fast(self, value: Any, refs: list[Blob] | None = None) -> Any:
+        vtype = type(value)
+        if value is None or vtype is str or vtype is int or vtype is bool:
+            return value
+        if vtype is float:
+            if not math.isfinite(value):
+                raise ValueError("non-finite float")
+            return value
+        if vtype is tuple:
+            if not value or set(map(type, value)) <= _EXACT_PRIMITIVE_TYPES:
+                return {"$tuple": value}
+            return {"$tuple": [self._encode_value_fast(item, refs) for item in value]}
+        if vtype is list:
+            if not value or set(map(type, value)) <= _EXACT_PRIMITIVE_TYPES:
+                return {"$list": value}
+            return {"$list": [self._encode_value_fast(item, refs) for item in value]}
+        if vtype is dict:
+            encoded_dict: dict[str, Any] = {}
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise TypeError("dictionary keys must be strings")
+                encoded_dict[key] = self._encode_value_fast(item, refs)
+            return {"$dict": encoded_dict}
+        if vtype is bytes:
+            return {"$bytes": base64.b64encode(value).decode("ascii")}
+        cached = self._field_cache.get(vtype)
+        if cached is not None:
+            if refs is not None and vtype is Blob:
+                refs.append(value)
+            tag, encode_fields, _, _, _ = cached
+            if tag not in self._types:
+                raise TypeError(f"nested dataclass type {tag!r} is not registered")
+            encoded_fields: dict[str, Any] = {}
+            for name, omit_none in encode_fields:
+                field_value = getattr(value, name)
+                if omit_none and field_value is None:
+                    continue
+                encoded_fields[name] = self._encode_value_fast(field_value, refs)
+            return {"$dataclass": tag, "fields": encoded_fields}
+        if isinstance(value, (str, bool, int)):
+            return value
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError("non-finite float")
+            return value
+        if isinstance(value, bytes):
+            return {"$bytes": base64.b64encode(value).decode("ascii")}
+        if isinstance(value, Path):
+            return {"$path": value.as_posix()}
+        if isinstance(value, tuple):
+            return {"$tuple": [self._encode_value_fast(item, refs) for item in value]}
+        if isinstance(value, list):
+            return {"$list": [self._encode_value_fast(item, refs) for item in value]}
+        if isinstance(value, (set, frozenset)):
+            encoded_items = [self._encode_value_fast(item, refs) for item in value]
+            encoded_items.sort(
+                key=lambda item: json.dumps(
+                    item, sort_keys=True, separators=(",", ":")
+                )
+            )
+            return {"$set": encoded_items}
+        if isinstance(value, dict):
+            encoded_dict = {}
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise TypeError("dictionary keys must be strings")
+                encoded_dict[key] = self._encode_value_fast(item, refs)
+            return {"$dict": encoded_dict}
+        if is_dataclass(value) and not isinstance(value, type):
+            if refs is not None and (vtype is Blob or isinstance(value, Blob)):
+                refs.append(value)
+            tag, encode_fields, _, _, _ = self._type_info(vtype)
+            if tag not in self._types:
+                raise TypeError(f"nested dataclass type {tag!r} is not registered")
+            encoded_fields: dict[str, Any] = {}
+            for name, omit_none in encode_fields:
+                field_value = getattr(value, name)
+                if omit_none and field_value is None:
+                    continue
+                encoded_fields[name] = self._encode_value_fast(field_value, refs)
+            return {"$dataclass": tag, "fields": encoded_fields}
+        raise TypeError("unsupported dataclass field value")
+
+    def _decode_value_fast(self, value: Any) -> Any:
+        vtype = type(value)
+        if value is None or vtype is str or vtype is int or vtype is bool:
+            return value
+        if vtype is float:
+            if not math.isfinite(value):
+                raise ValueError("non-finite float")
+            return value
+        if vtype is not dict:
+            raise ValueError("invalid encoded value")
+        size = len(value)
+        if size == 1:
+            if "$tuple" in value:
+                encoded = value["$tuple"]
+                if type(encoded) is not list:
+                    raise ValueError("invalid tuple value")
+                if not encoded:
+                    return ()
+                if set(map(type, encoded)) <= _EXACT_PRIMITIVE_TYPES:
+                    return tuple(encoded)
+                return tuple(self._decode_value_fast(item) for item in encoded)
+            if "$dict" in value:
+                encoded = value["$dict"]
+                if type(encoded) is not dict:
+                    raise ValueError("invalid dictionary value")
+                return {
+                    key: self._decode_value_fast(item)
+                    for key, item in encoded.items()
+                }
+            if "$list" in value:
+                encoded = value["$list"]
+                if type(encoded) is not list:
+                    raise ValueError("invalid list value")
+                if not encoded or set(map(type, encoded)) <= _EXACT_PRIMITIVE_TYPES:
+                    return encoded
+                return [self._decode_value_fast(item) for item in encoded]
+            if "$bytes" in value:
+                encoded = value["$bytes"]
+                if type(encoded) is not str:
+                    raise ValueError("invalid bytes value")
+                return base64.b64decode(encoded.encode("ascii"), validate=True)
+            if "$path" in value:
+                encoded = value["$path"]
+                if type(encoded) is not str:
+                    raise ValueError("invalid path value")
+                return Path(encoded)
+            if "$set" in value:
+                encoded = value["$set"]
+                if type(encoded) is not list:
+                    raise ValueError("invalid set value")
+                return {self._decode_value_fast(item) for item in encoded}
+            raise ValueError("unknown dataclass codec envelope")
+        if size == 2 and "$dataclass" in value and "fields" in value:
+            tag = value["$dataclass"]
+            encoded_fields = value["fields"]
+            if type(tag) is not str or type(encoded_fields) is not dict:
+                raise ValueError("invalid dataclass envelope")
+            value_type = self._types.get(tag)
+            if value_type is None:
+                raise TypeError(f"unregistered dataclass type {tag!r}")
+            _, _, expected_fields, required_fields, _ = self._type_info(value_type)
+            keys = encoded_fields.keys()
+            if not (required_fields <= keys <= expected_fields):
+                raise ValueError(
+                    f"dataclass fields for {tag!r} do not match the registered type"
+                )
+            return value_type(
+                **{
+                    name: self._decode_value_fast(item)
+                    for name, item in encoded_fields.items()
+                }
+            )
+        raise ValueError("unknown dataclass codec envelope")
+
+    def _collect_references_fast(self, value: Any, out: list[Blob]) -> None:
+        vtype = type(value)
+        if value is None or vtype is str or vtype is int or vtype is bool or vtype is bytes:
+            return
+        if vtype is float:
+            if self.value_type is object and not math.isfinite(value):
+                raise ValueError("non-finite float")
+            return
+        if vtype is Blob:
+            if self.value_type is object:
+                self._validate_structured_value_fast(value)
+            out.append(value)
+            return
+        if vtype is tuple or vtype is list:
+            if not value or set(map(type, value)) <= _EXACT_PRIMITIVE_TYPES:
+                return
+            for item in value:
+                self._collect_references_fast(item, out)
+            return
+        if vtype is dict:
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise TypeError("dictionary keys must be strings")
+                self._collect_references_fast(item, out)
+            return
+        cached = self._field_cache.get(vtype)
+        if cached is not None:
+            tag, _, _, _, ref_fields = cached
+            if tag not in self._types:
+                raise TypeError(f"nested dataclass type {tag!r} is not registered")
+            for name in ref_fields:
+                self._collect_references_fast(getattr(value, name), out)
+            return
+        if isinstance(value, (str, bool, int, bytes, Path)):
+            return
+        if isinstance(value, float):
+            if self.value_type is object and not math.isfinite(value):
+                raise ValueError("non-finite float")
+            return
+        if isinstance(value, Blob):
+            if self.value_type is object:
+                self._validate_structured_value_fast(value)
+            out.append(value)
+            return
+        if isinstance(value, (tuple, list, set, frozenset)):
+            for item in value:
+                self._collect_references_fast(item, out)
+            return
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise TypeError("dictionary keys must be strings")
+                self._collect_references_fast(item, out)
+            return
+        if is_dataclass(value) and not isinstance(value, type):
+            tag, _, _, _, ref_fields = self._type_info(vtype)
+            if tag not in self._types:
+                raise TypeError(f"nested dataclass type {tag!r} is not registered")
+            for name in ref_fields:
+                self._collect_references_fast(getattr(value, name), out)
+            return
+        raise TypeError("unsupported referenced value")
 
     def _validate_structured_value(self, value: Any, *, path: str) -> None:
         if value is None or isinstance(value, (str, bool, int, bytes, Path)):
@@ -497,7 +858,8 @@ def _file_identity(status: os.stat_result) -> tuple[int, ...]:
 
 @dataclass(frozen=True)
 class _DurableMember:
-    encoded: bytes
+    encoded_size: int
+    encoded_digest: str
     codec: Codec[Any]
     compatibility: Any
     children: tuple[Blob, ...]
@@ -512,22 +874,96 @@ class _CheckpointMember:
     children: tuple[Blob, ...]
 
 
+class _MemoryCache(OrderedDict):
+    """OrderedDict byte-budget cache keeping dict compatibility for DataStore._memory."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.total_bytes = 0
+        super().__init__()
+        if args or kwargs:
+            self.update(*args, **kwargs)
+
+    def __setitem__(self, key: Blob, value: bytes) -> None:
+        old = super().get(key)
+        if old is not None:
+            self.total_bytes -= len(old)
+        super().__setitem__(key, value)
+        self.total_bytes += len(value)
+
+    def __delitem__(self, key: Blob) -> None:
+        old = super().__getitem__(key)
+        super().__delitem__(key)
+        self.total_bytes -= len(old)
+
+    def pop(self, key: Blob, *args: Any) -> Any:
+        if key in self:
+            old = super().__getitem__(key)
+            super().__delitem__(key)
+            self.total_bytes -= len(old)
+            return old
+        if args:
+            return args[0]
+        raise KeyError(key)
+
+    def popitem(self, last: bool = True) -> tuple[Blob, bytes]:
+        key, value = super().popitem(last=last)
+        self.total_bytes -= len(value)
+        return key, value
+
+    def clear(self) -> None:
+        super().clear()
+        self.total_bytes = 0
+
+    def setdefault(self, key: Blob, default: Any = None) -> Any:
+        if key in self:
+            return self[key]
+        self[key] = default
+        return default
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        if len(args) > 1:
+            raise TypeError(f"update expected at most 1 argument, got {len(args)}")
+        if args:
+            other = args[0]
+            items = other.items() if hasattr(other, "items") else other
+            for key, value in items:
+                self[key] = value
+        for key, value in kwargs.items():
+            self[key] = value
+
+
 class DataStore:
     """Content-addressed storage with memory-only and optional durable modes."""
 
     # Bound retained proofs, not the existing store's scientific data lifetime.
     _PROOF_LIMIT = 4096
+    _DEFAULT_MEMORY_BUDGET_BYTES = 128 * 1024 * 1024
 
     def __init__(
-        self, root: Path | None = None, *, reuse_durable_closures: bool = False,
+        self,
+        root: Path | None = None,
+        *,
+        reuse_durable_closures: bool = False,
+        memory_budget_bytes: int | None = _DEFAULT_MEMORY_BUDGET_BYTES,
     ) -> None:
-        self.root = checkpoint_blobs._logical_root(None if root is None else Path(root))
+        # Freeze the absolute root at construction. A later ``os.chdir`` must
+        # not move durable bytes or invalidate ``_persisted`` for this store.
+        self.root = checkpoint_blobs._logical_root(
+            None if root is None else Path(root).resolve()
+        )
         self._checkpoint_db = checkpoint_blobs.checkpoint_db(self.root)
-        self._memory: dict[Blob, bytes] = {}
+        # Guards ``_memory``/``_persisted`` and the validated-children LRU. Disk
+        # I/O is deliberately performed outside this lock.
+        self._lock = threading.RLock()
+        self._memory: _MemoryCache = _MemoryCache()
+        self._persisted: set[Blob] = set()
+        self._memory_budget_bytes: int | None = None
+        self.memory_budget_bytes = memory_budget_bytes
         self._codecs: dict[str, Codec[Any]] = {}
         self._durable_members: OrderedDict[Blob, _DurableMember] = OrderedDict()
         self._durable_directories: OrderedDict[Path, tuple[int, ...]] = OrderedDict()
         self._checkpoint_members: OrderedDict[Blob, _CheckpointMember] = OrderedDict()
+        self._put_children: OrderedDict[Blob, tuple[Codec[Any], Any, tuple[Blob, ...]]] = OrderedDict()
         self._checkpoint_scope: tuple[int, Path] | None = None
         self._durable_scope: tuple[int, Path] | None = None
         self.reuse_durable_closures = reuse_durable_closures
@@ -536,6 +972,63 @@ class DataStore:
     def storage_path(self) -> Path | None:
         """Physical storage path; root remains the logical object root."""
         return self._checkpoint_db if self._checkpoint_db is not None else self.root
+
+    @property
+    def memory_budget_bytes(self) -> int | None:
+        return self._memory_budget_bytes
+
+    @memory_budget_bytes.setter
+    def memory_budget_bytes(self, value: int | None) -> None:
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError("memory_budget_bytes must be a non-negative integer or None")
+        self._memory_budget_bytes = value
+        self._evict_memory_if_needed()
+
+    @property
+    def memory_bytes(self) -> int:
+        with self._lock:
+            return self._memory.total_bytes
+
+    def _evict_memory_if_needed(self) -> None:
+        with self._lock:
+            if self.root is None or self._memory_budget_bytes is None:
+                return
+            excess = self._memory.total_bytes - self._memory_budget_bytes
+            if excess <= 0:
+                return
+            to_evict: list[Blob] = []
+            for reference, encoded in self._memory.items():
+                if reference not in self._persisted:
+                    continue
+                to_evict.append(reference)
+                excess -= len(encoded)
+                if excess <= 0:
+                    break
+            for reference in to_evict:
+                self._memory.pop(reference, None)
+                self._persisted.discard(reference)
+
+    def _mark_persisted(self, references: Any) -> None:
+        if self.root is None:
+            return
+        with self._lock:
+            for reference in references:
+                if reference in self._memory:
+                    self._persisted.add(reference)
+        self._evict_memory_if_needed()
+
+    def release(self, references: Any) -> int:
+        """Drop entries from an in-memory cache without touching durable bytes."""
+        released = 0
+        with self._lock:
+            for reference in references:
+                if not isinstance(reference, Blob):
+                    raise TypeError("references must contain Blob values")
+                if reference in self._memory:
+                    self._memory.pop(reference, None)
+                    self._persisted.discard(reference)
+                    released += 1
+        return released
 
     @property
     def reuse_durable_closures(self) -> bool:
@@ -577,26 +1070,84 @@ class DataStore:
 
     @profiled("datastore.put")
     def put(self, value: Any, codec: Codec[Any]) -> Blob:
-        self.register(codec)
+        if self._codecs.get(getattr(codec, "identity", None)) is not codec:
+            self.register(codec)
         if self.root is not None and getattr(codec, "persistent", True) is False:
             raise ValueError("Process-local resources cannot enter a durable DataStore")
-        encoded = codec.encode(value)
-        if not isinstance(encoded, bytes):
-            raise TypeError("codec.encode() must return bytes")
-        references = codec.references(value)
-        if not isinstance(references, tuple) or any(
-            not isinstance(reference, Blob) for reference in references
-        ):
-            raise TypeError("codec.references() must return tuple[Blob, ...]")
+        if type(codec) is DataclassCodec:
+            # ``_encode_with_references`` is only an encoder optimization; its
+            # child list is not proof that the bytes decode. Validation happens
+            # on first persist via ``_children_for_verified_bytes``.
+            encoded = codec.encode(value)
+        else:
+            encoded = codec.encode(value)
+            if not isinstance(encoded, bytes):
+                raise TypeError("codec.encode() must return bytes")
+            references = codec.references(value)
+            if not isinstance(references, tuple) or any(
+                not isinstance(reference, Blob) for reference in references
+            ):
+                raise TypeError("codec.references() must return tuple[Blob, ...]")
         reference = Blob(
             identity=Key(hashlib.sha256(encoded).hexdigest()),
             codec=codec.identity,
         )
-        existing = self._memory.get(reference)
-        if existing is not None and existing != encoded:
-            raise ValueError("codec produced different bytes for the same digest")
-        self._memory[reference] = encoded
+        with self._lock:
+            existing = self._memory.get(reference)
+            if existing is not None:
+                if existing != encoded:
+                    raise ValueError("codec produced different bytes for the same digest")
+            else:
+                self._memory[reference] = encoded
+            if self.root is not None:
+                self._memory.move_to_end(reference)
+                self._evict_memory_if_needed()
         return reference
+
+    def _children_for_verified_bytes(
+        self, reference: Blob, codec: Codec[Any], encoded: bytes
+    ) -> tuple[Blob, ...]:
+        """Decode verified bytes and return the child closure they contain.
+
+        The cache used here only ever holds children obtained from a successful
+        ``decode``. Bytes produced by ``put`` are not trusted until the first
+        persist decodes them, so a codec whose encoder emits a value its own
+        decoder rejects cannot commit an unreadable checkpoint.
+        """
+        # Only exact built-in codecs have a byte-to-closure mapping that cannot
+        # change between calls. A custom codec's ``references`` behavior may be
+        # mutable, so it is re-decoded on every persist.
+        cacheable = type(codec) in (DataclassCodec, JSONCodec, ArrayCodec)
+        compatibility = _codec_compatibility(codec)
+        if cacheable:
+            with self._lock:
+                cached = self._put_children.get(reference)
+                if (
+                    cached is not None
+                    and cached[0] is codec
+                    and cached[1] == compatibility
+                ):
+                    self._put_children.move_to_end(reference)
+                    return cached[2]
+        if type(codec) is DataclassCodec:
+            children = codec._decode_references(encoded)
+        elif type(codec) in (JSONCodec, ArrayCodec):
+            codec.decode(encoded)
+            children = ()
+        else:
+            value = codec.decode(encoded)
+            children = _persistence_references(codec, value)
+            if not isinstance(children, tuple) or any(
+                not isinstance(item, Blob) for item in children
+            ):
+                raise TypeError("codec.references() must return tuple[Blob, ...]")
+        if cacheable:
+            with self._lock:
+                self._put_children[reference] = (codec, compatibility, children)
+                self._put_children.move_to_end(reference)
+                while len(self._put_children) > self._PROOF_LIMIT:
+                    self._put_children.popitem(last=False)
+        return children
 
     @profiled("datastore.get")
     def get(
@@ -628,11 +1179,12 @@ class DataStore:
                 f"{reference.identity.digest}"
             )
         value = registered.decode(encoded)
-        references = registered.references(value)
-        if not isinstance(references, tuple) or any(
-            not isinstance(item, Blob) for item in references
-        ):
-            raise TypeError("codec.references() must return tuple[Blob, ...]")
+        if type(registered) not in (DataclassCodec, JSONCodec, ArrayCodec):
+            references = registered.references(value)
+            if not isinstance(references, tuple) or any(
+                not isinstance(item, Blob) for item in references
+            ):
+                raise TypeError("codec.references() must return tuple[Blob, ...]")
         return value
 
     def import_references(
@@ -678,14 +1230,19 @@ class DataStore:
             staged[reference] = (codec, encoded)
             pending.extend(children)
 
-        for reference, (codec, encoded) in staged.items():
-            self.register(codec)
-            existing = self._memory.get(reference)
-            if existing is not None and existing != encoded:
-                raise ValueError("import conflicts with destination bytes for the same reference")
-        self._memory.update(
-            {reference: encoded for reference, (_, encoded) in staged.items()}
-        )
+        with self._lock:
+            for reference, (codec, encoded) in staged.items():
+                self.register(codec)
+                existing = self._memory.get(reference)
+                if existing is not None and existing != encoded:
+                    raise ValueError("import conflicts with destination bytes for the same reference")
+            self._memory.update(
+                {reference: encoded for reference, (_, encoded) in staged.items()}
+            )
+            if self.root is not None:
+                for reference in staged:
+                    self._memory.move_to_end(reference)
+                self._evict_memory_if_needed()
         return references
 
     def collect_closure(self, references: tuple[Blob, ...]) -> set[Blob]:
@@ -722,14 +1279,15 @@ class DataStore:
         """
         closure = self.collect_closure(tuple(keep_references))
         if self.root is None:
-            before = sum(len(value) for value in self._memory.values())
-            removed = len(self._memory.keys() - closure)
-            stats = {
-                "kept": len(closure), "removed": removed,
-                "bytes_before": before,
-                "bytes_after": sum(len(value) for reference, value in self._memory.items()
-                                   if reference in closure),
-            }
+            with self._lock:
+                before = sum(len(value) for value in self._memory.values())
+                removed = len(self._memory.keys() - closure)
+                stats = {
+                    "kept": len(closure), "removed": removed,
+                    "bytes_before": before,
+                    "bytes_after": sum(len(value) for reference, value in self._memory.items()
+                                       if reference in closure),
+                }
         elif self._checkpoint_db is not None:
             stats = checkpoint_blobs.prune(self._checkpoint_db, closure)
         else:
@@ -776,8 +1334,10 @@ class DataStore:
                                    if reference in closure),
             }
         self._clear_durable_proofs()
-        for reference in self._memory.keys() - closure:
-            del self._memory[reference]
+        with self._lock:
+            for reference in tuple(self._memory.keys() - closure):
+                del self._memory[reference]
+                self._persisted.discard(reference)
         return stats
 
     @profiled("datastore.persist")
@@ -825,17 +1385,15 @@ class DataStore:
                     f"content digest mismatch for {reference.codec}:"
                     f"{reference.identity.digest}"
                 )
-            value = codec.decode(encoded)
-            child_references = codec.references(value)
-            if not isinstance(child_references, tuple) or any(
-                not isinstance(item, Blob) for item in child_references
-            ):
-                raise TypeError("codec.references() must return tuple[Blob, ...]")
+            child_references = self._children_for_verified_bytes(
+                reference, codec, encoded
+            )
             encoded_by_reference[reference] = encoded
             queue.extend(child_references)
 
         if self._checkpoint_db is not None:
             checkpoint_blobs.persist(self._checkpoint_db, encoded_by_reference)
+            self._mark_persisted(encoded_by_reference)
             return
         for reference, encoded in encoded_by_reference.items():
             self._write_reference(reference, encoded)
@@ -854,6 +1412,7 @@ class DataStore:
                 os.fsync(descriptor)
             finally:
                 os.close(descriptor)
+        self._mark_persisted(encoded_by_reference)
 
     def _persist_checkpoint_reusing(self, references: tuple[Blob, ...]) -> None:
         scope = (os.getpid(), self._checkpoint_db.absolute())
@@ -900,12 +1459,7 @@ class DataStore:
                     f"content digest mismatch for {reference.codec}:"
                     f"{reference.identity.digest}"
                 )
-            value = codec.decode(encoded)
-            children = codec.references(value)
-            if not isinstance(children, tuple) or any(
-                not isinstance(child, Blob) for child in children
-            ):
-                raise TypeError("codec.references() must return tuple[Blob, ...]")
+            children = self._children_for_verified_bytes(reference, codec, encoded)
             pending[reference] = (encoded, codec, deepcopy(compatibility), children)
             queue.extend(children)
 
@@ -916,6 +1470,7 @@ class DataStore:
             if reference not in existing
         }
         checkpoint_blobs.persist(self._checkpoint_db, written)
+        self._mark_persisted(seen)
 
         # Publish proof only after the packed transaction and parent-directory
         # barrier succeed. Custom codecs remain fully revalidated every time.
@@ -975,11 +1530,14 @@ class DataStore:
             proof = self._durable_members.get(reference)
             if proof is not None:
                 checked += 1
-                memory = self._memory.get(reference)
+                with self._lock:
+                    memory = self._memory.get(reference)
                 valid = (
                     codec is proof.codec and compatibility == proof.compatibility
                     and (memory is None or (
-                        isinstance(memory, bytes) and memory == proof.encoded
+                        isinstance(memory, bytes)
+                        and len(memory) == proof.encoded_size
+                        and hashlib.sha256(memory).hexdigest() == proof.encoded_digest
                     ))
                 )
                 if valid:
@@ -1010,12 +1568,7 @@ class DataStore:
                     f"content digest mismatch for {reference.codec}:"
                     f"{reference.identity.digest}"
                 )
-            value = codec.decode(encoded)
-            children = codec.references(value)
-            if not isinstance(children, tuple) or any(
-                not isinstance(child, Blob) for child in children
-            ):
-                raise TypeError("codec.references() must return tuple[Blob, ...]")
+            children = self._children_for_verified_bytes(reference, codec, encoded)
             pending[reference] = (encoded, codec, deepcopy(compatibility), children)
             queue.extend(children)
 
@@ -1046,7 +1599,7 @@ class DataStore:
             identity = identities[reference]
             if identity is not None:
                 members[reference] = _DurableMember(
-                    encoded, codec, compatibility, children, identity,
+                    len(encoded), reference.identity.digest, codec, compatibility, children, identity,
                     tuple((path, (directory_stat(path).st_dev, directory_stat(path).st_ino))
                           for path in paths),
                 )
@@ -1085,6 +1638,7 @@ class DataStore:
         for cache in (self._durable_members, self._durable_directories):
             while len(cache) > self._PROOF_LIMIT:
                 cache.popitem(last=False)
+        self._mark_persisted(seen)
         event("datastore.persist.reuse", checked=checked, served=served,
               miss=len(pending), unsupported=unsupported, members=len(seen),
               directories_synced=len(synced))
@@ -1134,20 +1688,38 @@ class DataStore:
         return validator(value, tuple(fixed_atoms))
 
     def _load_bytes(self, reference: Blob) -> bytes:
-        encoded = self._memory.get(reference)
-        if encoded is not None:
-            return encoded
+        with self._lock:
+            encoded = self._memory.get(reference)
+            if encoded is not None:
+                if self.root is not None:
+                    self._memory.move_to_end(reference)
+                return encoded
         if self.root is None:
             raise BlobUnavailable(reference)
+        # Read disk outside the memory-cache lock; a concurrent reader may
+        # insert the same bytes first, which is harmless.
         if self._checkpoint_db is not None:
             encoded = checkpoint_blobs.load(self._checkpoint_db.absolute(), reference)
             if encoded is None:
                 raise BlobUnavailable(reference)
-            return encoded
-        path = self._path_for(reference)
-        if not path.is_file():
-            raise BlobUnavailable(reference, path)
-        return path.read_bytes()
+        else:
+            path = self._path_for(reference)
+            if not path.is_file():
+                raise BlobUnavailable(reference, path)
+            encoded = path.read_bytes()
+        if (
+            (
+                self._memory_budget_bytes is None
+                or len(encoded) <= self._memory_budget_bytes
+            )
+            and hashlib.sha256(encoded).hexdigest() == reference.identity.digest
+        ):
+            with self._lock:
+                self._memory[reference] = encoded
+                self._memory.move_to_end(reference)
+                self._persisted.add(reference)
+                self._evict_memory_if_needed()
+        return encoded
 
     def _path_for(self, reference: Blob) -> Path:
         if self.root is None:
@@ -1204,6 +1776,18 @@ class DataStore:
                 os.unlink(temporary_name)
             except FileNotFoundError:
                 pass
+
+
+def _persistence_references(codec: Codec[Any], value: Any) -> tuple[Blob, ...]:
+    """References a checkpoint persist must walk for this decoded value.
+
+    A codec may expose ``persistence_references`` when its producer already
+    persists a heavy referenced artifact separately (for example a history
+    node whose ancestors were written by earlier steps). Import closure
+    expansion always uses ``references()`` so copies still include them.
+    """
+    method = getattr(codec, "persistence_references", None)
+    return codec.references(value) if method is None else method(value)
 
 
 def _codec_compatibility(codec: Codec[Any]) -> Any:

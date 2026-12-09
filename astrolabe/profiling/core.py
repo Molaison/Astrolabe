@@ -37,6 +37,46 @@ _sessions = []
 _init_lock = threading.Lock()
 _bad_descriptor = None
 
+# CPython 3.12 raises ``ValueError`` when a second cProfile enables itself on
+# the same thread. The profiler also mutates process-global state, so ownership
+# is tracked process-wide and shared with ``profiling.deep``. Acquisition is
+# non-blocking: a nested/overlapping request records ``skipped`` instead of
+# crashing the business code that happens to be executing.
+_CPROFILE_OWNER_LOCK = threading.Lock()
+_CPROFILE_OWNER = None
+
+
+def _try_acquire_cprofile_owner(owner):
+    """Claim process-wide cProfile ownership without blocking."""
+    global _CPROFILE_OWNER
+    with _CPROFILE_OWNER_LOCK:
+        if _CPROFILE_OWNER is not None:
+            return False
+        _CPROFILE_OWNER = owner
+        return True
+
+
+def _release_cprofile_owner(owner):
+    """Release cProfile ownership only if ``owner`` still holds it."""
+    global _CPROFILE_OWNER
+    with _CPROFILE_OWNER_LOCK:
+        if _CPROFILE_OWNER is owner:
+            _CPROFILE_OWNER = None
+
+
+def _record_cprofile_stats(recorder, profiler):
+    """Merge one completed per-thread profile into the recorder."""
+    import pstats
+
+    tid = threading.get_ident()
+    stats = pstats.Stats(profiler)
+    with recorder.lock:
+        if tid in recorder.profiles:
+            recorder.profiles[tid].add(stats)
+        else:
+            recorder.profiles[tid] = stats
+        recorder.dirty_profiles.add(tid)
+
 
 def _warn(message):
     # A user's warnings-as-errors policy must not break scientific execution.
@@ -252,6 +292,7 @@ class _Recorder:
 
 def _after_fork():
     global _active, _process_pid, _recorders, _sessions, _init_lock, _bad_descriptor
+    global _CPROFILE_OWNER, _CPROFILE_OWNER_LOCK
     # Never acquire an inherited lock. Active spans and file objects belong only
     # to their creator PID. Child initialization happens on its first API call.
     if _active is not None:
@@ -267,6 +308,9 @@ def _after_fork():
     _sessions = []
     _init_lock = threading.Lock()
     _bad_descriptor = None
+    # An inherited owner token belongs to the parent process only.
+    _CPROFILE_OWNER = None
+    _CPROFILE_OWNER_LOCK = threading.Lock()
 
 
 if hasattr(os, "register_at_fork"):
@@ -457,13 +501,21 @@ class _Span:
             self.depth = getattr(recorder.local, "depth", 0)
             recorder.local.depth = self.depth + 1
             if recorder.config.cprofile and self.depth == 0:
-                if sys.getprofile() is not None:
+                if sys.getprofile() is not None or not _try_acquire_cprofile_owner(self):
                     recorder.failure("cProfile skipped", RuntimeError("existing profiler retained"))
                 else:
                     import cProfile
-                    self.profiler = cProfile.Profile()
-                    recorder.local.profiler = self.profiler
-                    self.profiler.enable()
+                    profiler = cProfile.Profile()
+                    try:
+                        profiler.enable()
+                    except ValueError:
+                        _release_cprofile_owner(self)
+                        recorder.failure(
+                            "cProfile skipped", RuntimeError("existing profiler retained"),
+                        )
+                    else:
+                        self.profiler = profiler
+                        recorder.local.profiler = profiler
         except Exception as exc:
             _warn(f"span initialization failed: {type(exc).__name__}: {exc}")
         return self
@@ -476,17 +528,13 @@ class _Span:
             elapsed = time.monotonic_ns() - self.monotonic_start
             cpu_elapsed = time.thread_time_ns() - self.cpu_start
             if self.profiler is not None:
-                self.profiler.disable()
-                recorder.local.profiler = None
-                import pstats
-                tid = threading.get_ident()
-                stats = pstats.Stats(self.profiler)
-                with recorder.lock:
-                    if tid in recorder.profiles:
-                        recorder.profiles[tid].add(stats)
-                    else:
-                        recorder.profiles[tid] = stats
-                    recorder.dirty_profiles.add(tid)
+                try:
+                    self.profiler.disable()
+                    recorder.local.profiler = None
+                    _record_cprofile_stats(recorder, self.profiler)
+                finally:
+                    _release_cprofile_owner(self)
+                    self.profiler = None
             recorder.record("span", self.name, self.attrs, ts_ns=self.wall_start,
                             duration_ns=elapsed, thread_cpu_ns=cpu_elapsed,
                             error=exc_type is not None)
@@ -533,12 +581,35 @@ def flush():
         _warn(f"flush failed: {type(exc).__name__}: {exc}")
 
 
+_DEEP_ENV_VARS = (
+    "ASTROLABE_PROFILE_DEEP",
+    "ASTROLABE_PROFILE_DEEP_STAGES",
+    "ASTROLABE_PROFILE_SLOW_MS",
+)
+
+
+def active_session_directory() -> Path | None:
+    """Return the active profiling session directory, or None when inactive."""
+    try:
+        recorder = _current()
+        return recorder.directory if recorder is not None else None
+    except Exception:
+        return None
+
+
 def child_environment():
-    """Return only the session variable that subprocess launchers must forward."""
+    """Return only the session variables that subprocess launchers must forward."""
     try:
         recorder = _current()
         descriptor = os.environ.get(_ENV)
-        return {_ENV: descriptor} if recorder is not None and descriptor else {}
+        if recorder is None or not descriptor:
+            return {}
+        env = {_ENV: descriptor}
+        for key in _DEEP_ENV_VARS:
+            value = os.environ.get(key)
+            if value is not None and value != "":
+                env[key] = value
+        return env
     except Exception as exc:
         _warn(f"child environment unavailable: {exc}")
         return {}

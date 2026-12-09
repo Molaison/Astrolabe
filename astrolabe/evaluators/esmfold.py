@@ -1,4 +1,5 @@
 from collections import defaultdict
+from copy import deepcopy
 from contextlib import contextmanager
 from dataclasses import replace
 import importlib
@@ -15,6 +16,7 @@ import torch
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.folding_input import ProteinChain
 from astrolabe.core.protomer_config_parser import ProtomerTypes
+from astrolabe.evaluators.preparation_cache import PreparationCache, preparation_reuse_enabled
 from astrolabe.evaluators.runtime_stages import local_evaluator_guard
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import (
@@ -222,10 +224,16 @@ class ESMFoldEvaluator(Evaluator):
         self._load_identity = f"esmfold:{os.getpid()}:{id(self)}"
         self._evaluation_lock = threading.RLock()
         self._inference_kernel = None
+        # Prepared sequence features are invariant across repeated calls with
+        # unchanged chains; mutated sequences miss and recompute.
+        self._preparation_cache = PreparationCache(max_entries=128, max_bytes=8 * 1024 * 1024)
         execution = (
             CoreExecution.DAEMON if self._uses_daemon(model) else CoreExecution.LOCAL
         )
         self.core_contract = replace(self.core_contract, execution=execution)
+
+    def preparation_cache_stats(self):
+        return {"enabled": preparation_reuse_enabled(), "preparation": self._preparation_cache.stats()}
 
     @staticmethod
     def _uses_daemon(model):
@@ -399,15 +407,23 @@ class ESMFoldEvaluator(Evaluator):
             ):
                 raise ValueError("ESMFold can only handle protein sequences")
             input_feat[k] = ":".join(c.sequence for c in v.protein_chains)
-        return input_feat
+        if preparation_reuse_enabled():
+            cache_key = tuple(sorted(input_feat.items()))
+            cached = self._preparation_cache.get(cache_key)
+            if cached is not None:
+                return {key: deepcopy(cached[key]) for key in input_feat}
+            self._preparation_cache.put(cache_key, deepcopy(input_feat))
+        return deepcopy(input_feat)
 
     def prepare_output(self, output, inputs, runtime_config):
         return output
 
     def _evaluate_core_projected(self, inputs, runtime_config):
         with self._evaluation_lock:
-            prepared = self.prepare_input(inputs, runtime_config, core=True)
-            return self.run_function(prepared, core_inputs=inputs)
+            with self._stage_span("prepare"):
+                prepared = self.prepare_input(inputs, runtime_config, core=True)
+            with self._stage_span("infer"):
+                return self.run_function(prepared, core_inputs=inputs)
 
     @staticmethod
     def _residue_axis(chain_index, chains):
@@ -442,6 +458,27 @@ class ESMFoldEvaluator(Evaluator):
             else ()
         )
 
+    def _esmfold_oligo_payload(self, index, oligo_name, output, residue_plddt, core_inputs):
+        """Extract one native oligo's per-residue scores without writing files."""
+        mask = output["chain_index"][index] != -1
+        per_residue = (
+            residue_plddt[index] if residue_plddt is not None
+            else output["plddt"][index, mask].mean(-1)
+        ).cpu().numpy() / 100
+        chain_spans = self._chain_spans(oligo_name, core_inputs)
+        fold = core_inputs[oligo_name] if core_inputs is not None else None
+        chain_scores = defaultdict(list)
+        res_idx = 0
+        for chain_id, chain_len in chain_spans:
+            chain_scores[chain_id].append(per_residue[res_idx:res_idx + chain_len])
+            res_idx += chain_len
+        pae = output["predicted_aligned_error"][index][mask][:, mask].cpu().numpy()
+        return {
+            "index": index, "oligo_name": oligo_name, "mask": mask,
+            "per_residue": per_residue, "chain_scores": chain_scores,
+            "fold": fold, "pae": pae,
+        }
+
     @local_evaluator_guard("esmfold", "_model")
     def run_function(self, input_feat, *, core_inputs=None):
         with torch.no_grad():
@@ -465,35 +502,36 @@ class ESMFoldEvaluator(Evaluator):
         pae = {}
         per_proto_scores = defaultdict(list)
         predictions = []
-        for i, oligo_name in enumerate(names):
+        # Independent per-oligo score extraction runs concurrently and keeps
+        # the exact input order; writes are offloaded and synchronized.
+        payloads = self._parallel_map(
+            lambda item: self._esmfold_oligo_payload(
+                item[0], item[1], output, residue_plddt, core_inputs,
+            ),
+            list(enumerate(names)),
+        )
+        for payload in payloads:
+            i = payload["index"]
+            oligo_name = payload["oligo_name"]
             jobname = f"step_{self._runtime_context.current_run_state.step:03d}_{oligo_name}"
             pdb_path = structure_path / f"{jobname}_model.pdb"
-            with open(pdb_path, "w") as f:
-                f.write(renumber_each_chain(pdbs[i]))
-            project_structure(pdb_path, self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
+            with self._stage_span("write_io"):
+                self._artifact_writer().write_text(pdb_path, renumber_each_chain(pdbs[i]))
+                self._wait_for_artifact(pdb_path)
+                project_structure(pdb_path, self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
             complex_paths[oligo_name] = pdb_path
-            mask = output["chain_index"][i] != -1
-            per_residue = (
-                residue_plddt[i] if residue_plddt is not None
-                else output["plddt"][i, mask].mean(-1)
-            ).cpu().numpy() / 100
-            res_idx = 0
-            chain_spans = self._chain_spans(oligo_name, core_inputs)
-            if core_inputs is not None:
-                fold = core_inputs[oligo_name]
-            for chain_id, chain_len in chain_spans:
-                per_proto_scores[chain_id].append(
-                    per_residue[res_idx : res_idx + chain_len]
-                )
-                res_idx += chain_len
+            per_residue = payload["per_residue"]
+            for chain_id, chain_values in payload["chain_scores"].items():
+                for chain_value in chain_values:
+                    per_proto_scores[chain_id].append(chain_value)
             mean_plddt_val = output["mean_plddt"][i].cpu().numpy() / 100
             ptm_val = output["ptm"][i].cpu().numpy()
-            pae_val = output["predicted_aligned_error"][i][mask][:, mask].cpu().numpy()
+            pae_val = payload["pae"]
             plddt[oligo_name] = [mean_plddt_val]
             ptm[oligo_name] = [ptm_val]
             pae[oligo_name] = [pae_val]
             if core_inputs is not None:
-                axis = self._residue_axis(output["chain_index"][i, mask], fold.chains)
+                axis = self._residue_axis(output["chain_index"][i, payload["mask"]], payload["fold"].chains)
                 key = SampleKey("prediction")
                 metrics = (
                     Metric("plddt_mean", mean_plddt_val, "fraction"),

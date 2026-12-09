@@ -11,12 +11,16 @@ from copy import deepcopy
 from collections.abc import Iterable
 import fcntl
 import json
+import os
 from pathlib import Path
+import random
 import sqlite3
+import sys
 from threading import RLock
 
 from astrolabe.profiling import profiled
 
+from astrolabe.runtime import model_execution as _model_execution
 from astrolabe.runtime.model_execution import capture_random_state, restore_random_state
 from astrolabe.runtime.model_daemon import (
     DaemonChildExited,
@@ -126,6 +130,105 @@ def _blob(record):
     return Blob(Key(record["identity"]), record["codec"]) if record else None
 
 
+def _extract_record_blobs(kind, value):
+    if not isinstance(value, dict):
+        return ()
+    if kind == "checkpoint":
+        ref = _blob(value)
+        return (ref,) if ref is not None else ()
+    if kind == "work":
+        return tuple(
+            ref for ref in (_blob(value.get("payload")), _blob(value.get("rng")))
+            if ref is not None
+        )
+    if kind == "attempt":
+        blobs = []
+        for field in ("key", "request", "inputs", "before", "result", "rng"):
+            ref = _blob(value.get(field))
+            if ref is not None:
+                blobs.append(ref)
+        for item in value.get("references") or ():
+            ref = _blob(item)
+            if ref is not None:
+                blobs.append(ref)
+        return tuple(blobs)
+    return ()
+
+
+def _rng_snapshot():
+    """Fast exact snapshot of active scientific RNG states without .tolist()."""
+    py_state = random.getstate()
+    numpy = sys.modules.get("numpy")
+    if numpy is not None:
+        algorithm, keys, position, has_gauss, cached_gauss = numpy.random.get_state()
+        np_state = (algorithm, keys.tobytes(), position, has_gauss, cached_gauss)
+    else:
+        np_state = None
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        torch_tensor = torch.get_rng_state()
+        torch_bytes = (
+            torch_tensor.numpy().tobytes()
+            if numpy is not None
+            else bytes(torch_tensor.tolist())
+        )
+        torch_seed = torch.initial_seed()
+        if torch.cuda.is_initialized():
+            cuda_tensors = torch.cuda.get_rng_state_all()
+            cuda_state = (
+                "live",
+                tuple(
+                    item.numpy().tobytes() if numpy is not None else bytes(item.tolist())
+                    for item in cuda_tensors
+                ),
+                os.environ.get("CUDA_VISIBLE_DEVICES"),
+            )
+        else:
+            pending = _model_execution._REMOTE_CUDA_STATE
+            if pending is not None and pending["cpu_seed"] == torch_seed:
+                if pending["states"] is not None:
+                    cuda_state = (
+                        "remote",
+                        tuple(bytes(item) for item in pending["states"]),
+                        pending["visible_devices"],
+                    )
+                else:
+                    cuda_state = ("seed", pending["seed"])
+            else:
+                cuda_state = ("seed", torch_seed)
+        torch_state = (torch_bytes, torch_seed, cuda_state)
+    else:
+        torch_state = None
+    return (py_state, np_state, torch_state)
+
+
+def _restore_rng_snapshot(snapshot) -> None:
+    """Restore active scientific RNG states from a fast snapshot."""
+    py_state, np_state, torch_state = snapshot
+    state = {"python": py_state}
+    if np_state is not None:
+        import numpy as np
+        algorithm, keys_bytes, position, has_gauss, cached_gauss = np_state
+        state["numpy"] = [
+            algorithm,
+            np.frombuffer(keys_bytes, dtype=np.uint32).tolist(),
+            position,
+            has_gauss,
+            cached_gauss,
+        ]
+    if torch_state is not None:
+        torch_bytes, torch_seed, cuda_state = torch_state
+        state["torch"] = list(torch_bytes)
+        state["torch_seed"] = torch_seed
+        kind = cuda_state[0]
+        if kind in ("live", "remote"):
+            state["cuda"] = [list(item) for item in cuda_state[1]]
+            state["cuda_visible_devices"] = cuda_state[2]
+        else:
+            state["cuda_seed"] = cuda_state[1]
+    restore_random_state(state)
+
+
 class Runtime:
     def __init__(self, operations=(), *, root: Path | str | None = None,
                  data: DataStore | None = None, budgets=None,
@@ -165,6 +268,15 @@ class Runtime:
         self._declared = frozenset()
         self._closed = False
         self.on_checkpoint = on_checkpoint
+        self._attempts_by_work: dict[str, list[str]] = {}
+        self._attempt_work_seen: dict[str, set[str]] = {}
+        self._attempts_index_complete = True
+        self._boundary_usage: dict[str, int] = {}
+        self._slot_budget_charge: dict[str, tuple[str, int]] = {}
+        self._slot_blobs: dict[tuple[str, str], tuple[Blob, ...]] = {}
+        self._blob_refcounts: dict[Blob, int] = {}
+        self._last_rng_snapshot = None
+        self._last_rng_blob: Blob | None = None
         try:
             if self.root is not None:
                 self.root.mkdir(parents=True, exist_ok=True)
@@ -195,12 +307,67 @@ class Runtime:
                         "Cannot resume: selected native component assets cannot be "
                         f"content-verified: {sorted(unverified)!r}"
                     )
+                self._bootstrap_attempt_indexes()
             if existing is None:
                 self._write("meta", "contract", contract)
             self._write("meta", "retention", {"mode": self.retention_mode})
         except BaseException:
             self.close()
             raise
+
+    def _is_memory_only(self) -> bool:
+        return self._connection is None and self.data.root is None
+
+    def _bootstrap_attempt_indexes(self) -> None:
+        for slot, row in self._records("attempt").items():
+            self._index_attempt_record(slot, row)
+
+    def _index_attempt_record(self, slot: str, row: dict) -> None:
+        boundary = row.get("boundary")
+        charge = int(row.get("budget_charge", 1))
+        previous_charge = self._slot_budget_charge.get(slot)
+        if previous_charge is not None:
+            prev_boundary, prev_amount = previous_charge
+            self._boundary_usage[prev_boundary] = self._boundary_usage.get(prev_boundary, 0) - prev_amount
+        if boundary is not None:
+            self._slot_budget_charge[slot] = (boundary, charge)
+            self._boundary_usage[boundary] = self._boundary_usage.get(boundary, 0) + charge
+        work_id = row.get("work_id")
+        if work_id is None and row.get("key") is not None:
+            try:
+                key_obj = self.data.get(_blob(row["key"]), design_codec)
+            except (BlobUnavailable, FileNotFoundError, KeyError, TypeError, ValueError):
+                self._attempts_index_complete = False
+                return
+            work_id = getattr(key_obj, "work_id", None)
+            if work_id is None and isinstance(key_obj, dict):
+                work_id = key_obj.get("work_id")
+            if work_id is None:
+                self._attempts_index_complete = False
+                return
+        if work_id is not None:
+            seen = self._attempt_work_seen.setdefault(work_id, set())
+            if slot not in seen:
+                seen.add(slot)
+                self._attempts_by_work.setdefault(work_id, []).append(slot)
+
+    def _track_slot_blobs(
+        self, slot_key: tuple[str, str], new_blobs: tuple[Blob, ...],
+    ) -> list[Blob]:
+        deduped = tuple(dict.fromkeys(new_blobs))
+        for blob in deduped:
+            self._blob_refcounts[blob] = self._blob_refcounts.get(blob, 0) + 1
+        old_blobs = self._slot_blobs.get(slot_key, ())
+        released: list[Blob] = []
+        for blob in old_blobs:
+            remaining = self._blob_refcounts.get(blob, 0) - 1
+            if remaining <= 0:
+                self._blob_refcounts.pop(blob, None)
+                released.append(blob)
+            else:
+                self._blob_refcounts[blob] = remaining
+        self._slot_blobs[slot_key] = deduped
+        return released
 
     @profiled("runtime.read")
     def _read(self, kind, name):
@@ -216,7 +383,7 @@ class Runtime:
     @profiled("runtime.write")
     def _write(self, kind, name, value):
         with self._journal_lock:
-            self._write_record(kind, name, value)
+            return self._write_record(kind, name, value)
 
     def _write_record(self, kind, name, value):
         if self._closed:
@@ -227,6 +394,11 @@ class Runtime:
         else:
             with self._connection:
                 self._connection.execute("INSERT OR REPLACE INTO records VALUES (?,?,?)", (kind, name, payload))
+        if kind == "attempt":
+            self._index_attempt_record(name, value)
+        if self._is_memory_only():
+            return self._track_slot_blobs((kind, name), _extract_record_blobs(kind, value))
+        return ()
 
     def _records(self, kind):
         with self._journal_lock:
@@ -244,15 +416,20 @@ class Runtime:
     def save(self, name, value, codec=design_codec):
         reference = self.data.put(value, codec)
         self._durable(reference)
+        # Never auto-release content here. A checkpoint name can be overwritten
+        # while the previous blob is still live through another key, a nested
+        # Artifact, a pending Work, or an external handle. Memory-only blobs are
+        # therefore retained until the Runtime (and its DataStore) is closed.
         self._write("checkpoint", name, _blob_record(reference))
         if self.on_checkpoint is not None:
-            before = self._capture_rng()
+            before = _rng_snapshot()
             try:
                 self.on_checkpoint(name, reference)
-                if self._capture_rng() != before:
+                if _rng_snapshot() != before:
                     raise ValueError("Checkpoint reporting consumed scientific RNG")
             finally:
-                self._restore_rng(before)
+                if _rng_snapshot() != before:
+                    _restore_rng_snapshot(before)
         return reference
 
     def load(self, name, codec=design_codec):
@@ -324,10 +501,36 @@ class Runtime:
             return stats
 
     def _capture_rng(self):
-        return self.data.put(capture_random_state(), design_codec)
+        snapshot = _rng_snapshot()
+        cached = self._last_rng_blob
+        if (
+            cached is not None
+            and snapshot == self._last_rng_snapshot
+            and (
+                cached in self.data._memory
+                or (self.data.root is not None and cached in self.data._persisted)
+            )
+        ):
+            return cached
+        blob = self.data.put(capture_random_state(), design_codec)
+        self._last_rng_snapshot = snapshot
+        self._last_rng_blob = blob
+        return blob
+
+    def _apply_rng_state(self, state):
+        """Restore an RNG state and invalidate the capture cache pair.
+
+        The cached blob is only trustworthy when it was produced by
+        ``_capture_rng`` for exactly the active state. A restored blob (which
+        may be a partial legacy receipt) must never be paired with a full
+        ``_rng_snapshot()`` of the process state.
+        """
+        restore_random_state(state)
+        self._last_rng_snapshot = None
+        self._last_rng_blob = None
 
     def _restore_rng(self, reference):
-        restore_random_state(self.data.get(reference, design_codec))
+        self._apply_rng_state(self.data.get(reference, design_codec))
 
     def _terminal_rng(self, row):
         """A terminal result/failure is reusable only with its matching RNG."""
@@ -343,16 +546,22 @@ class Runtime:
     def _save_completion(self, name, value, codec=design_codec):
         result = self.data.put(value, codec)
         self.save(name, {"result": result, "rng": self._capture_rng()})
+        return result
 
-    def _load_completion(self, name, codec=design_codec):
+    def _load_completion_with_ref(self, name, codec=design_codec):
         envelope = self.load(name)
         if envelope is None:
             return None
         try:
             self._restore_rng(envelope["rng"])
-            return self.data.get(envelope["result"], codec)
+            result_ref = envelope["result"]
+            return self.data.get(result_ref, codec), result_ref
         except (BlobUnavailable, FileNotFoundError) as error:
             raise RecoveryDataUnavailable(f"completion {name}", error) from error
+
+    def _load_completion(self, name, codec=design_codec):
+        loaded = self._load_completion_with_ref(name, codec)
+        return None if loaded is None else loaded[0]
 
     def peek_completion(self, name, codec=design_codec):
         """Read a completed projection without changing the active RNG stream."""
@@ -373,13 +582,13 @@ class Runtime:
         """Rebind owner metadata after decoding; no model work is allowed here."""
         callback = getattr(operation, "on_result", None)
         if callback is not None:
-            before = self._capture_rng()
+            before = _rng_snapshot()
             try:
                 callback(result)
-                if self._capture_rng() != before:
+                if _rng_snapshot() != before:
                     raise ValueError("Result binding consumed RNG")
             except Exception as error:
-                self._restore_rng(before)
+                _restore_rng_snapshot(before)
                 raise ContractConflict("Operation result metadata could not be rebound") from error
         return result
 
@@ -387,13 +596,13 @@ class Runtime:
         """Check an owner's result against the issued inputs before accepting it."""
         validator = getattr(operation, "validate_result", None)
         if validator is not None:
-            before = self._capture_rng()
+            before = _rng_snapshot()
             try:
                 validator(prepared, result)
-                if self._capture_rng() != before:
+                if _rng_snapshot() != before:
                     raise ValueError("Result validation consumed RNG")
             except Exception as error:
-                self._restore_rng(before)
+                _restore_rng_snapshot(before)
                 raise ContractConflict("Operation result could not be verified against its issued inputs") from error
 
     def preflight(self, requirements):
@@ -424,18 +633,24 @@ class Runtime:
         if self._work is not None:
             raise RuntimeError("Nested work binding is not supported")
         with _SCIENTIFIC_OWNER:
-            entry_key = key_for((work_id, history, entry))
+            payload = self.data.put((history.revision, entry), design_codec)
+            entry_key = key_for(("work-entry/v2", work_id, payload))
             saved = self._read("work", work_id)
             if saved is None:
-                state = self.data.put(capture_random_state(), design_codec)
-                payload = self.data.put((history, entry), design_codec)
+                state = self._capture_rng()
                 self._durable(state, payload)
                 saved = {"entry": entry_key.digest, "payload": _blob_record(payload),
                          "rng": _blob_record(state)}
                 self._write("work", work_id, saved)
             elif saved["entry"] != entry_key.digest:
-                raise ContractConflict(f"Work {work_id!r} entry changed")
-            restore_random_state(self.data.get(_blob(saved["rng"]), design_codec))
+                # Legacy v1 bind() hashed the full History object, not its
+                # revision alone. Accept that exact receipt so an interrupted
+                # v1 work entry keeps its original RNG and attempt ordering.
+                if saved["entry"] != key_for((work_id, history, entry)).digest:
+                    raise ContractConflict(f"Work {work_id!r} entry changed")
+                self._restore_rng(_blob(saved["rng"]))
+            else:
+                self._restore_rng(_blob(saved["rng"]))
             previous = self.history
             self.history, self._work = history, work_id
             try:
@@ -511,23 +726,33 @@ class Runtime:
 
         def restore(state):
             if _detached is None:
-                restore_random_state(state)
+                self._apply_rng_state(state)
             elif _detached != state:
                 raise ContractConflict("Detached transport seed changed")
 
-        preparation_rng = capture()
-        try:
-            prepared = operation.prepare(request)
-        except BaseException:
-            restore(preparation_rng)
-            raise
-        if _detached is not None and prepared.paid_boundary in self.budgets:
-            raise ValueError("Detached transport does not support a shared boundary budget")
-        after_preparation = capture()
-        if any(key_for(value) != key_for(after_preparation.get(name))
-               for name, value in preparation_rng.items()):
-            restore(preparation_rng)
-            raise ValueError("Operation preparation consumed RNG; use a named scientific operation")
+        if _detached is None:
+            preparation_rng = _rng_snapshot()
+            try:
+                prepared = operation.prepare(request)
+            except BaseException:
+                if _rng_snapshot() != preparation_rng:
+                    _restore_rng_snapshot(preparation_rng)
+                raise
+            if _rng_snapshot() != preparation_rng:
+                _restore_rng_snapshot(preparation_rng)
+                raise ValueError("Operation preparation consumed RNG; use a named scientific operation")
+        else:
+            preparation_rng = _detached
+            try:
+                prepared = operation.prepare(request)
+            except BaseException:
+                restore(preparation_rng)
+                raise
+            if prepared.paid_boundary in self.budgets:
+                raise ValueError("Detached transport does not support a shared boundary budget")
+            if capture() != preparation_rng:
+                restore(preparation_rng)
+                raise ValueError("Operation preparation consumed RNG; use a named scientific operation")
         for requirement in prepared.requirements:
             component = self.operations.get(requirement.component)
             if (requirement.component not in self._declared or component is None or
@@ -595,22 +820,31 @@ class Runtime:
         if previous is None:
             boundary = prepared.paid_boundary
             if boundary in self.budgets:
-                used = sum(row["boundary"] == boundary and row.get("budget_charge", 1)
-                           for row in self._records("attempt").values())
+                with self._journal_lock:
+                    used = self._boundary_usage.get(boundary, 0)
                 if used >= self.budgets[boundary]:
                     raise BudgetExhausted(f"{boundary}: operation budget exhausted")
-            before = self.data.put(capture(), design_codec)
+            before = self._capture_rng() if _detached is None else self.data.put(_detached, design_codec)
             key_ref = self.data.put(key, design_codec)
             inputs_ref = self.data.put(prepared.inputs, design_codec)
             self._durable(request_ref, key_ref, inputs_ref, before, *prepared.references)
             previous = dict(binding=binding, component=descriptor.alias, boundary=boundary,
+                work_id=call_work_id,
                 status="reserved", key=_blob_record(key_ref), request=_blob_record(request_ref),
                 references=[_blob_record(reference) for reference in prepared.references],
                 inputs=_blob_record(inputs_ref), before=_blob_record(before), result=None, rng=None)
             self._write("attempt", slot, previous)
         # A reserved-but-unissued call may resume; issued work never auto-replays.
         before = _blob(previous["before"])
-        restore(self.data.get(before, design_codec))
+        if not (
+            _detached is None
+            and before == self._last_rng_blob
+            and _rng_snapshot() == self._last_rng_snapshot
+        ):
+            # The reserved receipt may be a partial legacy state. Clearing the
+            # cache forces ``_capture_rng`` to serialize the active state rather
+            # than reusing a blob that does not describe it.
+            restore(self.data.get(before, design_codec))
         previous["status"] = "issued"
         self._write("attempt", slot, previous)
         returned = False
@@ -625,8 +859,11 @@ class Runtime:
             self._validate_result(operation, prepared, result)
             if expected_rng is not None and capture() != expected_rng:
                 raise ContractConflict("Recovery evaluation changed the original terminal RNG state")
-            after = self.data.put(capture(), design_codec)
+            after = self._capture_rng() if _detached is None else self.data.put(_detached, design_codec)
             receipt_ref = self.data.put(RNGReceipt(before, after, self.scientific_contract), design_codec)
+            if self._is_memory_only():
+                with self._journal_lock:
+                    self._track_slot_blobs(("attempt-rng", slot), (before, after))
             self._durable(reference, receipt_ref)
         except BaseException as error:
             try:
@@ -648,6 +885,9 @@ class Runtime:
                                 error=f"{type(error).__name__}: {error}")
                 after = self.data.put(capture(), design_codec)
                 receipt_ref = self.data.put(RNGReceipt(before, after, self.scientific_contract), design_codec)
+                if self._is_memory_only():
+                    with self._journal_lock:
+                        self._track_slot_blobs(("attempt-rng", slot), (before, after))
                 self._durable(receipt_ref)
                 previous["rng"] = _blob_record(receipt_ref)
                 self._write("attempt", slot, previous)
@@ -668,6 +908,15 @@ class Runtime:
         return self._deliver(operation, self.data.get(reference, descriptor.result_codec))
 
     def attempts(self, work_id=None):
+        if work_id is not None and self._attempts_index_complete:
+            with self._journal_lock:
+                slots = tuple(self._attempts_by_work.get(work_id, ()))
+                rows = {}
+                for slot in slots:
+                    row = self._read_record("attempt", slot)
+                    if row is not None:
+                        rows[slot] = row
+            return self._decode_attempts(self.data, rows, work_id)
         return self._decode_attempts(self.data, self._records("attempt"), work_id)
 
     @classmethod
@@ -690,6 +939,10 @@ class Runtime:
                 results.append(Attempt(identity, key, "unknown" if row["status"] == "issued" else row["status"],
                                        _blob(row["result"]),
                                        data.get(_blob(row["rng"]), design_codec) if row["rng"] else None))
+        # In-memory registration order depends on completion order, while the
+        # SQLite journal reports ``(kind, name)`` order. Sort by slot identity so
+        # a TrialOutcome's attempt tuple is identical after a crash recovery.
+        results.sort(key=lambda attempt: attempt.identity)
         return tuple(results)
 
     @staticmethod
@@ -766,6 +1019,9 @@ class Runtime:
                     raise ContractConflict("Completed terminal evidence has no result")
                 self.data.get(result, component.descriptor.result_codec)
             self._durable(terminal.evidence, rng, result)
+            if self._is_memory_only():
+                with self._journal_lock:
+                    self._track_slot_blobs(("attempt-rng", attempt), (receipt.before, receipt.after))
             row.update(status=terminal.status, result=_blob_record(result), rng=_blob_record(rng),
                        error=proof.get("error"))
             self._write("attempt", attempt, row)

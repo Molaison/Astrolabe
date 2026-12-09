@@ -16,7 +16,10 @@ import inspect
 import json
 import logging
 import math
+import os
 from pathlib import Path
+import sys
+import threading
 from typing import Any, Callable
 
 from astrolabe.evaluators.contract import CoreProjectionRejected
@@ -35,9 +38,12 @@ from .types import (
 from astrolabe.evaluators.scores import Scores
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.decision_maker import Decisions
+from astrolabe.evaluators.async_io import flush_default_writer
 from astrolabe.losses.base import LossEngine
 from astrolabe.design.stage_manager import StageManager
 from astrolabe.core.reference_selection import select_reference_candidate
+from astrolabe.mutators.proposal_supply_buffer import AsyncProposalPrefetcher
+from astrolabe.profiling.stages import stage_span
 from astrolabe.design.stage_transaction import (
     StageEntryRequest, enter_stage, reevaluate_stage,
     begin_active_transition_gate_attempt, clear_transition_gate_runtime,
@@ -55,6 +61,226 @@ _BOUNDARIES = {
     "decision": "",
     "stage": "",
 }
+
+
+# The registry below is process-wide only as a *default*. Each trajectory
+# captures its own reference-counted owner (``NativeScientificContext``) so a
+# later ``configure_proposal_buffer``/``shutdown_proposal_buffer`` cannot close
+# a buffer that a live trajectory is still consuming.
+_PROPOSAL_BUFFER = None
+_PROPOSAL_BUFFER_LOCK = threading.RLock()
+_PROPOSAL_BUFFER_TRUE = frozenset({"1", "true", "yes", "on"})
+
+
+class _ProposalBufferState:
+    """Reference-counted owner for one configured proposal buffer."""
+
+    def __init__(self, buffer, applier):
+        self.buffer = buffer
+        self.applier = applier
+        self._lock = threading.Lock()
+        self._references = 1  # the registry holds one reference
+        self._closed = False
+        self.gate_active = False
+        self.gate_fallback = False
+        self.evidence_identity = None
+
+    def acquire(self) -> "_ProposalBufferState":
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Proposal buffer is closed")
+            self._references += 1
+        return self
+
+    def release(self, *, wait: bool = True) -> bool:
+        with self._lock:
+            self._references -= 1
+            if self._references > 0 or self._closed:
+                return False
+            self._closed = True
+        self.buffer.close(wait=wait)
+        return True
+
+    @property
+    def closed(self) -> bool:
+        with self._lock:
+            return self._closed
+
+
+def _capture_proposal_buffer() -> _ProposalBufferState | None:
+    """Acquire the configured default for one trajectory, if any."""
+    with _PROPOSAL_BUFFER_LOCK:
+        state = _PROPOSAL_BUFFER
+    return None if state is None else state.acquire()
+
+
+def _release_proposal_buffer(state: _ProposalBufferState | None) -> None:
+    if state is not None:
+        state.release(wait=True)
+
+
+def _proposal_evidence_identity(scores) -> tuple:
+    binding = getattr(scores, "loss_input_binding", None)
+    if isinstance(binding, dict):
+        return (
+            binding.get("candidate_id"),
+            binding.get("system_id"),
+            binding.get("request_id"),
+        )
+    # A snapshot without an admitted binding still identifies its object for
+    # this process; the buffer is process-local and never resumed.
+    return ("object", id(scores))
+
+
+def _proposal_input_state(stage_manager, evaluation_result) -> dict[str, Any]:
+    gate_active = getattr(stage_manager, "transition_consistency_gate_context", None) is not None
+    transition_scores = (
+        getattr(stage_manager, "current_transition_input_scores", None)
+        if gate_active else None
+    )
+    fallback = bool(gate_active and transition_scores is None)
+    input_scores = transition_scores if transition_scores is not None else evaluation_result
+    stage_state = stage_manager.stage_state
+    return {
+        "scores": input_scores,
+        "gate_active": gate_active,
+        "fallback": fallback,
+        "evidence_identity": _proposal_evidence_identity(input_scores),
+        "evaluator": (
+            stage_state.evaluator_alias,
+            stage_state.execution_stage_name,
+        ),
+        "mutation_num": stage_state.mutation_num,
+    }
+
+
+def _proposal_parent_key(last_accepted, stage, input_state) -> tuple:
+    """Full effective proposal-input identity for queueing and seed derivation."""
+    return (
+        int(last_accepted),
+        stage,
+        bool(input_state["gate_active"]),
+        bool(input_state["fallback"]),
+        input_state["evaluator"],
+        input_state["mutation_num"],
+        input_state["evidence_identity"],
+    )
+
+
+def _invalidate_proposal_input_if_changed(
+    state: _ProposalBufferState, *, gate_active, fallback, evidence_identity,
+) -> None:
+    """Drop queued proposals as soon as their effective input identity changes."""
+    changed = (
+        state.gate_active != gate_active
+        or state.gate_fallback != fallback
+        or state.evidence_identity != evidence_identity
+    )
+    # The first observation only records the baseline; ``next_proposal`` keys
+    # the initial fill, so an unconditional invalidation here would throw away
+    # every freshly prefetched batch.
+    if changed and (
+        gate_active or fallback or state.evidence_identity is not None
+    ):
+        state.buffer.invalidate("proposal_input_changed")
+    state.gate_active = gate_active
+    state.gate_fallback = fallback
+    state.evidence_identity = evidence_identity
+
+
+def _flush_exit_barrier() -> None:
+    """Flush archival writes without masking an exception already unwinding."""
+    primary = sys.exc_info()[1]
+    try:
+        flush_default_writer()
+    except BaseException as flush_error:
+        if primary is None:
+            raise
+        note = f"flush_default_writer failed while handling {primary!r}: {flush_error!r}"
+        add_note = getattr(primary, "add_note", None)
+        if callable(add_note):
+            add_note(note)
+        logging.getLogger(__name__).error(note, exc_info=flush_error)
+
+
+
+def proposal_buffer_requested(args=None) -> bool:
+    """True when the ordinary trajectory asks for same-parent proposal buffering.
+
+    ``proposal_batch.prefetch``, ``ASTROLABE_PROPOSAL_PREFETCH_ALL=1`` and
+    ``ASTROLABE_PROPOSAL_BUFFER_SIZE > 1`` are the documented opt-ins.
+    """
+    batch = getattr(getattr(args, "mutator", None), "proposal_batch", None)
+    if isinstance(batch, dict) and bool(batch.get("prefetch")):
+        return True
+    if os.environ.get("ASTROLABE_PROPOSAL_PREFETCH_ALL", "").strip().lower() in _PROPOSAL_BUFFER_TRUE:
+        return True
+    raw = os.environ.get("ASTROLABE_PROPOSAL_BUFFER_SIZE", "").strip()
+    if raw:
+        try:
+            return int(raw) > 1
+        except ValueError:
+            return True
+    return False
+
+
+def configure_proposal_buffer(
+    producer: Callable[[Any, int], Any],
+    applier: Callable[[Any, dict[str, Any]], Any],
+    *,
+    batch_size: int = 4,
+    max_buffer_size: int | None = None,
+    base_seed: int = 0,
+    enabled: bool = True,
+) -> AsyncProposalPrefetcher | None:
+    """Install an async FIFO same-parent proposal buffer for ordinary proposals.
+
+    ``producer(parent_key, seed)`` must be a pure, deterministic proposal
+    generator (no scientific state mutation). ``applier(proposal,
+    runtime_config)`` stages one consumed proposal and returns a rejection or
+    ``None``. Passing ``enabled=False`` or ``producer=None`` tears the buffer
+    down, restoring the serial ``execute_mutation`` path exactly.
+    """
+    global _PROPOSAL_BUFFER
+    if not enabled or producer is None:
+        shutdown_proposal_buffer()
+        return None
+
+    def profiled_producer(parent_key, seed):
+        with stage_span("mutator", "propose", alias="proposal_buffer"):
+            return producer(parent_key, seed)
+
+    buffer = AsyncProposalPrefetcher(
+        producer=profiled_producer,
+        batch_size=batch_size,
+        max_buffer_size=max_buffer_size,
+        prefetch_workers=1,
+        base_seed=int(base_seed),
+    )
+    state = _ProposalBufferState(buffer, applier)
+    with _PROPOSAL_BUFFER_LOCK:
+        previous = _PROPOSAL_BUFFER
+        _PROPOSAL_BUFFER = state
+    # A previous configuration is only closed once no trajectory still owns it.
+    if previous is not None:
+        previous.release(wait=True)
+    return buffer
+
+
+def proposal_buffer_telemetry() -> dict[str, Any] | None:
+    """Snapshot the active same-parent proposal buffer telemetry, if any."""
+    with _PROPOSAL_BUFFER_LOCK:
+        state = _PROPOSAL_BUFFER
+    return None if state is None else state.buffer.telemetry().to_dict()
+
+
+def shutdown_proposal_buffer() -> None:
+    """Release the default buffer; a live trajectory keeps its own reference."""
+    global _PROPOSAL_BUFFER
+    with _PROPOSAL_BUFFER_LOCK:
+        state = _PROPOSAL_BUFFER
+        _PROPOSAL_BUFFER = None
+    _release_proposal_buffer(state)
 
 
 def native_call(phase, function, *args, **kwargs):
@@ -204,8 +430,6 @@ class NativeFlow:
         self.args, self.loss = args, loss_computer
         self.stages, self.config = stage_manager, runtime_config
         self.initial_result, self.initial_loader = initial_evaluation_result, initial_loader
-        self.scientific_context = NativeScientificContext(args, loss_computer, stage_manager,
-            runtime_config, self._owned_evaluation(evaluate), self._owned_evaluation(evaluate_proposal))
         self.data = data
         self.resources = ProcessResources(data)
         self.revision = 0
@@ -251,6 +475,13 @@ class NativeFlow:
             search = getattr(args, "search", None) or {}
             if search.get("resume", False):
                 raise ValueError("variable length does not support recovery")
+        # Acquire trajectory ownership last so a construction error cannot leak
+        # the reference-counted proposal buffer.
+        self.scientific_context = NativeScientificContext(
+            args, loss_computer, stage_manager, runtime_config,
+            self._owned_evaluation(evaluate), self._owned_evaluation(evaluate_proposal),
+            proposal_buffer=_capture_proposal_buffer(),
+        )
 
     def _invoke(self, request):
         if request.revision != self.revision:
@@ -424,11 +655,14 @@ class NativeFlow:
                 self.scientific_context, self.current, self.decisions, int(work.sample.index)))
             self.current, stopped = result.scores, result.stopped
             successor = self.scored(runtime)
-        return TrialOutcome(work.identity, "completed", (), (successor,), (),
+        return TrialOutcome(work.identity, "completed", (), (), (),
                             Continuation(successor, "scientific_early_stop" if stopped else None))
 
     def close(self):
-        self.resources.close()
+        try:
+            self.resources.close()
+        finally:
+            _release_proposal_buffer(self.scientific_context.proposal_buffer)
 
 
 def run_native_optimization(args, loss_computer, stage_manager, runtime_config, *,
@@ -462,14 +696,26 @@ def run_native_optimization(args, loss_computer, stage_manager, runtime_config, 
                     coordinator.run(flow.system, flow.initial, flow,
                         AcceptedSuccessorPolicy(rounds=max(0, int(args.steps) - 1),
                                                 seed=int(getattr(args, "seed", 0))), runtime)
+                    # Flush pending archival writes *before* recording
+                    # completion. A background failure therefore follows the
+                    # normal failure path instead of a completed run.
+                    flush_default_writer()
                     state = "completed"
                 finally:
                     try:
-                        _write_execution_summary(args, runtime, state=state)
+                        with stage_span(
+                            "controller", "checkpoint", alias="execution_summary",
+                        ):
+                            _write_execution_summary(args, runtime, state=state)
                     except Exception:
                         logging.exception("Could not write the native execution summary")
+                    finally:
+                        # Exit barrier: surface a flush error only when no
+                        # primary exception is already unwinding.
+                        _flush_exit_barrier()
             return flow.current
         finally:
+            shutdown_proposal_buffer()
             flow.close()
 
 
@@ -494,9 +740,13 @@ def _write_execution_summary(args, runtime, *, state, recovery="process_lifetime
                            budget_charge=row["budget_charge"])
         attempts.append(attempt)
     checkpoint = runtime.load("run/state")
-    history = checkpoint["history"] if checkpoint is not None else runtime.history
+    if checkpoint is not None and "history_count" in checkpoint:
+        advances = int(checkpoint["history_count"])
+    else:
+        history = checkpoint["history"] if checkpoint is not None else runtime.history
+        advances = len(history.records)
     payload = {"runner": "astrolabe.design.coordinator", "recovery": recovery,
-               "state": state, "advances": len(history.records), "attempts": attempts}
+               "state": state, "advances": advances, "attempts": attempts}
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     temporary.replace(path)
@@ -511,6 +761,9 @@ class NativeScientificContext:
     runtime_config: dict[str, Any]
     evaluate: Callable[..., Scores]
     evaluate_proposal: Callable[..., Scores]
+    # Per-trajectory owned proposal buffer state (``_ProposalBufferState``).
+    # Contexts built outside a trajectory fall back to the process default.
+    proposal_buffer: Any = None
 
 
 @dataclass(frozen=True)
@@ -585,6 +838,14 @@ def _make_native_decision(decisions, *args, **kwargs):
     return native_call("decision", decisions.make_mutation_decision, *args, **kwargs)
 
 
+def dump_results_checkpoint(decisions, out_dir, *, step, incremental):
+    """Persist a decisions checkpoint and synchronously flush archival writes."""
+    with stage_span("controller", "checkpoint", step=step, alias="decisions"):
+        result = decisions.dump_results(out_dir, incremental=incremental)
+    flush_default_writer()
+    return result
+
+
 def initialize_optimization(request: NativeInitializationRequest) -> NativeInitializationResult:
     context = request.context
     args, loss_computer, stage_manager = context.args, context.loss, context.stages
@@ -608,7 +869,9 @@ def initialize_optimization(request: NativeInitializationRequest) -> NativeIniti
             decisions.row_history[-1]["accepted"] = False
             decisions.row_history[-1]["note"] = "reference gate failed"
             decisions.reject_initial_assessment()
-            decisions.dump_results(runtime_context.runtime_resources.out_dir, incremental=True)
+            dump_results_checkpoint(
+                decisions, runtime_context.runtime_resources.out_dir, step=0, incremental=True,
+            )
             raise ValueError(
                 "reference_selection step0 reference gate failed: "
                 f"reference_tmscore={getattr(step0_reference_gate, 'score', None)} "
@@ -617,7 +880,9 @@ def initialize_optimization(request: NativeInitializationRequest) -> NativeIniti
                 f"hotspot_threshold={getattr(step0_reference_gate, 'hotspot_threshold', None)} "
                 f"hotspot_passed={getattr(step0_reference_gate, 'hotspot_passed', None)}"
             )
-        decisions.dump_results(runtime_context.runtime_resources.out_dir, incremental=True)
+        dump_results_checkpoint(
+            decisions, runtime_context.runtime_resources.out_dir, step=0, incremental=True,
+        )
 
     evaluation_result = initial_evaluation_result
     runtime_context.current_run_state.step = 0
@@ -627,7 +892,9 @@ def initialize_optimization(request: NativeInitializationRequest) -> NativeIniti
     runtime_config.pop("reference_gate_result", None)
 
     if int(args.steps) <= 1:
-        decisions.dump_results(resolve_runtime_context().runtime_resources.out_dir, incremental=False)
+        dump_results_checkpoint(
+            decisions, resolve_runtime_context().runtime_resources.out_dir, step=0, incremental=False,
+        )
 
     return NativeInitializationResult(decisions, evaluation_result)
 
@@ -739,7 +1006,25 @@ def decide_evaluated(request: NativeStepRequest) -> NativeStepResult:
 
 
 def advance_optimization(request: NativeStepRequest) -> NativeStepResult:
+    """One controller step, timed as a single shallow ``controller.step`` span."""
+    return _advance_optimization_impl(request)
+
+
+def _advance_optimization_impl(request: NativeStepRequest) -> NativeStepResult:
     from .native_mutation import MutationStepRequest, execute_mutation, finalize_mutation_stack
+    step = int(request.step)
+    with stage_span("controller", "step", step=step, alias="native_flow"):
+        return _advance_optimization_body(
+            request, MutationStepRequest, execute_mutation, finalize_mutation_stack,
+        )
+
+
+def _advance_optimization_body(
+    request: NativeStepRequest,
+    MutationStepRequest,
+    execute_mutation,
+    finalize_mutation_stack,
+) -> NativeStepResult:
     context = request.context
     args, loss_computer, stage_manager = context.args, context.loss, context.stages
     runtime_config = context.runtime_config
@@ -755,13 +1040,8 @@ def advance_optimization(request: NativeStepRequest) -> NativeStepResult:
         )
     )
     resolve_runtime_context().current_run_state.step = step
-    mutation_input_scores = (
-        stage_manager.current_transition_input_scores
-        if getattr(stage_manager, "transition_consistency_gate_context", None)
-        is not None
-        and getattr(stage_manager, "current_transition_input_scores", None) is not None
-        else evaluation_result
-    )
+    proposal_input = _proposal_input_state(stage_manager, evaluation_result)
+    mutation_input_scores = proposal_input["scores"]
     # Input preparation precedes native mutation: each proposal boundary
     # verifies the configured Predocker deliveries before building features.
     # Sequential composition repeats preparation for the current branch;
@@ -769,27 +1049,59 @@ def advance_optimization(request: NativeStepRequest) -> NativeStepResult:
     # Mutation phase
     is_accepted = False
     supply = None
+    batch_configured = getattr(getattr(args, "mutator", None), "proposal_batch", None) is not None
+    buffer_state = context.proposal_buffer
+    if buffer_state is None:
+        # Contexts built by legacy bridge callers do not own a trajectory.
+        with _PROPOSAL_BUFFER_LOCK:
+            buffer_state = _PROPOSAL_BUFFER
+    buffered = buffer_state is not None and not batch_configured
+    if buffered:
+        _invalidate_proposal_input_if_changed(
+            buffer_state,
+            gate_active=proposal_input["gate_active"],
+            fallback=proposal_input["fallback"],
+            evidence_identity=proposal_input["evidence_identity"],
+        )
+        parent_key = _proposal_parent_key(
+            decisions.last_accepted, stage_manager.current_stage, proposal_input,
+        )
+    else:
+        parent_key = None
     preceding_stage = stage_manager.current_stage
     try:
-        if getattr(getattr(args, "mutator", None), "proposal_batch", None) is not None:
+        if buffered:
+            # Same-parent FIFO consumption: a reject streak reuses prefetched
+            # proposals with near-zero wait, and an accepted/state change
+            # invalidates every stale draw inside the buffer.
+            with stage_span("mutator", "wait", step=step, alias="proposal_buffer"):
+                proposal = buffer_state.buffer.next_proposal(parent_key)
+            rejection = buffer_state.applier(proposal, runtime_config)
+        elif batch_configured:
             supply = resolve_runtime_context().components.proposal_supply
             runtime_config["generated_structure_records"] = {}
             runtime_config["mutator_selector_score_contexts"] = []
             runtime_config.pop("vdm_pair_roles", None)
             runtime_config.pop("vdm_pair_preview", None)
-            rejection = supply.stage_next(
-                args, stage_manager, mutation_input_scores, runtime_config,
-                step=step, accepted_revision=decisions.last_accepted,
-            )
+            with stage_span("mutator", "propose", step=step, alias="proposal_batch"):
+                rejection = supply.stage_next(
+                    args, stage_manager, mutation_input_scores, runtime_config,
+                    step=step, accepted_revision=decisions.last_accepted,
+                )
         else:
             ordinary_proposals = resolve_runtime_context().components.ordinary_mutation_proposals
-            rejection = execute_mutation(MutationStepRequest(
-                stage_manager.current_mutators, mutation_input_scores, runtime_config, step,
-                cooperative=False, record_rejection=True, ordinary_proposals=ordinary_proposals,
-                accepted_revision=decisions.last_accepted,
-            )).rejection
+            with stage_span("mutator", "propose", step=step, alias="ordinary_mutation"):
+                rejection = execute_mutation(MutationStepRequest(
+                    stage_manager.current_mutators, mutation_input_scores, runtime_config, step,
+                    cooperative=False, record_rejection=True, ordinary_proposals=ordinary_proposals,
+                    accepted_revision=decisions.last_accepted,
+                )).rejection
         if rejection is not None:
             finalize_mutation_stack(runtime_config, accepted=False)
+            if buffered:
+                # The stack was finalized and this path returns before a
+                # Decision; queued prefetched draws are no longer valid.
+                buffer_state.buffer.invalidate("infeasible_proposal")
             native_call("decision", decisions.reject_infeasible_proposal, step, rejection)
             early_stop = False
             if stage_manager.transition_consistency_gate_context is None:
@@ -828,6 +1140,8 @@ def advance_optimization(request: NativeStepRequest) -> NativeStepResult:
         if supply is not None:
             resolve_runtime_context().design_state.segment_manager.clear_mutations()
             supply.invalidate()
+        if buffered:
+            buffer_state.buffer.invalidate("proposal_error")
         finalize_mutation_stack(runtime_config, accepted=False)
         raise
 
@@ -842,7 +1156,16 @@ def advance_optimization(request: NativeStepRequest) -> NativeStepResult:
             # removed its queue; clearing here cannot undo that commit.
             resolve_runtime_context().design_state.segment_manager.clear_mutations()
             supply.invalidate()
+        if buffered:
+            buffer_state.buffer.invalidate("decision_error")
         raise
+    if buffered:
+        if is_accepted:
+            # ACCEPT changes the parent: every prefetched draw is stale.
+            buffer_state.buffer.on_accept(None)
+        else:
+            buffer_state.buffer.on_reject(parent_key)
+        runtime_config["proposal_buffer_telemetry"] = buffer_state.buffer.telemetry().to_dict()
     if supply is not None:
         assessments = getattr(decisions, "assessments", ()) or ()
         assessment_id = getattr(assessments[-1], "assessment_id", None) if assessments else None

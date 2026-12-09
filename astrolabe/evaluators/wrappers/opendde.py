@@ -3,13 +3,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -17,6 +16,8 @@ import numpy as np
 
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.folding_input import DnaChain, Ligand, ProteinChain, RnaChain
+from astrolabe.evaluators.async_io import get_default_writer, wait_for_path
+from astrolabe.evaluators.worker_pool import GpuEvaluatorPool, resolve_workers_per_gpu
 from astrolabe.evaluators.x_masking import preserve_unknown_residue_sequence
 
 
@@ -54,6 +55,14 @@ def _write_text_atomic(path: Path, text: str) -> None:
     tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(str(tmp), str(path))
+
+
+def _stage_text(path: Path, text: str, artifact_cache: Any | None) -> Path:
+    """Stage read-only input text, reusing byte-identical files across steps."""
+    if artifact_cache is None:
+        _write_text_atomic(path, text)
+        return path
+    return artifact_cache.stage_text(path, text)
 
 
 def _chain_id(chain: Any) -> str:
@@ -118,6 +127,7 @@ def opendde_json_from_folding_input(
     job_name: str,
     include_msa_paths: bool = True,
     use_template: bool = False,
+    artifact_cache: Any | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, int]]:
     """Convert GH's lightweight folding input to OpenDDE's inference JSON job."""
 
@@ -171,14 +181,14 @@ def opendde_json_from_folding_input(
                         _msa_dir(oligo_name=oligo_name, entity_id=entity_id)
                         / "non_pairing.a3m"
                     )
-                    _write_text_atomic(msa_path, unpaired)
+                    _stage_text(msa_path, unpaired, artifact_cache)
                     payload["unpairedMsaPath"] = str(msa_path)
                 if paired.strip():
                     msa_path = (
                         _msa_dir(oligo_name=oligo_name, entity_id=entity_id)
                         / "pairing.a3m"
                     )
-                    _write_text_atomic(msa_path, paired)
+                    _stage_text(msa_path, paired, artifact_cache)
                     payload["pairedMsaPath"] = str(msa_path)
             templates = getattr(chain, "templates", None)
             if templates and use_template:
@@ -217,7 +227,7 @@ def opendde_json_from_folding_input(
                         _msa_dir(oligo_name=oligo_name, entity_id=entity_id)
                         / "rna_unpaired.a3m"
                     )
-                    _write_text_atomic(msa_path, unpaired)
+                    _stage_text(msa_path, unpaired, artifact_cache)
                     payload["unpairedMsaPath"] = str(msa_path)
             job["sequences"].append({"rnaSequence": payload})
             continue
@@ -315,6 +325,40 @@ class OpenDDERunner:
     _daemon_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False
     )
+    _workers_per_gpu: int = field(default=0, init=False, repr=False)
+    _pool: Any = field(default=None, init=False, repr=False)
+    _pool_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False
+    )
+
+    def __post_init__(self) -> None:
+        # Opt-in single-GPU multi-slot execution (env only; default 1).
+        self._workers_per_gpu = resolve_workers_per_gpu(None)
+
+    def _clone(self) -> "OpenDDERunner":
+        kwargs = {
+            item.name: getattr(self, item.name)
+            for item in fields(self)
+            if item.init
+        }
+        clone = type(self)(**kwargs)
+        clone._workers_per_gpu = 1
+        return clone
+
+    def _get_pool(self) -> GpuEvaluatorPool:
+        with self._pool_lock:
+            if self._pool is None:
+                self._pool = GpuEvaluatorPool(
+                    worker_factory=lambda _index, _device: self._clone(),
+                    workers_per_gpu=self._workers_per_gpu,
+                    backend="opendde",
+                    lazy_init=True,
+                    invoke=lambda worker, request: worker.run_inference(
+                        input_json=request[0], out_dir=request[1],
+                    ),
+                    worker_closer=lambda worker: worker.shutdown(),
+                )
+            return self._pool
 
     @classmethod
     def from_config(cls, conf: Any) -> "OpenDDERunner":
@@ -434,6 +478,11 @@ class OpenDDERunner:
         return cmd
 
     def run_inference(self, *, input_json: Path, out_dir: Path) -> Path:
+        if self._workers_per_gpu > 1:
+            return self._get_pool().evaluate((input_json, out_dir))
+        return self._run_inference_single(input_json=input_json, out_dir=out_dir)
+
+    def _run_inference_single(self, *, input_json: Path, out_dir: Path) -> Path:
         served = self._uses_served_runner()
         if not served and not self.repo_path.exists():
             raise FileNotFoundError(
@@ -575,6 +624,7 @@ class OpenDDERunner:
                     direct_payload=not served,
                     poolable=not served,
                     explicit_seed_only=served,
+                    workers_per_gpu=1,
                 )
                 self._owned_settings = settings
             return self._owned_daemon
@@ -590,6 +640,10 @@ class OpenDDERunner:
         )
 
     def shutdown(self) -> None:
+        with self._pool_lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.close(wait=True)
         with self._daemon_lock:
             daemon = self._owned_daemon
             if daemon is None:
@@ -618,6 +672,7 @@ def write_opendde_input(
     output_dir: Path,
     include_msa_paths: bool = True,
     use_template: bool = False,
+    artifact_cache: Any | None = None,
 ) -> OpenDDEPreparedInput:
     job, chain_order, protein_lengths = opendde_json_from_folding_input(
         cplx_input,
@@ -625,10 +680,11 @@ def write_opendde_input(
         job_name=job_name,
         include_msa_paths=include_msa_paths,
         use_template=use_template,
+        artifact_cache=artifact_cache,
     )
     input_dir.mkdir(parents=True, exist_ok=True)
     json_path = input_dir / f"{job_name}.json"
-    json_path.write_text(json.dumps([job], indent=2), encoding="utf-8")
+    _stage_text(json_path, json.dumps([job], indent=2), artifact_cache)
     return OpenDDEPreparedInput(
         json_path=json_path,
         output_dir=output_dir,
@@ -687,7 +743,8 @@ def collect_opendde_outputs(
 
     structures_dir.mkdir(parents=True, exist_ok=True)
     best_structure = structures_dir / f"{prepared.job_name}_model.cif"
-    shutil.copy2(structure_paths[0], best_structure)
+    get_default_writer().copy_file(structure_paths[0], best_structure)
+    wait_for_path(best_structure)
 
     plddt = [_as_float(s.get("plddt"), field="plddt") for s in summaries]
     ptm = [_as_float(s.get("ptm"), field="ptm") for s in summaries if s.get("ptm") is not None]
@@ -736,7 +793,32 @@ def collect_opendde_outputs(
 
     if core:
         from astrolabe.evaluators.contract import Axis, Metric
-        from astrolabe.evaluators.opendde_samples import opendde_sample_metrics
+        from astrolabe.evaluators.opendde_samples import (
+            opendde_sample_metrics,
+            opendde_sample_metrics_batch,
+        )
+
+        # Parse each native sample's full data once, then compute the expensive
+        # atom/token metric translation concurrently across independent samples.
+        parsed_full = {}
+        for path in structure_paths:
+            sample_label = path.stem.removeprefix(f"{prepared.job_name}_sample_")
+            full_path = path.with_name(f"{prepared.job_name}_full_data_sample_{sample_label}.json")
+            if path.is_file() and full_path.is_file():
+                parsed_full[str(path)] = _read_json(full_path)
+        eligible = [(path, parsed_full[str(path)]) for path in structure_paths if str(path) in parsed_full]
+        batched: dict[str, tuple] = {}
+        if eligible:
+            try:
+                for (path, _), computed in zip(
+                    eligible,
+                    opendde_sample_metrics_batch(eligible, prepared.chain_order),
+                    strict=True,
+                ):
+                    batched[str(path)] = computed
+            except (OSError, KeyError, ValueError):
+                # Preserve the per-sample warning/fallback below on batch failure.
+                batched = {}
 
         # Native filenames, not independently filtered score arrays, associate
         # a summary with its particular seed/sample CIF.
@@ -750,21 +832,24 @@ def collect_opendde_outputs(
             sample_metrics = ()
             full_path = path.with_name(f"{prepared.job_name}_full_data_sample_{sample_label}.json")
             if path.is_file() and full_path.is_file():
-                full = _read_json(full_path)
-                try:
-                    sample_metrics, chain_axis = opendde_sample_metrics(path, full, prepared.chain_order)
-                except (OSError, KeyError, ValueError) as error:
-                    logging.getLogger(__name__).warning("OpenDDE %s sample axes unavailable: %s", path, error)
-                    atom_axis, token_axis = Axis("atom"), Axis("token")
-                    sample_metrics = tuple(
-                        Metric(field, _as_array(full[field]), unit, axes)
-                        for field, unit, axes in (
-                            ("atom_plddt", "fraction", (atom_axis,)),
-                            ("token_pair_pae", "angstrom", (token_axis, token_axis)),
-                            ("token_pair_pde", "angstrom", (token_axis, token_axis)),
+                full = parsed_full.get(str(path)) or _read_json(full_path)
+                if str(path) in batched:
+                    sample_metrics, chain_axis = batched[str(path)]
+                else:
+                    try:
+                        sample_metrics, chain_axis = opendde_sample_metrics(path, full, prepared.chain_order)
+                    except (OSError, KeyError, ValueError) as error:
+                        logging.getLogger(__name__).warning("OpenDDE %s sample axes unavailable: %s", path, error)
+                        atom_axis, token_axis = Axis("atom"), Axis("token")
+                        sample_metrics = tuple(
+                            Metric(field, _as_array(full[field]), unit, axes)
+                            for field, unit, axes in (
+                                ("atom_plddt", "fraction", (atom_axis,)),
+                                ("token_pair_pae", "angstrom", (token_axis, token_axis)),
+                                ("token_pair_pde", "angstrom", (token_axis, token_axis)),
+                            )
+                            if full.get(field) is not None
                         )
-                        if full.get(field) is not None
-                    )
             metrics = [
                 Metric(field, _as_float(summary[field], field=field), unit)
                 for field, unit in (("plddt", "percent"), ("ptm", "fraction"),

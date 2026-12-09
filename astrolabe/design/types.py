@@ -933,7 +933,10 @@ class _Adapter(Protocol[I, O]):
 def key_for(value: Any) -> Key:
     """Return a deterministic SHA-256 content key for a constructible value."""
 
-    payload = _canonical_value(value, path="$")
+    try:
+        payload = _canonical_value_fast(value)
+    except (TypeError, ValueError):
+        payload = _canonical_value(value, path="$")
     encoded = json.dumps(
         payload,
         sort_keys=True,
@@ -1292,6 +1295,94 @@ def serialized_type_tag(value_type: type) -> str:
         EditSpace: "Domain",
     }
     return f"{value_type.__module__}.{wire_names.get(value_type, value_type.__qualname__)}"
+
+
+_CANONICAL_PRIMITIVE_TYPES = frozenset((int, str, bool, type(None)))
+_CANONICAL_TYPE_CACHE: dict[type[Any], tuple[str, tuple[tuple[str, bool], ...]]] = {}
+
+
+def _canonical_type_info(value_type: type[Any]) -> tuple[str, tuple[tuple[str, bool], ...]]:
+    cached = _CANONICAL_TYPE_CACHE.get(value_type)
+    if cached is not None:
+        return cached
+    info = (
+        serialized_type_tag(value_type),
+        tuple((field.name, bool(field.metadata.get("omit_none"))) for field in fields(value_type)),
+    )
+    _CANONICAL_TYPE_CACHE[value_type] = info
+    return info
+
+
+def _canonical_value_fast(value: Any) -> Any:
+    vtype = type(value)
+    if value is None or vtype is str or vtype is int or vtype is bool:
+        return value
+    if vtype is float:
+        if not math.isfinite(value):
+            raise ValueError("non-finite float")
+        return value
+    if vtype is tuple:
+        if not value or set(map(type, value)) <= _CANONICAL_PRIMITIVE_TYPES:
+            return {"$tuple": value}
+        return {"$tuple": [_canonical_value_fast(item) for item in value]}
+    if vtype is list:
+        if not value or set(map(type, value)) <= _CANONICAL_PRIMITIVE_TYPES:
+            return {"$list": value}
+        return {"$list": [_canonical_value_fast(item) for item in value]}
+    if vtype is dict:
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            if type(key) is not str and not isinstance(key, str):
+                raise TypeError("dictionary keys must be strings")
+            out[key] = _canonical_value_fast(item)
+        return {"$dict": out}
+    if vtype is bytes:
+        return {"$bytes": base64.b64encode(value).decode("ascii")}
+    cached = _CANONICAL_TYPE_CACHE.get(vtype)
+    if cached is not None:
+        type_name, field_specs = cached
+        encoded_fields: dict[str, Any] = {}
+        for name, omit_none in field_specs:
+            field_value = getattr(value, name)
+            if omit_none and field_value is None:
+                continue
+            encoded_fields[name] = _canonical_value_fast(field_value)
+        return {"$dataclass": type_name, "fields": encoded_fields}
+    if isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("non-finite float")
+        return value
+    if isinstance(value, bytes):
+        return {"$bytes": base64.b64encode(value).decode("ascii")}
+    if isinstance(value, Path):
+        return {"$path": value.as_posix()}
+    if is_dataclass(value) and not isinstance(value, type):
+        type_name, field_specs = _canonical_type_info(vtype)
+        encoded_fields: dict[str, Any] = {}
+        for name, omit_none in field_specs:
+            field_value = getattr(value, name)
+            if omit_none and field_value is None:
+                continue
+            encoded_fields[name] = _canonical_value_fast(field_value)
+        return {"$dataclass": type_name, "fields": encoded_fields}
+    if isinstance(value, tuple):
+        return {"$tuple": [_canonical_value_fast(item) for item in value]}
+    if isinstance(value, list):
+        return {"$list": [_canonical_value_fast(item) for item in value]}
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError("dictionary keys must be strings")
+            out[key] = _canonical_value_fast(item)
+        return {"$dict": out}
+    if isinstance(value, (set, frozenset)):
+        items = [_canonical_value_fast(item) for item in value]
+        items.sort(key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")))
+        return {"$set": items}
+    raise TypeError("unsupported value")
 
 
 def _canonical_value(value: Any, *, path: str) -> Any:

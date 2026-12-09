@@ -13,6 +13,11 @@ from astrolabe.evaluators.contract import (
     CoreExecution, CoreInputField, EvaluatorContract, SampleKey, SamplePrediction,
     StatePrediction, UnsupportedCondition,
 )
+from astrolabe.evaluators.preparation_cache import (
+    PreparationCache,
+    StaticFileArtifactCache,
+    preparation_reuse_enabled,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.scores import (
     OverallScores,
@@ -73,8 +78,12 @@ class OpenDDEEvaluator(Evaluator):
                 rna_unpaired = isinstance(chain, RnaChain) and self.model_runner.use_rna_msa and not paired
                 if not self.model_runner.use_msa or not (protein or rna_unpaired) or len(chain.sequence) <= 4:
                     raise UnsupportedCondition("OpenDDE skips this chain's MSA with the selected input or runtime flags")
-        output = self.run_function(self.prepare_input(inputs, runtime_config))
-        return self.prepare_output(output, inputs, runtime_config, core=True)
+        with self._stage_span("prepare"):
+            prepared = self.prepare_input(inputs, runtime_config)
+        with self._stage_span("infer"):
+            output = self.run_function(prepared)
+        with self._stage_span("postprocess"):
+            return self.prepare_output(output, inputs, runtime_config, core=True)
 
     def __init__(self, model_runner: OpenDDERunner, output_dir: Path):
         self.model_runner = model_runner
@@ -83,6 +92,15 @@ class OpenDDEEvaluator(Evaluator):
             getattr(model_runner, "execution_mode", None), CoreExecution.MIXED,
         )
         self.core_contract = replace(self.core_contract, execution=execution)
+        self._artifact_cache = StaticFileArtifactCache()
+        self._preparation_cache = PreparationCache(max_entries=64, max_bytes=8 * 1024 * 1024)
+
+    def preparation_cache_stats(self):
+        return {
+            "enabled": preparation_reuse_enabled(),
+            "artifacts": self._artifact_cache.stats(),
+            "preparation": self._preparation_cache.stats(),
+        }
 
     def prepare_input(self, inputs, runtime_config):
         runtime_ctx = resolve_runtime_context()
@@ -104,6 +122,7 @@ class OpenDDEEvaluator(Evaluator):
                 output_dir=self.output_dir,
                 include_msa_paths=include_msa_paths,
                 use_template=bool(getattr(self.model_runner, "use_template", False)),
+                artifact_cache=self._artifact_cache,
             )
         return prepared
 
@@ -129,8 +148,14 @@ class OpenDDEEvaluator(Evaluator):
         chain_pair_scores: dict[str, dict[str, list[Any]]] = {}
 
         predictions = []
-        for oligo_name, prepared in output.items():
-            collected = collect_opendde_outputs(prepared, structures_dir=structures_dir, core=core)
+        items = list(output.items())
+        # Independent per-oligo native output parsing/translation runs
+        # concurrently; the aggregation below preserves the input order.
+        collected_outputs = self._parallel_map(
+            lambda item: collect_opendde_outputs(item[1], structures_dir=structures_dir, core=core),
+            items,
+        )
+        for (oligo_name, prepared), collected in zip(items, collected_outputs):
             if core:
                 samples = tuple(SamplePrediction(SampleKey(native_id, seed), path, metrics)
                                 for seed, native_id, path, metrics in collected["native_samples"])

@@ -37,6 +37,13 @@ from astrolabe.core.chain_resolution import (
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
+from astrolabe.losses.structure_cache import (
+    get_or_compute as _cache_get_or_compute,
+    load_atom_table as _load_cached_atom_table,
+    load_heavy_atom_coords as _load_cached_heavy_atom_coords,
+    load_readonly_model as _load_cached_readonly_model,
+    load_residue_structure as _load_cached_residue_structure,
+)
 from astrolabe.utils.file_parser import parse_mmcif, parse_pdb
 from astrolabe.utils.mmcif_fallback import (
     ensure_centered_pdb_fallback,
@@ -119,10 +126,7 @@ def sasa_calculator(pose):
 
 
 def _parse_residue_structure(model_path):
-    path = str(model_path)
-    if path.endswith(".pdb") or path.endswith(".ent"):
-        return parse_pdb(path)
-    return parse_mmcif(path)
+    return _load_cached_residue_structure(model_path)
 
 
 def _chain_residue_indices(parsed: dict, chain_id: str | None = None) -> np.ndarray:
@@ -135,6 +139,17 @@ def _chain_residue_indices(parsed: dict, chain_id: str | None = None) -> np.ndar
     )
 
 
+def _expanded_query_radius(cutoff: float) -> float:
+    """Expand a KDTree radius so boundary candidates reach exact scalar verification.
+
+    ``cKDTree`` may reject a candidate whose independently computed distance is
+    a few ULPs above the radius even though the reference scalar norm is inside
+    the cutoff. The candidate set is always filtered again with the original
+    strict/inclusive comparison below, so parity is preserved.
+    """
+    return float(cutoff) * (1.0 + 1e-6) + 1e-6
+
+
 def _ca_contact_pairs(
     parsed: dict,
     chain_a: str | None = None,
@@ -144,42 +159,70 @@ def _ca_contact_pairs(
 ) -> list[tuple[int, int]]:
     from scipy.spatial import cKDTree
 
+    cutoff_f = float(cutoff)
+    if cutoff_f <= 0.0:
+        return []
+
     xyz = np.asarray(parsed.get("xyz"), dtype=float)
     mask = np.asarray(parsed.get("mask"), dtype=bool)
     if xyz.ndim != 3 or xyz.shape[1] <= 1 or mask.shape[:2] != xyz.shape[:2]:
         return []
 
-    a_idx = _chain_residue_indices(parsed, chain_a)
-    b_idx = _chain_residue_indices(parsed, chain_b)
     if chain_a is None and chain_b is None:
         chains = np.asarray([str(cid) for cid, _ in parsed.get("pdb_idx", [])], dtype=object)
-        pairs = []
-        ca_ok = mask[:, 1]
-        for i in np.where(ca_ok)[0]:
-            for j in np.where(ca_ok)[0]:
-                if i >= j or chains[i] == chains[j]:
-                    continue
-                if float(np.linalg.norm(xyz[i, 1] - xyz[j, 1])) < float(cutoff):
-                    pairs.append((int(i), int(j)))
-        return pairs
+        valid_idx = np.flatnonzero(mask[:, 1])
+        # A single non-finite coordinate must not abort contacts among finite
+        # residues (the reference scan simply never produced such pairs).
+        valid_idx = valid_idx[np.isfinite(xyz[valid_idx, 1]).all(axis=1)]
+        if valid_idx.size < 2:
+            return []
+        tree = cKDTree(xyz[valid_idx, 1])
+        raw = tree.query_pairs(r=_expanded_query_radius(cutoff_f), output_type="ndarray")
+        if raw.size == 0:
+            return []
+        ii = valid_idx[raw[:, 0]]
+        jj = valid_idx[raw[:, 1]]
+        diff_chain = chains[ii] != chains[jj]
+        if not np.any(diff_chain):
+            return []
+        ii = ii[diff_chain]
+        jj = jj[diff_chain]
+        dists = np.linalg.norm(xyz[ii, 1] - xyz[jj, 1], axis=1)
+        keep = dists < cutoff_f
+        ii = ii[keep]
+        jj = jj[keep]
+        if ii.size == 0:
+            return []
+        order = np.lexsort((jj, ii))
+        return [(int(ii[k]), int(jj[k])) for k in order]
+
+    a_idx = _chain_residue_indices(parsed, chain_a)
+    b_idx = _chain_residue_indices(parsed, chain_b)
     if a_idx.size == 0 or b_idx.size == 0:
         return []
 
     a_idx = a_idx[mask[a_idx, 1]]
     b_idx = b_idx[mask[b_idx, 1]]
+    a_idx = a_idx[np.isfinite(xyz[a_idx, 1]).all(axis=1)]
+    b_idx = b_idx[np.isfinite(xyz[b_idx, 1]).all(axis=1)]
     if a_idx.size == 0 or b_idx.size == 0:
         return []
     tree_a = cKDTree(xyz[a_idx, 1])
     tree_b = cKDTree(xyz[b_idx, 1])
-    raw_pairs = tree_a.query_ball_tree(tree_b, r=float(cutoff))
-    pairs: list[tuple[int, int]] = []
-    for ia, neighbors in enumerate(raw_pairs):
-        for ib in neighbors:
-            i = int(a_idx[ia])
-            j = int(b_idx[ib])
-            if float(np.linalg.norm(xyz[i, 1] - xyz[j, 1])) < float(cutoff):
-                pairs.append((i, j))
-    return pairs
+    raw_pairs = tree_a.query_ball_tree(tree_b, r=_expanded_query_radius(cutoff_f))
+    counts = np.fromiter((len(n) for n in raw_pairs), dtype=np.intp, count=len(raw_pairs))
+    total = int(counts.sum())
+    if total == 0:
+        return []
+    ia = np.repeat(np.arange(len(raw_pairs), dtype=np.intp), counts)
+    ib = np.fromiter((b for n in raw_pairs for b in n), dtype=np.intp, count=total)
+    ii = a_idx[ia]
+    jj = b_idx[ib]
+    dists = np.linalg.norm(xyz[ii, 1] - xyz[jj, 1], axis=1)
+    keep = dists < cutoff_f
+    if not np.any(keep):
+        return []
+    return list(zip(ii[keep].tolist(), jj[keep].tolist()))
 
 
 def _sc_contact_pairs(
@@ -191,6 +234,10 @@ def _sc_contact_pairs(
 ) -> list[tuple[int, int]]:
     from scipy.spatial import cKDTree
 
+    cutoff_f = float(cutoff)
+    if cutoff_f < 0.0:
+        return []
+
     xyz = np.asarray(parsed.get("xyz"), dtype=float)
     mask = np.asarray(parsed.get("mask"), dtype=bool)
     if xyz.ndim != 3 or mask.shape[:2] != xyz.shape[:2]:
@@ -200,42 +247,88 @@ def _sc_contact_pairs(
     chains = np.asarray([str(cid) for cid, _ in pdb_idx], dtype=object)
     if chain_a is None and chain_b is None:
         a_idx = np.arange(len(pdb_idx), dtype=int)
-        b_idx = a_idx
-    else:
-        a_idx = _chain_residue_indices(parsed, chain_a)
-        b_idx = _chain_residue_indices(parsed, chain_b)
+        if a_idx.size < 2:
+            return []
+        a_row_local, a_col = np.nonzero(mask[a_idx])
+        if a_row_local.size < 2:
+            return []
+        a_coords = np.asarray(xyz[a_idx[a_row_local], a_col], dtype=float)
+        a_res = a_idx[a_row_local]
+        finite = np.isfinite(a_coords).all(axis=1)
+        a_coords = a_coords[finite]
+        a_res = a_res[finite]
+        if a_coords.shape[0] < 2:
+            return []
+        tree = cKDTree(a_coords)
+        raw = tree.query_pairs(r=_expanded_query_radius(cutoff_f), output_type="ndarray")
+        if raw.size == 0:
+            return []
+        ia = raw[:, 0]
+        ib = raw[:, 1]
+        res_i = a_res[ia]
+        res_j = a_res[ib]
+        valid = (res_i != res_j) & (chains[res_i] != chains[res_j])
+        if not np.any(valid):
+            return []
+        ia = ia[valid]
+        ib = ib[valid]
+        res_i = res_i[valid]
+        res_j = res_j[valid]
+        dists = np.linalg.norm(a_coords[ia] - a_coords[ib], axis=1)
+        keep = dists <= cutoff_f
+        if not np.any(keep):
+            return []
+        lo = np.minimum(res_i[keep], res_j[keep])
+        hi = np.maximum(res_i[keep], res_j[keep])
+        return sorted(set(zip(lo.tolist(), hi.tolist())))
+
+    a_idx = _chain_residue_indices(parsed, chain_a)
+    b_idx = _chain_residue_indices(parsed, chain_b)
     if a_idx.size == 0 or b_idx.size == 0:
         return []
 
-    a_atom_coords: list[np.ndarray] = []
-    a_atom_res: list[int] = []
-    b_atom_coords: list[np.ndarray] = []
-    b_atom_res: list[int] = []
-    for i in a_idx:
-        atom_ids = np.where(mask[i])[0]
-        a_atom_coords.extend(xyz[i, atom_ids])
-        a_atom_res.extend([int(i)] * len(atom_ids))
-    for j in b_idx:
-        atom_ids = np.where(mask[j])[0]
-        b_atom_coords.extend(xyz[j, atom_ids])
-        b_atom_res.extend([int(j)] * len(atom_ids))
-    if not a_atom_coords or not b_atom_coords:
+    a_row_local, a_col = np.nonzero(mask[a_idx])
+    b_row_local, b_col = np.nonzero(mask[b_idx])
+    if a_row_local.size == 0 or b_row_local.size == 0:
+        return []
+    a_coords = np.asarray(xyz[a_idx[a_row_local], a_col], dtype=float)
+    a_res = a_idx[a_row_local]
+    b_coords = np.asarray(xyz[b_idx[b_row_local], b_col], dtype=float)
+    b_res = b_idx[b_row_local]
+    a_finite = np.isfinite(a_coords).all(axis=1)
+    b_finite = np.isfinite(b_coords).all(axis=1)
+    a_coords = a_coords[a_finite]
+    a_res = a_res[a_finite]
+    b_coords = b_coords[b_finite]
+    b_res = b_res[b_finite]
+    if a_coords.shape[0] == 0 or b_coords.shape[0] == 0:
         return []
 
-    tree_a = cKDTree(np.asarray(a_atom_coords, dtype=float))
-    tree_b = cKDTree(np.asarray(b_atom_coords, dtype=float))
-    raw_pairs = tree_a.query_ball_tree(tree_b, r=float(cutoff))
-    pairs: set[tuple[int, int]] = set()
-    b_coords = np.asarray(b_atom_coords, dtype=float)
-    for ia, neighbors in enumerate(raw_pairs):
-        i = int(a_atom_res[ia])
-        for ib in neighbors:
-            j = int(b_atom_res[ib])
-            if i == j or chains[i] == chains[j]:
-                continue
-            if float(np.linalg.norm(a_atom_coords[ia] - b_coords[ib])) <= float(cutoff):
-                pairs.add((min(i, j), max(i, j)))
-    return sorted(pairs)
+    tree_a = cKDTree(a_coords)
+    tree_b = cKDTree(b_coords)
+    raw_pairs = tree_a.query_ball_tree(tree_b, r=_expanded_query_radius(cutoff_f))
+    counts = np.fromiter((len(n) for n in raw_pairs), dtype=np.intp, count=len(raw_pairs))
+    total = int(counts.sum())
+    if total == 0:
+        return []
+    ia = np.repeat(np.arange(len(raw_pairs), dtype=np.intp), counts)
+    ib = np.fromiter((b for n in raw_pairs for b in n), dtype=np.intp, count=total)
+    res_i = a_res[ia]
+    res_j = b_res[ib]
+    valid = (res_i != res_j) & (chains[res_i] != chains[res_j])
+    if not np.any(valid):
+        return []
+    ia = ia[valid]
+    ib = ib[valid]
+    res_i = res_i[valid]
+    res_j = res_j[valid]
+    dists = np.linalg.norm(a_coords[ia] - b_coords[ib], axis=1)
+    keep = dists <= cutoff_f
+    if not np.any(keep):
+        return []
+    lo = np.minimum(res_i[keep], res_j[keep])
+    hi = np.maximum(res_i[keep], res_j[keep])
+    return sorted(set(zip(lo.tolist(), hi.tolist())))
 
 
 def find_interchain_contact_pairs(
@@ -248,25 +341,45 @@ def find_interchain_contact_pairs(
     ca_cutoff: float = 8.0,
 ) -> list[tuple[int, int]]:
     """Return residue-index contact pairs across chains."""
-    parsed = _parse_residue_structure(model_path)
     method = str(contact_method).lower().replace("-", "_")
     if method == "sc":
-        return _sc_contact_pairs(
-            parsed,
-            chain_a=chain_a,
-            chain_b=chain_b,
-            cutoff=float(sc_cutoff),
+        cutoff = float(sc_cutoff)
+        kind = "contacts:sc"
+    elif method in {"ca", "ca_ca", "c_alpha", "calpha"}:
+        cutoff = float(ca_cutoff)
+        kind = "contacts:ca"
+    else:
+        raise ValueError(
+            "contact_method must be one of sc or ca/ca_ca"
         )
-    if method in {"ca", "ca_ca", "c_alpha", "calpha"}:
+
+    norm_a = None if chain_a is None else str(chain_a)
+    norm_b = None if chain_b is None else str(chain_b)
+
+    def _compute(resolved_path):
+        parsed = _parse_residue_structure(resolved_path)
+        if method == "sc":
+            return _sc_contact_pairs(
+                parsed,
+                chain_a=norm_a,
+                chain_b=norm_b,
+                cutoff=cutoff,
+            )
         return _ca_contact_pairs(
             parsed,
-            chain_a=chain_a,
-            chain_b=chain_b,
-            cutoff=float(ca_cutoff),
+            chain_a=norm_a,
+            chain_b=norm_b,
+            cutoff=cutoff,
         )
-    raise ValueError(
-        "contact_method must be one of sc or ca/ca_ca"
+
+    cached = _cache_get_or_compute(
+        model_path,
+        kind,
+        _compute,
+        extra_key=(norm_a, norm_b, cutoff),
+        freeze=True,
     )
+    return list(cached)
 
 
 def _split_chain_selectors(value: str | Sequence[str] | None, *, default: str) -> list[str]:
@@ -481,24 +594,29 @@ def _compute_contact_pair_pae(
     symmetric: str = "mean",
     reduction: str = "mean",
 ) -> float:
-    vals: list[float] = []
-    matrix = np.asarray(pae, dtype=float)
-    mode = str(symmetric).lower()
-    for i, j in contact_pairs:
-        if i >= matrix.shape[0] or j >= matrix.shape[0]:
-            continue
-        a = float(matrix[i, j])
-        b = float(matrix[j, i])
-        if mode == "mean":
-            vals.append((a + b) / 2.0)
-        elif mode == "max":
-            vals.append(max(a, b))
-        elif mode == "min":
-            vals.append(min(a, b))
-        else:
-            raise ValueError("symmetric must be mean, max, or min")
-    if not vals:
+    if not contact_pairs:
         return float("nan")
+    matrix = np.asarray(pae, dtype=float)
+    pairs_arr = np.asarray(contact_pairs, dtype=np.intp)
+    if pairs_arr.ndim != 2 or pairs_arr.shape[1] != 2:
+        return float("nan")
+    n = matrix.shape[0]
+    valid = (pairs_arr[:, 0] < n) & (pairs_arr[:, 1] < n)
+    if not np.any(valid):
+        return float("nan")
+    ii = pairs_arr[valid, 0]
+    jj = pairs_arr[valid, 1]
+    a = matrix[ii, jj]
+    b = matrix[jj, ii]
+    mode = str(symmetric).lower()
+    if mode == "mean":
+        vals = (a + b) / 2.0
+    elif mode == "max":
+        vals = np.maximum(a, b)
+    elif mode == "min":
+        vals = np.minimum(a, b)
+    else:
+        raise ValueError("symmetric must be mean, max, or min")
     reduce_mode = str(reduction).lower()
     if reduce_mode == "mean":
         return float(np.mean(vals))
@@ -806,9 +924,7 @@ def _fraction_inside_pocket_box(
 
 
 def _structure_model_from_file(path):
-    path = str(path)
-    parser = MMCIFParser(QUIET=True) if path.endswith(".cif") else PDBParser(QUIET=True)
-    return parser.get_structure("complex", path)[0]
+    return _load_cached_readonly_model(path)
 
 
 def _residue_heavy_atom_coordinates_biopdb(residue) -> list[list[float]]:
@@ -1589,13 +1705,9 @@ def _fraction_inside_autodock_box(
 
 
 def _all_heavy_atom_coordinates_from_structure_file(path) -> np.ndarray:
-    model = _structure_model_from_file(path)
-    coords = []
-    for chain in model:
-        for residue in chain.get_residues():
-            coords.extend(_residue_heavy_atom_coordinates_biopdb(residue))
+    coords = _load_cached_heavy_atom_coords(path)
     return _require_nonempty_coords(
-        np.asarray(coords, dtype=float),
+        coords,
         f"ligand_aligned_reference_pose_distance reference ligand {path}",
     )
 
@@ -2255,7 +2367,7 @@ def ipae_max(
 def find_interface_residues_by_ca(model_path, cutoff=8.0):
     from scipy.spatial import cKDTree
 
-    parsed_str = parse_mmcif(model_path)
+    parsed_str = _parse_residue_structure(model_path)
     coords = parsed_str["xyz"][:, 1]
     chains = [chain for chain, _ in parsed_str["pdb_idx"]]
     unique_chains = list(set(chains))
@@ -2807,6 +2919,9 @@ def ligand_protein_hbond(
             continue
 
         ligand_residue_set = set(ligand_res_indices)
+        # Never mutate a Pose shared by concurrent aliases: rebuilding the
+        # neighbor graph in place races other H-bond readers.
+        pose = pose.clone()
         pose.update_residue_neighbors()
         hb_set = rosetta_hbonds.HBondSet()
         rosetta_hbonds.fill_hbond_set(pose, False, hb_set)
@@ -4619,30 +4734,12 @@ def get_hotspot_interaction_number(eval_result, protomer):
 
 
 def load_structure(complex_paths):
-    result = {name: {} for name in complex_paths}
+    result = {}
     for name, str_path in complex_paths.items():
-        parser = MMCIFParser()
-        structure = parser.get_structure("sample", str_path)
-
-        res_index = []
-        atom_coord = []
-        atom_name = []
-        chain_name = []
-        sequence = []
-        for model in structure:
-            for chain in model:
-                for residue in chain:
-                    for atom in residue:
-                        res_index.append(residue.id[1])
-                        atom_coord.append(atom.get_coord())
-                        atom_name.append(atom.name)
-                        chain_name.append(chain.id)
-        atom_coord = np.array(atom_coord)
-        res_index = np.array(res_index)
-        chain_name = np.array(chain_name)
+        table = _load_cached_atom_table(str_path)
         result[name] = {
-            "atom_coord": atom_coord,
-            "res_index": res_index,
-            "chain_name": chain_name,
+            "atom_coord": table["atom_coord"],
+            "res_index": table["res_index"],
+            "chain_name": table["chain_name"],
         }
     return result

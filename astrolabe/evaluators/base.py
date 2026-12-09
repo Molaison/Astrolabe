@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Callable, Iterable
 from copy import deepcopy
 import inspect
 from dataclasses import replace
@@ -22,7 +23,13 @@ from astrolabe.evaluators.contract import (
     set_evaluation_dispatch,
     validate_condition_scope,
 )
-from astrolabe.profiling import span
+from astrolabe.evaluators.async_io import (
+    get_default_writer,
+    parallel_map_ordered,
+    wait_for_path,
+)
+from astrolabe.evaluators.worker_pool import resolve_workers_per_gpu
+from astrolabe.profiling import span, stage_span
 
 
 class Evaluator:
@@ -168,11 +175,11 @@ class Evaluator:
         # Facade work can include RPC, features and output conversion. Keep it
         # distinct from the native evaluator's prepare/infer/finalize stages.
         backend = type(self).__name__
-        with span("evaluator.prepare_input", backend=backend):
+        with self._stage_span("prepare"):
             input_feat = self.prepare_input(inputs, runtime_config)
-        with span("evaluator.run_host", backend=backend):
+        with self._stage_span("infer"):
             output = self.run_function(input_feat)
-        with span("evaluator.prepare_output", backend=backend):
+        with self._stage_span("postprocess"):
             std_output = self.prepare_output(output, inputs, runtime_config)
         from astrolabe.evaluators.scores import Scores
 
@@ -181,6 +188,64 @@ class Evaluator:
         if observe_output is not None:
             observe_output(self, output, inputs, std_output)
         return std_output
+
+    def _stage_span(self, stage: str, **attrs):
+        """Return a shallow/deep profiling span for one framework stage.
+
+        ``stage_span`` records low-overhead shallow telemetry whenever a
+        ``StageRecorder`` is active and automatically attaches deep hotspot
+        capture when ``ASTROLABE_PROFILE_DEEP`` selects this stage. Stages use
+        the canonical ``evaluator.<stage>`` names shared by every backend.
+        """
+        return stage_span(
+            "evaluator",
+            stage,
+            alias=getattr(self, "alias", None),
+            backend=type(self).__name__,
+            **attrs,
+        )
+
+    @staticmethod
+    def _artifact_writer():
+        """Return the process-default async artifact writer."""
+        return get_default_writer()
+
+    @staticmethod
+    def _wait_for_artifact(path: str | Path) -> None:
+        """Block until a pending async write/copy targeting ``path`` completes."""
+        wait_for_path(path)
+
+    @staticmethod
+    def _parallel_map(fn: Callable[[object], object], items: Iterable[object], *, max_workers: int | None = None):
+        """Deterministic concurrent map for independent per-sample post-processing."""
+        return parallel_map_ordered(fn, items, max_workers=max_workers)
+
+    @staticmethod
+    def _resolve_workers(workers_per_gpu: int | None = None) -> int:
+        """Resolve the opt-in single-GPU multi-slot worker count (default 1)."""
+        return resolve_workers_per_gpu(workers_per_gpu)
+
+    def _map_concurrent(
+        self,
+        fn: Callable[[object], object],
+        items: Iterable[object],
+        *,
+        workers_per_gpu: int | None = None,
+        device: str = "cuda:0",
+    ) -> list[object]:
+        """Run independent units across ``workers_per_gpu`` isolated GPU slots.
+
+        With ``workers_per_gpu=1`` this is a plain ordered loop. The base class
+        has no model-isolation contract, so callers cannot multiply one bound
+        function across slots that share its model and RNG state.
+        """
+        seq = list(items)
+        workers = self._resolve_workers(workers_per_gpu)
+        if workers <= 1 or len(seq) <= 1:
+            return [fn(item) for item in seq]
+        raise ValueError(
+            f"{type(self).__name__} has no isolated slot-worker contract for workers_per_gpu={workers}"
+        )
 
     def debug_cache_identity(self):
         """Return complete stateless-call configuration, or decline debug reuse.

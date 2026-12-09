@@ -5,6 +5,7 @@ import random
 import numpy as np
 
 from astrolabe.losses.base import loss_registry
+from astrolabe.losses.structure_cache import load_readonly_models
 from astrolabe.selectors.measurement import CoordinateSelection
 
 
@@ -38,19 +39,16 @@ def get_coord_CA(file_path):
     Returns a numpy array with columns: [chain_id, residue_id, x, y, z]
     """
     import os
-    from Bio.PDB import PDBParser, MMCIFParser
 
     ext = os.path.splitext(file_path)[1].lower()
-    if ext == ".pdb":
-        parser = PDBParser(QUIET=True)
-    elif ext == ".cif":
-        parser = MMCIFParser()
-    else:
+    if ext not in {".pdb", ".cif"}:
         raise ValueError("Unsupported file format: {}".format(ext))
 
-    structure = parser.get_structure("structure", file_path)
+    # The cache freezes every coordinate array, so parallel losses share one
+    # parse without any thread being able to mutate it in place. Iterate every
+    # MODEL to preserve the legacy whole-structure behavior for multi-MODEL PDBs.
     coords = []
-    for model in structure:
+    for model in load_readonly_models(file_path):
         for chain in model:
             chain_id = chain.id
             for residue in chain:
@@ -107,6 +105,9 @@ def getCircle(p1, p2, p3):
     required_params=["target_radius"],
     optional_params=["exclude_terminal_residues", "selector"],
     result_scope="object", unit="angstrom",
+    # `random.sample` advances the process-global RNG stream, so concurrent
+    # execution would make the selected ring chains depend on thread timing.
+    thread_safe=False,
 )
 def circle_dual_cyclic(eval_result, target_radius, exclude_terminal_residues=5, selector=None):
     result = {}

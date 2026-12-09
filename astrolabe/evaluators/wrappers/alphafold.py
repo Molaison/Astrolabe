@@ -242,7 +242,11 @@ def make_AFM_features(
     for chain_id, fasta_chain in chain_id_map.items():
         chain_sequence = fasta_chain.sequence
         chain_data = chain_homology.get(chain_id, {}) if chain_homology else {}
-        msa_feat = _make_msa_features_from_homology(chain_sequence, chain_data)
+        # Pre-attached features let a caller reuse MSA/template arrays that are
+        # provably invariant across same-length mutations.
+        msa_feat = chain_data.get("msa_features")
+        if msa_feat is None:
+            msa_feat = _make_msa_features_from_homology(chain_sequence, chain_data)
         template_features = chain_data.get("template_features")
         if template_features is None:
             template_features = _make_template_features_from_af3(

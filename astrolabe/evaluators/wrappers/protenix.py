@@ -11,6 +11,8 @@ import urllib.request
 from collections import defaultdict
 from collections.abc import Mapping as ABCMapping, MutableMapping
 from contextlib import nullcontext
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from io import StringIO
 from os.path import join as opjoin
@@ -27,6 +29,11 @@ from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.folding_input import DnaChain, Ligand, ProteinChain, RnaChain
 from astrolabe.design.types import key_for
 from astrolabe.evaluators.contract import UnsupportedCondition
+from astrolabe.evaluators.preparation_cache import (
+    StaticFileArtifactCache,
+    preparation_reuse_enabled,
+)
+from astrolabe.evaluators.worker_pool import GpuEvaluatorPool, resolve_workers_per_gpu
 from astrolabe.evaluators.x_masking import preserve_unknown_residue_sequence
 
 # Prefer vendored Protenix code under `vendor/protenix` over any globally installed
@@ -719,9 +726,28 @@ def _msa_dir_for_protenix(*, cplx: str, entity_id: int) -> Path:
     )
 
 
+_STATIC_ARTIFACT_CACHE: ContextVar[StaticFileArtifactCache | None] = ContextVar(
+    "protenix_static_artifacts", default=None
+)
+
+
+@contextmanager
+def protenix_static_artifact_scope(cache: StaticFileArtifactCache | None):
+    """Stage identical Protenix MSA/template/ligand inputs across steps."""
+    token = _STATIC_ARTIFACT_CACHE.set(cache)
+    try:
+        yield cache
+    finally:
+        _STATIC_ARTIFACT_CACHE.reset(token)
+
+
 def _write_text_atomic(path: Path, text: str) -> None:
     # Reuse only identical materialized inputs, never a native feature graph
     # (reference augmentation and pocket token choice can advance RNG).
+    cache = _STATIC_ARTIFACT_CACHE.get()
+    if cache is not None and preparation_reuse_enabled():
+        cache.stage_text(path, text)
+        return
     content = text.encode("utf-8")
     try:
         if not path.is_symlink() and path.read_bytes() == content:
@@ -1676,7 +1702,107 @@ class ProtenixRunner(object):
 
         if OmegaConf.is_config(new_configs) or isinstance(new_configs, dict):
             new_configs = _normalize_protenix_configs(new_configs, request_derived=True)
+        self.configs = new_configs
         self.model.configs = new_configs
+
+    def predict_with_configs(
+        self, new_configs: Any, data: Mapping[str, Any], *,
+        atom_array: Any, dataset_name: str, pdb_id: str, seed: int,
+        entity_poly_type: Mapping[str, str], atom_to_residue=None,
+        _astrolabe_sample_axes=None,
+    ) -> dict[str, Any]:
+        """Run the staged prediction shared by serial and pooled requests."""
+        self.update_model_configs(new_configs)
+        if getattr(self, "_prediction_kernel", None) is None:
+            from astrolabe.evaluators.protenix_stages import evaluator_stages
+            from astrolabe.evaluators.runtime_stages import DirectKernel
+
+            metadata = {
+                "backend": "protenix", "residency": "resident_model",
+                "precision": str(self.configs.dtype),
+                "device": str(self.device), "weights_loaded": True,
+            }
+            self._prediction_kernel = DirectKernel(
+                {}, lambda _: (evaluator_stages(self), metadata),
+                torch_device=str(self.device), lifecycle=metadata,
+            )
+        prediction = self._prediction_kernel({
+            "configs": self.configs,
+            "data": data,
+            "dataset_name": dataset_name,
+            "pdb_id": pdb_id,
+            "seed": seed,
+            "atom_array": atom_array,
+            "entity_poly_type": entity_poly_type,
+        })
+        prediction["atom_to_residue"] = (
+            data["input_feature_dict"]["atom_to_token_idx"]
+            if atom_to_residue is None else atom_to_residue
+        )
+        if _astrolabe_sample_axes is not None:
+            prediction["_astrolabe_sample_axes"] = _astrolabe_sample_axes
+        return prediction
+
+    def close(self) -> None:
+        """Release slot-local model state for an opt-in worker pool."""
+        kernel = getattr(self, "_prediction_kernel", None)
+        if kernel is not None:
+            kernel.close()
+            self._prediction_kernel = None
+        model = getattr(self, "model", None)
+        if model is not None:
+            try:
+                model.to("cpu")
+            except Exception:
+                pass
+        self.model = None
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+    def _spawn_slot_worker(self, index: int, device: str) -> "ProtenixRunner":
+        """Create an isolated Protenix model owner for one single-GPU slot."""
+        return type(self)(self.configs)
+
+    @staticmethod
+    def _dispatch_request(worker: "ProtenixRunner", request):
+        method_name, args, kwargs = request
+        return getattr(worker, method_name)(*args, **kwargs)
+
+    def run_requests(
+        self,
+        requests,
+        *,
+        workers_per_gpu: int | None = None,
+        worker_factory=None,
+    ):
+        """Dispatch independent Protenix requests across ``workers_per_gpu`` slots.
+
+        Requests are ``(method_name, args, kwargs)`` tuples. ``workers_per_gpu=1``
+        (the default) keeps the historical sequential execution and results keep
+        exact input order.
+        """
+        requests = list(requests)
+        configured = getattr(self.configs, "workers_per_gpu", None)
+        workers = resolve_workers_per_gpu(
+            workers_per_gpu if workers_per_gpu is not None else configured
+        )
+        if workers <= 1 or len(requests) <= 1:
+            return [self._dispatch_request(self, request) for request in requests]
+        pool = GpuEvaluatorPool(
+            worker_factory=worker_factory or self._spawn_slot_worker,
+            workers_per_gpu=workers,
+            device=str(getattr(self, "device", "cuda:0")),
+            lazy_init=True,
+            invoke=self._dispatch_request,
+            worker_closer=lambda worker: getattr(worker, "close", lambda: None)(),
+        )
+        try:
+            return pool.map(requests)
+        finally:
+            pool.close()
 
 
 def load_kit_runner(configs: Any) -> ProtenixRunner:
