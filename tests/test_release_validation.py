@@ -1,6 +1,7 @@
 """Exercise the release entrypoint with real pytest in an isolated fixture checkout."""
 import importlib.util
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -50,3 +51,15 @@ def test_execution_suite_selects_its_tests_and_forwards_pytest_args(release_runn
     assert module.main(["--suite", "execution", "-q", "-k", "selected", "-p", "no:cacheprovider"]) == 0
     assert (checkout / "execution-ran").read_text() == "yes"
     assert not (checkout / "executed").exists()
+
+
+def test_recovery_verifier_rejects_conflicting_modes_before_running(tmp_path):
+    verifier = Path(__file__).resolve().parents[1] / "scripts/validation/verify_runtime_recovery.py"
+    output = tmp_path / "unused"
+    run = subprocess.run(
+        [sys.executable, str(verifier), "--self-test", "--behavior-only", "--output", str(output)],
+        capture_output=True, text=True,
+    )
+    assert run.returncode == 2, run.stderr
+    assert "--self-test" in run.stderr and "--behavior-only" in run.stderr
+    assert not output.exists()
