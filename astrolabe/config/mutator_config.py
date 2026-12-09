@@ -441,8 +441,8 @@ class ProposalBatchConfig:
         prefetch = raw.get("prefetch", False)
         if type(prefetch) is not bool:
             raise ValueError("mutator.proposal_batch.prefetch: expected true or false")
-        if prefetch and (mode != "unordered" or references):
-            raise ValueError("mutator.proposal_batch.prefetch: requires unordered mode without structure_refs")
+        if prefetch and (mode not in ("unordered", "stack", "sequential") or references):
+            raise ValueError("mutator.proposal_batch.prefetch: requires unordered MCMC/XMix or a single ligand-vdM stack without structure_refs")
         selection = raw.get("selection", "realized" if mode == "pool"
                             else "remaining" if mode == "sequential" else "auto")
         if selection not in ("auto", "allocated", "remaining", "realized"):
@@ -615,8 +615,11 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
             path = "mutator.proposal_batch.prefetch"
             if term.get("predocker"):
                 raise ValueError(f"{path}: {alias!r} has step-dependent Predocker input preparation")
-            if kind not in {"mcmc", "xmix"}:
-                raise ValueError(f"{path}: {alias!r} ({kind}) does not have request-local refill; use mcmc or xmix")
+            ligand_window = (kind == "vdm_ligand" and batch.mode in ("stack", "sequential")
+                             and len(aliases) == 1 and term.get("multi_site") is True
+                             and batch.dispatch_count == 1)
+            if not ligand_window and (kind not in {"mcmc", "xmix"} or batch.mode != "unordered"):
+                raise ValueError(f"{path}: {alias!r} ({kind}) has no request-local refill in this mode; use unordered mcmc/xmix or an exclusive multi-site vdM stack with dispatch_count=1")
             if kind == "mcmc":
                 default_mode = (mutator.get("MCMC") or {}).get("mode", "substitution")
                 if term.get("mode", default_mode) != "substitution":
@@ -624,7 +627,11 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
             if term.get("position_selector") is None and legacy_selectors is None:
                 legacy_selectors = legacy_mutator_selectors(mutator.get("selector_expression"), aliases)
             spec, _ = mutator_position_selector(alias, kind, term, legacy_selectors)
-            if not is_sequence_proposal_selector(spec):
+            if ligand_window:
+                from astrolabe.selectors.utils import is_parent_bound_selector
+                if not is_parent_bound_selector(spec, default_identity="chain", mutation=True):
+                    raise ValueError(f"{path}: ligand vdM requires a parent-bound Selector")
+            elif not is_sequence_proposal_selector(spec):
                 raise ValueError(f"{path}: {alias!r} requires a sequence-only Selector")
         if kind not in PROPOSAL_ADAPTERS:
             raise ValueError(f"mutator.proposal_batch: {alias!r} ({kind}) has no unified proposal adapter")

@@ -749,7 +749,7 @@ def _content_record(role: str, path: Path) -> ContentRecord:
         raise ValueError(f"unsupported selected resource kind: {selected}")
     entries = []
     for item in sorted(selected.rglob("*")):
-        if not item.is_file():
+        if not item.is_file() or "__pycache__" in item.parts or item.suffix in {".pyc", ".pyo"}:
             continue
         relative = item.relative_to(selected).as_posix()
         entries.append((relative, _file_digest(item), item.stat().st_size))

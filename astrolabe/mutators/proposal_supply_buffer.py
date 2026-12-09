@@ -380,6 +380,7 @@ class AsyncProposalPrefetcher(SameParentProposalBuffer):
         low_watermark: int = 1,
         max_buffer_size: int | None = None,
         prefetch_workers: int = 1,
+        draw_limit: int | None = None,
         eager_refill: bool = True,
         pass_cancel_event: bool = False,
         base_seed: int = 0,
@@ -416,6 +417,10 @@ class AsyncProposalPrefetcher(SameParentProposalBuffer):
             resolved_max = batch_size
 
         self.max_buffer_size = resolved_max
+        if draw_limit is not None and (type(draw_limit) is not int or draw_limit < 1
+                                       or self._mode == "batch_producer"):
+            raise ValueError("draw_limit requires a positive single-draw budget")
+        self.draw_limit = draw_limit
         self.prefetch_workers = prefetch_workers
         self.eager_refill = bool(eager_refill)
         self.pass_cancel_event = bool(pass_cancel_event)
@@ -632,6 +637,8 @@ class AsyncProposalPrefetcher(SameParentProposalBuffer):
             return
 
         to_submit = self.max_buffer_size - pipeline
+        if self.draw_limit is not None:
+            to_submit = min(to_submit, self.draw_limit - self._next_submit_index)
         if not self.eager_refill and not force:
             to_submit = min(to_submit, self.batch_size)
         if to_submit <= 0:
@@ -650,6 +657,13 @@ class AsyncProposalPrefetcher(SameParentProposalBuffer):
                 seed,
                 cancel_event,
             )
+
+    def front(self):
+        """Observe the FIFO without advancing it or waiting for the producer."""
+        with self._cv:
+            head = self._queue[0] if self._queue else None
+            error = self._errors_by_index.get(self._next_enqueue_index)
+            return head, error, len(self._queue), self._inflight_slots
 
     def warm(self, parent_key: Any) -> None:
         """Asynchronously begin filling the buffer for ``parent_key``."""
@@ -715,6 +729,8 @@ class AsyncProposalPrefetcher(SameParentProposalBuffer):
 
             self._buffer_misses += 1
             wait_start = time.monotonic_ns()
+            if (self.draw_limit is not None and self._next_enqueue_index >= self.draw_limit):
+                raise StopIteration("No remaining draw in this generation")
             my_generation = self._generation
             self._schedule_refill_locked(force=True)
             try:

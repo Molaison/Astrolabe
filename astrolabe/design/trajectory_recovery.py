@@ -6,6 +6,8 @@ companion data store. Neither entry is a human event log.
 """
 from __future__ import annotations
 
+from .native_flow import NativeDecisionBindings
+
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from importlib.metadata import PackageNotFoundError, version
@@ -234,7 +236,9 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
             from astrolabe.mutators.rfd4 import RFD4Mutator
 
             joint = callable(getattr(RFD4Mutator, "generate_prepared", None))
-        if (not protein_mpnn and not joint and kind not in {"mcmc", "xmix"}) or (
+        ligand = (kind == "vdm_ligand" and term.get("multi_site") is True
+                  and batch is not None and all(stack == (alias,) for stack in stage_stacks))
+        if (not protein_mpnn and not joint and not ligand and kind not in {"mcmc", "xmix"}) or (
             kind == "mcmc" and term.get("mode", "substitution") != "substitution"
         ):
             raise ValueError(f"ordinary trajectory recovery does not support mutator {alias!r} ({kind})")
@@ -324,6 +328,10 @@ def _scientific_contract(args, pipeline=None):
         if _uses_protein_mpnn(term):
             options = merge_component_config(args.mutator, ("LigandMPNN",), term, resolve=False)
             weight_paths[f"mutator/{alias}/weights"] = options.checkpoint_protein_mpnn
+        if mutator_implementation(term) == "vdm_ligand":
+            for name in ("python_bin", "cg_atommap", "database_path"):
+                weight_paths[f"mutator/{alias}/{name}"] = term[name]
+            weight_paths[f"mutator/{alias}/source"] = Path(term.repo_path) / "vdm_core"
         if mutator_implementation(term) == "rfd4":
             options = merge_component_config(args.mutator, ("rfd4",), term)
             weight_paths[f"mutator/{alias}/python_bin"] = options.python_bin
@@ -372,7 +380,7 @@ class PreparedTrajectoryCall:
     references: tuple
 
 
-class DurableTrajectory:
+class DurableTrajectory(NativeDecisionBindings):
     """Persist component calls and accepted trajectory state for resume.
 
     Runtime owns call binding, budget/RNG receipts and completed-result reuse.
@@ -816,7 +824,7 @@ class DurableTrajectory:
             paths = {
                 path for call in receipt["proposal_calls"]
                 for binding in call["structures"].values()
-                for role in ("source", "prepared") if (path := binding.get(role))
+                for role in ("source", "prepared", "path") if (path := binding.get(role))
             }
             return {
                 "batch": self.data.put(batch, NUMERIC_TREE_CODEC),
@@ -854,7 +862,7 @@ class DurableTrajectory:
         return {
             alias: mutator.snapshot_state(binding=self.identity.digest).to_dict()
             for alias, mutator in resolve_runtime_context().components.mutators.items()
-            if getattr(mutator, "proposal_kind", None) == "rfd4"
+            if getattr(mutator, "proposal_kind", None) in {"rfd4", "vdm_ligand"}
         }
 
     def _restore_mutators(self, states):
@@ -1029,10 +1037,18 @@ class DurableTrajectory:
             setattr(runtime_context.components.evaluation_journal, name, values)
         self._live = parent
 
+    @property
+    def revision(self):
+        return resolve_runtime_context().current_run_state.step
+
     def root(self, candidate, runtime):
         self._ordinals = {}
         from .native_flow import NativeInitializationRequest, initialize_optimization
-        result = initialize_optimization(NativeInitializationRequest(self.scientific_context, self.initial_loader()))
+        context = self.decision_candidate_context()
+        if candidate != context.candidate:
+            raise ContractConflict("Durable root differs from its initial candidate")
+        scores = self.admit_scores(self.initial_loader(), context)
+        result = initialize_optimization(NativeInitializationRequest(self.scientific_context, scores))
         self.decisions, self.current = result.decisions, result.scores
         return self._snapshot()
 
@@ -1094,7 +1110,8 @@ class DurableTrajectory:
         # raise, so its reference is always balanced by the ``finally`` release.
         self.scientific_context = NativeScientificContext(
             self.args, loss, stages, runtime_config,
-            self.pipeline.perform_evaluation, self.pipeline._evaluate_trajectory_proposal,
+            self._owned_evaluation(self.pipeline.perform_evaluation),
+            self._owned_evaluation(self.pipeline._evaluate_trajectory_proposal),
             proposal_buffer=_capture_proposal_buffer(),
         )
         token = _ACTIVE.set(self)

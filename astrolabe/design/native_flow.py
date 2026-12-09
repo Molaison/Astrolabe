@@ -447,7 +447,72 @@ def _project(scores: Scores, translation, data, decisions, stage_manager, histor
                                                  (value,), (), inputs))
 
 
-class NativeFlow:
+class NativeDecisionBindings:
+    """Admit only Scores for this owner's actual pending Candidate and System."""
+
+    _root_candidate_context = None
+
+    def decision_candidate_context(self):
+        from astrolabe.design.decision_context import DecisionCandidateContext
+
+        translated = _translate(self.stages, self.data)
+        if translated.system != self.system:
+            raise ContractConflict("Loss input changed the declared molecular topology")
+        # The translation describes the accepted store. Ordinary point edits
+        # remain queued until Decision commits, but evaluation and Loss consume
+        # the pending sequence. Apply those assignments to the same System.
+        assignments = {row.variable: row.value for row in translated.candidate.assignments}
+        pending = []
+        segments = resolve_runtime_context().design_state.segments
+        for variable in translated.variables:
+            value = assignments[variable.identity]
+            if value.kind == "chemical":
+                continue
+            segment = segments[variable.segment_name]
+            tokens = tuple(segment.mutated_sequence)
+            if tokens != value.tokens:
+                from .types import Assignment
+
+                pending.append(Assignment(variable.identity, replace(value, tokens=tokens)))
+        candidate = self.system.edit(translated.candidate, tuple(pending), data=self.data)
+        context = DecisionCandidateContext(self.system, candidate)
+        if self._root_candidate_context is not None and context != self._root_candidate_context:
+            raise ContractConflict("Native root Loss input differs from its admitted Candidate")
+        return context
+
+    def admit_scores(self, scores, context, *, request_id=None):
+        if self.decision_candidate_context() != context:
+            raise ContractConflict("Candidate changed during its evaluation")
+        binding = getattr(scores, "loss_input_binding", None)
+        # A precomputed input or composite evaluation owns a distinct scoring
+        # request. It does not acquire any evaluator's request/sample identity.
+        if request_id is None:
+            request_id = (binding["request_id"] if binding is not None else
+                          "loss-input/" + key_for((self.identity, self.revision,
+                                                 context.candidate.identity)).digest)
+        scores.bind_loss_input(candidate_id=context.candidate.identity.digest,
+                               system_id=context.system.identity.digest, request_id=request_id)
+        return scores
+
+    def loss_binding(self, scores):
+        binding = getattr(scores, "loss_input_binding", None)
+        if binding is None:
+            raise ContractConflict("Ordinary Loss input has no admitted Candidate/request binding")
+        context = self.decision_candidate_context()
+        if (binding.get("candidate_id") != context.candidate.identity.digest
+                or binding.get("system_id") != context.system.identity.digest):
+            raise ContractConflict("Ordinary Loss input belongs to another Candidate/System")
+        return dict(binding)
+
+    def _owned_evaluation(self, evaluate):
+        @wraps(evaluate)
+        def invoke(*args, **kwargs):
+            context = self.decision_candidate_context()
+            return self.admit_scores(evaluate(*args, **kwargs), context)
+        return invoke
+
+
+class NativeFlow(NativeDecisionBindings):
     """One scientific session driven by coordinator, with fixed typed entry points.
 
     The old run-owned initialize/advance callback route is retired. Callers use
@@ -573,65 +638,6 @@ class NativeFlow:
         finally:
             _ACTIVE.reset(token)
             self.runtime = previous
-
-    def decision_candidate_context(self):
-        from astrolabe.design.decision_context import DecisionCandidateContext
-
-        translated = _translate(self.stages, self.data)
-        if translated.system != self.system:
-            raise ContractConflict("Loss input changed the declared molecular topology")
-        # The translation describes the accepted store. Ordinary point edits
-        # remain queued until Decision commits, but evaluation and Loss consume
-        # the pending sequence. Apply those assignments to the same System.
-        assignments = {row.variable: row.value for row in translated.candidate.assignments}
-        pending = []
-        segments = resolve_runtime_context().design_state.segments
-        for variable in translated.variables:
-            value = assignments[variable.identity]
-            if value.kind == "chemical":
-                continue
-            segment = segments[variable.segment_name]
-            tokens = tuple(segment.mutated_sequence)
-            if tokens != value.tokens:
-                from .types import Assignment
-
-                pending.append(Assignment(variable.identity, replace(value, tokens=tokens)))
-        candidate = self.system.edit(translated.candidate, tuple(pending), data=self.data)
-        context = DecisionCandidateContext(self.system, candidate)
-        if self._root_candidate_context is not None and context != self._root_candidate_context:
-            raise ContractConflict("Native root Loss input differs from its admitted Candidate")
-        return context
-
-    def admit_scores(self, scores, context, *, request_id=None):
-        if self.decision_candidate_context() != context:
-            raise ContractConflict("Candidate changed during its evaluation")
-        binding = getattr(scores, "loss_input_binding", None)
-        # A precomputed input or composite evaluation owns a distinct scoring
-        # request. It does not acquire any evaluator's request/sample identity.
-        if request_id is None:
-            request_id = (binding["request_id"] if binding is not None else
-                          "loss-input/" + key_for((self.identity, self.revision,
-                                                 context.candidate.identity)).digest)
-        scores.bind_loss_input(candidate_id=context.candidate.identity.digest,
-                               system_id=context.system.identity.digest, request_id=request_id)
-        return scores
-
-    def loss_binding(self, scores):
-        binding = getattr(scores, "loss_input_binding", None)
-        if binding is None:
-            raise ContractConflict("Ordinary Loss input has no admitted Candidate/request binding")
-        context = self.decision_candidate_context()
-        if (binding.get("candidate_id") != context.candidate.identity.digest
-                or binding.get("system_id") != context.system.identity.digest):
-            raise ContractConflict("Ordinary Loss input belongs to another Candidate/System")
-        return dict(binding)
-
-    def _owned_evaluation(self, evaluate):
-        @wraps(evaluate)
-        def invoke(*args, **kwargs):
-            context = self.decision_candidate_context()
-            return self.admit_scores(evaluate(*args, **kwargs), context)
-        return invoke
 
     def group_score_capture(self):
         if not getattr(self.args, "native_scores_capture", False):
@@ -943,6 +949,10 @@ def initialize_optimization(request: NativeInitializationRequest) -> NativeIniti
             decisions, resolve_runtime_context().runtime_resources.out_dir, step=0, incremental=False,
         )
 
+    supply = runtime_context.components.proposal_supply
+    if supply is not None and hasattr(supply, "warm_accepted"):
+        supply.warm_accepted(args, stage_manager, evaluation_result, runtime_config,
+                             step=1, accepted_revision=decisions.last_accepted)
     return NativeInitializationResult(decisions, evaluation_result)
 
 
@@ -1226,6 +1236,9 @@ def _advance_optimization_body(
         )
         if is_accepted:
             supply.invalidate("accepted")
+            if not is_early_stop and hasattr(supply, "warm_accepted"):
+                supply.warm_accepted(args, stage_manager, evaluation_result, runtime_config,
+                                     step=step + 1, accepted_revision=decisions.last_accepted)
         elif preceding_stage != stage_manager.current_stage:
             supply.invalidate("stage_changed")
         elif supply.prefetch is not None and mutation_input_scores is not evaluation_result:

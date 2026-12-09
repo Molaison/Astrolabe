@@ -44,6 +44,7 @@ from astrolabe.mutators.proposal_composition import AtomicDraws, Draw, proposal_
 from astrolabe.mutators.proposal_contract import (
     AliasProposal, AtomicSample, MutationSequenceProvenance, ProposalRequest, StructureProposal, mutation_sequence_view,
 )
+from astrolabe.mutators.parent_draw_window import DrawBinding, ParentDrawWindow
 from astrolabe.mutators.proposal_prefetch import (
     FrozenCpuProposal, FrozenGenericProposal, ProposalPrefetch,
 )
@@ -1751,6 +1752,7 @@ class TrajectoryProposalSupply:
         self.supply_id = supply_id
         self.last_refilled = False
         self.prefetch = ProposalPrefetch(self._publish_prefetch) if prefetch else None
+        self.draw_window = ParentDrawWindow(self._publish) if prefetch else None
         self.slot_records = {}
         self._slot_lock = threading.RLock()
         self.readiness = {"requests": 0, "queue_empty_requests": 0,
@@ -1820,11 +1822,15 @@ class TrajectoryProposalSupply:
             if all(isinstance(request, FrozenCpuProposal) for request in self.cpu_requests)
             else ()
         )
-        return {"pool": pool, "cpu_requests": serializable_requests,
+        return {"pool": pool, "draw_generation": self.draw_window.generation,
+                "cpu_requests": serializable_requests,
                 "pending": self.prefetch.checkpoint(), "slot_records": self.slot_records,
                 "readiness": self.readiness}
 
     def restore_checkpoint(self, state, current_scores, *, final=False):
+        if self.draw_window is not None:
+            self.draw_window.invalidate("restore")
+            self.draw_window.generation = (state or {}).get("draw_generation", 0)
         self._clear_pool()
         if state is not None:
             self.slot_records = {
@@ -1871,6 +1877,8 @@ class TrajectoryProposalSupply:
                 and reason not in {"run_ended", "run_failed"}):
             with self._slot_lock:
                 self.readiness["discarded_on_parent_change"] += self.ready_draws
+        if self.draw_window is not None:
+            self.draw_window.invalidate(reason)
         self._stale_unconsumed_slots(reason)
         self._clear_pool()
         if self.prefetch is not None:
@@ -1894,6 +1902,8 @@ class TrajectoryProposalSupply:
         return "proposal_context_changed"
 
     def shutdown(self, reason="run_ended"):
+        if self.draw_window is not None:
+            self.draw_window.invalidate(reason)
         if self.prefetch is not None:
             self.prefetch.close(reason)
 
@@ -2188,8 +2198,22 @@ class TrajectoryProposalSupply:
     def inputs_current(self):
         return all(file_stamp(stamp[0]) == stamp for stamp in self.input_files)
 
+    def pool_readiness(self):
+        """Nonblocking readiness of the ordered native draw lane, if configured."""
+        return None if self.draw_window is None else self.draw_window.readiness()
+
+    def warm_accepted(self, args, stages, scores, runtime, *, step, accepted_revision):
+        # In durable mode the first scan must stay inside native_proposal_refill's
+        # journal. A resumed suffix starts from its recorded immutable bank.
+        if self.draw_window is None or getattr(args, "recovery", None) or step >= args.steps:
+            return
+        settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
+        if settings.mode in ("stack", "sequential"):
+            self.stage_next(args, stages, scores, runtime, step=step,
+                            accepted_revision=accepted_revision, warm_only=True)
+
     def stage_next(self, args, stage_manager, scores, runtime, *, step, accepted_revision,
-                   draw_limit=None):
+                   draw_limit=None, warm_only=False):
         self.last_refilled = False
         request_started_ns = time.monotonic_ns()
         ctx = resolve_runtime_context()
@@ -2222,6 +2246,10 @@ class TrajectoryProposalSupply:
                 for mutator in mutators
             )
         )
+        windowed = self.draw_window is not None and settings.mode in ("stack", "sequential")
+        if windowed and (len(mutators) != 1 or mutators[0].proposal_kind != "vdm_ligand"
+                         or not mutators[0].multi_site or settings.dispatch_count != 1):
+            raise ValueError("Ordered prefetch requires one multi-site ligand-vdM producer")
         blockers = _parent_batch_blockers(mutators) if settings.count > 1 else []
         reusable = not blockers
         record_pore_draw = (settings.count > 1 and reusable and len(mutators) == 1
@@ -2232,7 +2260,7 @@ class TrajectoryProposalSupply:
             "stage": stage_manager.current_stage,
             "parent_evaluation_invocation_ids": list(_evaluation_invocation_ids(scores)),
         }
-        parent_files = _proposal_parent_files(mutators, scores) if reusable and settings.count > 1 else ()
+        parent_files = _proposal_parent_files(mutators, scores) if reusable and (windowed or settings.count > 1) else ()
         parent = (
             accepted_revision, stage_manager.current_stage, stage_manager.execution_setting.evaluator,
             tuple(stage_manager.current_oligo), tuple(stage_manager.current_mutator_weights.items()),
@@ -2248,6 +2276,20 @@ class TrajectoryProposalSupply:
         if self.prefetch is not None:
             parent_receipt["parent_digest"] = parent_identity
             parent = (*parent, parent_receipt["parent_digest"])
+        draw_binding = None
+        if windowed:
+            alias = mutators[0].alias
+            draw_binding = DrawBinding(self.draw_window, parent_identity, step, args.steps, settings.count,
+                                       lambda future_step: _proposal_seed(args.seed, future_step, alias))
+        if warm_only:
+            # Parent-bound, exclusive producer; the live claim re-resolves
+            # the allocation and mask. A mismatch fences this entire suffix.
+            budget = min(parent[9], len(current.before.keys() - current.protected))
+            if budget > 0:
+                with proposal_allocation(alias, budget):
+                    mutators[0].warm_parent_draws(current.mutable_protomers, scores,
+                                                  {**conditions, "parent_draw_binding": draw_binding})
+            return
         out = Path(args.out_dir) / "proposal_steps"
         if self.supply_id is not None:
             out = out / self.supply_id
@@ -2282,6 +2324,8 @@ class TrajectoryProposalSupply:
                 return results
 
             proposal_runtime = {**runtime, "record_mutator_selector_scores": True, "proposal_trial": True}
+            if windowed:
+                proposal_runtime["parent_draw_binding"] = draw_binding
             if record_pore_draw:
                 proposal_runtime["defer_pore_proposal_activation"] = True
             if any(getattr(mutator, "samples_pair_bank", False) for mutator in mutators):
@@ -2294,7 +2338,7 @@ class TrajectoryProposalSupply:
                 receipt = run_proposal_batch(
                     args, stage_manager, scores, proposal_runtime,
                     step=step, pool=self.daemons, selector_contexts=contexts,
-                    draw_limit=(
+                    draw_limit=1 if windowed else (
                         min(settings.count, draw_limit)
                         if reusable and draw_limit is not None
                         else None if reusable else 1
@@ -2320,7 +2364,15 @@ class TrajectoryProposalSupply:
             refill_wait_ns = time.monotonic_ns() - refill_started_ns
             with self._slot_lock:
                 self.readiness["refill_count"] += 1
-                self.readiness["starvation_wait_ns"] += refill_wait_ns
+                if windowed:
+                    claim = self.draw_window.last_claim
+                    # Journal replay has no local draw or producer wait.
+                    queue_empty = bool(live_refill and claim and claim["step"] == step and not claim["ready"])
+                    if live_refill and claim and claim["step"] == step:
+                        self.readiness["starvation_wait_ns"] += claim["wait_ns"]
+                        self.readiness["ready_hits"] += int(claim["ready"])
+                else:
+                    self.readiness["starvation_wait_ns"] += refill_wait_ns
             self.input_files = (*parent_files, *input_files.values())
             if not self.inputs_current():
                 raise RuntimeError("An external proposal input changed while preparing the batch")
@@ -2347,7 +2399,7 @@ class TrajectoryProposalSupply:
                 self.readiness["ready_hits"] += 1
         draw = self.next_draw
         self.next_draw += 1
-        source = ("prefetch" if prefetch_claimed else
+        source = ("prefetch" if prefetch_claimed or (windowed and live_refill and not queue_empty) else
                   "batch_refill" if refilled else "batch_reuse")
         rejection, candidate, slot = self._stage_draw(
             current, stage_manager, runtime, step, draw, source=source,
@@ -2376,6 +2428,7 @@ class TrajectoryProposalSupply:
             **parent_receipt,
             "supply_step": self.receipt["step"], "draw": draw, "candidate": candidate,
             "proposal_slot_id": slot["slot_id"], "proposal_slot_source": slot["source"],
+            **({"draw_window": self.draw_window.telemetry()} if windowed else {}),
             "queue_empty_on_request": queue_empty,
             "proposal_request_latency_ns": request_latency_ns,
             **({"pore_activation": mutators[0].last_mutation_telemetry["metrics"]}

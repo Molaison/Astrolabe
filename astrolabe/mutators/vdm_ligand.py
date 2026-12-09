@@ -13,6 +13,7 @@ import subprocess
 import time
 import uuid
 from collections import Counter, OrderedDict
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from io import StringIO
 from itertools import combinations
@@ -36,6 +37,8 @@ from astrolabe.mutators.proton_pottsmpnn import (
 from astrolabe.mutators.utils import prepare_exclude_sites
 from astrolabe.mutators.vdm import _structure_sequences
 from astrolabe.mutators.vdm_geometry import DEFAULTS as GEOMETRY_DEFAULTS, MAINCHAIN, RADII
+from astrolabe.mutators.state_protocol import ScientificState, file_reference, validate_reference
+from astrolabe.mutators.vdm_ligand_bank import PlacementBank, WeightedSites
 from astrolabe.mutators.vdm_ligand_preview import write_ligand_preview
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
@@ -92,11 +95,13 @@ class _LigandPool:
     identity: tuple
     source: Path
     model: object
-    placements: list
+    placements: PlacementBank | None
     environment: list
     tree: cKDTree
     peptide_predecessors: set
     seen: set = field(default_factory=set)
+    bank_reference: dict = field(default_factory=dict)
+    build_seconds: float = 0.
 
     @classmethod
     def build(cls, identity, features):
@@ -141,7 +146,7 @@ class _LigandPool:
                    for n in backbone.get((pos, "N"), ())
                    for c in backbone.get((pos - 1, "C"), ()))
         }
-        return cls(identity, path, model, [], atom_rows,
+        return cls(identity, path, model, None, atom_rows,
                    cKDTree([row[3] for row in atom_rows]), predecessors)
 
     def clash(self, selected, ligand_chain):
@@ -203,6 +208,7 @@ class VdmLigandMutator(Mutator):
         self.scan_workers = scan_workers
         self.parent_placements = OrderedDict()
         self.combination_pool = None
+        self._retained = None
         self.map_text = self.cg_atommap.read_text()
         self.groups = json.loads(self.map_text)
         if not isinstance(self.groups, dict) or not self.groups:
@@ -295,6 +301,7 @@ class VdmLigandMutator(Mutator):
             "excluded_aas": frozenset(TOKEN_TO_CANONICAL_AA[token]
                                      for token in tokens_for_excluded_aas(context.mutation_policy.excluded_amino_acids)
                                      if token in TOKEN_TO_CANONICAL_AA),
+            "draw_binding": runtime.get("parent_draw_binding"),
             "ranked": runtime.get("vdm_ranked_proposal"),
             "proposal_seed": runtime.get("vdm_ligand_proposal_seed"),
             "batch_reservations": runtime.get("vdm_ligand_batch_reservations"),
@@ -330,7 +337,7 @@ class VdmLigandMutator(Mutator):
         output = self.output_dir / uuid.uuid4().hex
         output.mkdir(parents=True)
         log = output / "designer.log"
-        env = dict(os.environ, PYTHONPATH=str(self.repo_path))
+        env = dict(os.environ, PYTHONPATH=str(self.repo_path), PYTHONDONTWRITEBYTECODE="1")
         with log.open("w") as stream:
             completed = subprocess.run(
                 [str(self.python_bin), "-m", SAMPLER,
@@ -341,13 +348,22 @@ class VdmLigandMutator(Mutator):
                  *(["--defer_clashes"] if self.multi_site else [])],
                 env=env, cwd=self.repo_path, stdout=stream, stderr=subprocess.STDOUT, check=False,
             )
-        log_text = log.read_text(errors="replace")
-        statuses = re.findall(r" - INFO - Status: (\w+)", log_text)
-        if (completed.returncode or statuses not in (["completed"], ["no_interface_residues"])
-                or re.search(r" - (?:ERROR|CRITICAL) - ", log_text)):
+        statuses = []
+        logged_error = False
+        with log.open(errors="replace") as stream:
+            for line in stream:
+                statuses.extend(re.findall(r" - INFO - Status: (\w+)", line))
+                logged_error |= bool(re.search(r" - (?:ERROR|CRITICAL) - ", line))
+        if completed.returncode or statuses not in (["completed"], ["no_interface_residues"]) or logged_error:
             raise RuntimeError(f"vdm_ligand Designer failed (exit {completed.returncode}). See {log}.")
+        placements = self._placement_rows(features, output, log)
+        if self.multi_site:
+            return PlacementBank.write(output / "placements.sqlite", placements)
+        return sorted(placements, key=lambda p: (p["ligand_rmsd"], -p["template_c_score"],
+                                                 p["position"], p["placement_path"]))
+
+    def _placement_rows(self, features, output, log):
         parser = PDBParser(QUIET=True, PERMISSIVE=False)
-        placements = []
         for path in output.glob(f"chain_{features['receptor_chain']}/res_*/Lig-*_key_*.pdb"):
             motif, target = MOTIF.fullmatch(path.name), TARGET.fullmatch(path.parent.name)
             if motif is None or target is None:
@@ -389,13 +405,9 @@ class VdmLigandMutator(Mutator):
                     logger.warning("Skipping incomplete or ambiguous Designer sidechain: %s", path)
                     continue
                 radii = np.asarray([RADII[expected[name]] for name in names])
-                placements.append((placement, names, coords, radii))
+                yield placement, names, coords, radii
             else:
-                placements.append(placement)
-        if self.multi_site:
-            return sorted(placements, key=lambda row: row[0]["placement_path"])
-        return sorted(placements, key=lambda p: (p["ligand_rmsd"], -p["template_c_score"],
-                                                 p["position"], p["placement_path"]))
+                yield placement
 
     def compute_mutation(self, features):
         if self.multi_site:
@@ -435,70 +447,133 @@ class VdmLigandMutator(Mutator):
                     "reused" if reused else "built", len(seen))
         raise ProposalInfeasible(CANDIDATES_EXHAUSTED, "vdm_ligand has no unused ligand-anchored substitution.")
 
-    def _compute_combination(self, features):
+    def warm_parent_draws(self, protomers, scores, runtime):
+        features = self.prepare_mutation_input(protomers, scores, runtime)
+        self._compute_combination(features, warm_only=True)
+
+    def _compute_combination(self, features, *, warm_only=False):
         if self.cg_atommap.read_text() != self.map_text:
             raise ValueError("vdm_ligand chemical-group map changed during the run.")
-        started = time.perf_counter()
-        sequence = features["sequence"]
-        identity = (features["run_id"], features["parent_id"], features["oligomer"], sequence,
-                    features["structure"], hashlib.sha256(features["structure"].read_bytes()).digest())
-        pool = self.combination_pool
-        reused = pool is not None and pool.identity == identity
-        if not reused:
-            pool = _LigandPool.build(identity, features)
-            pool.placements = self._sample(features)
-            self.combination_pool = pool
-            logger.info("vdm_ligand built combination pool parent=%s placements=%d source=%s",
-                        features["parent_id"], len(pool.placements), pool.source)
-        eligible = [row for row in pool.placements
-                    if row[0]["residue_number"] in features["positions"]
-                    and row[0]["to"] not in features["excluded_aas"]]
-        cap = min(self.n_mutations(), len({row[0]["position"] for row in eligible}))
-        if cap < 1:
-            raise ProposalInfeasible("vdm_ligand_no_eligible_placements",
-                                     "vdm_ligand has no placements eligible under the current mask and budget.")
+        budget = self.n_mutations()  # resolve on the controller, never the worker
+        identity = (features["parent_id"], features["oligomer"], features["sequence"],
+                    str(features["structure"]), file_reference(features["structure"])["sha256"])
+        binding = features.get("draw_binding")
 
-        scores = [row[0]["template_c_score"] for row in eligible]
-        top = max(scores)
-        weights = [math.exp(max(-30.0, score - top)) for score in scores]
-        rejected = Counter()
-        seed = features["proposal_seed"]
-        reservations = features.get("batch_reservations")
-        rng = random if seed is None else random.Random(seed)
-        for attempt in range(1, COMBINATION_TRIALS + 1):
-            size = rng.randint(1, cap)
-            remaining = [*zip(eligible, weights)]
-            selected = []
-            for _ in range(size):
-                hits, hit_weights = zip(*remaining)
-                hit = rng.choices(hits, weights=hit_weights, k=1)[0]
-                selected.append(hit)
-                remaining = [(row, weight) for row, weight in remaining
-                             if row[0]["position"] != hit[0]["position"]]
-            new_sequence = list(sequence)
-            for placement, _, _, _ in selected:
-                new_sequence[placement["position"]] = placement["to"]
-            designed = "".join(new_sequence)
-            if designed in pool.seen or (reservations is not None and designed in reservations):
-                rejected["duplicate_sequence"] += 1
-                continue
-            reason, displaced = pool.clash(selected, features["ligand_chain"])
-            if reason is not None:
-                rejected[reason] += 1
-                continue
-            return features, pool, designed, selected, {
-                "geometry": "reused" if reused else "built",
-                "geometry_seconds": time.perf_counter() - started,
-                "parent_id": features["parent_id"], "source_structure": str(pool.source),
-                "sampling_draws": attempt, "rejected_draws": dict(rejected),
-                "placements_in_pool": len(pool.placements),
-                "clash_radius_scale": CLASH_SCALE,
-                "displaced_old_sidechain_contacts": [[a + 1, b + 1] for a, b in displaced],
-            }
-        logger.info("vdm_ligand sampling limit parent=%s geometry=%s draws=%d rejected=%s",
-                    features["parent_id"], "reused" if reused else "built", COMBINATION_TRIALS, dict(rejected))
-        raise ProposalInfeasible("vdm_ligand_sampling_limit",
-                                 "vdm_ligand found no new compatible sequence within its sampling limit.")
+        def factory(resources):
+            pool, reused = self._geometry(features, identity)
+            sampler = WeightedSites(pool.placements, features["positions"].keys(), features["excluded_aas"])
+            resources.callback(sampler.close)
+            cap = min(budget, len(sampler.sites))
+            space = sampler.space_size(cap)
+            # A worker owns its suffix reservations. Never advance checkpoint
+            # state (or touch the Segment manager) until the controller dispatches.
+            seen = set(pool.seen)
+            seen.update(features.get("batch_reservations") or ())
+            sequence = features["sequence"]
+
+            def eligible(seq):
+                edits = [(i, aa) for i, aa in enumerate(seq) if aa != sequence[i]]
+                return 0 < len(edits) <= cap and all(aa in sampler.identities.get(i, ()) for i, aa in edits)
+
+            seen = {seq for seq in seen if eligible(seq)}
+
+            def draw(seed):
+                nonlocal reused
+                started = time.perf_counter()
+                if not cap:
+                    raise ProposalInfeasible("vdm_ligand_no_eligible_placements",
+                                             "No eligible placement for this parent and mask.")
+                if len(seen) == space:
+                    raise ProposalInfeasible(CANDIDATES_EXHAUSTED, "All eligible sequences already drawn.")
+                rng = random if seed is None else random.Random(seed)
+                rejected = Counter()
+                for attempt in range(1, COMBINATION_TRIALS + 1):
+                    selected = sampler.draw(rng, rng.randint(1, cap))
+                    edited = list(sequence)
+                    for placement, *_ in selected:
+                        edited[placement["position"]] = placement["to"]
+                    designed = "".join(edited)
+                    if designed in seen:
+                        rejected["duplicate_sequence"] += 1
+                        continue
+                    reason, displaced = pool.clash(selected, features["ligand_chain"])
+                    if reason is not None:
+                        rejected[reason] += 1
+                        continue
+                    seen.add(designed)
+                    telemetry = {
+                        "geometry": "reused" if reused else "built",
+                        "geometry_seconds": pool.build_seconds if not reused else 0.,
+                        "draw_seconds": time.perf_counter() - started,
+                        "parent_id": features["parent_id"], "source_structure": str(pool.source),
+                        "placement_bank": str(pool.placements.path), "draw_seed": seed,
+                        "sampling_draws": attempt, "rejected_draws": dict(rejected),
+                        "placements_in_pool": sampler.count, "clash_radius_scale": CLASH_SCALE,
+                        "displaced_old_sidechain_contacts": [[a+1, b+1] for a,b in displaced],
+                    }
+                    reused = True
+                    return pool, designed, selected, telemetry
+                raise ProposalInfeasible("vdm_ligand_sampling_limit",
+                                         "No new compatible sequence within this draw's sampling limit.")
+            return draw
+
+        if binding is None:
+            with ExitStack() as resources:
+                result = factory(resources)(features["proposal_seed"])
+        else:
+            key = (identity, budget, tuple(features["positions"].items()), features["excluded_aas"])
+            if warm_only:
+                binding.window.warm(binding, key=key, factory=factory, directory=self.output_dir)
+                return
+            result = binding.window.claim(binding, key=key, factory=factory, directory=self.output_dir)
+        return (features, *result)
+
+    def _geometry(self, features, identity):
+        live_id = (features["run_id"], *identity)
+        pool = self.combination_pool
+        if pool is not None and pool.identity == live_id:
+            return pool, True
+        started = time.perf_counter()
+        pool = _LigandPool.build(live_id, features)
+        saved = self._retained
+        restored = saved is not None and tuple(saved["identity"]) == identity
+        if restored:
+            pool.placements = PlacementBank(saved["bank"]["path"])
+            pool.bank_reference = saved["bank"]
+            pool.seen.update(saved["seen"])
+        else:
+            pool.placements = self._sample(features)
+            pool.bank_reference = file_reference(pool.placements.path)
+        pool.build_seconds = time.perf_counter() - started
+        # Replacing a coordinate file is not accepting a new sequence.
+        previous = self.combination_pool
+        if previous is not None and previous.identity[:4] == live_id[:4]:
+            pool.seen.update(previous.seen)
+        elif saved is not None and tuple(saved["identity"][:3]) == identity[:3]:
+            pool.seen.update(saved["seen"])
+        self.combination_pool = pool
+        self._retained = None
+        return pool, restored
+
+    def _state_identity(self, binding):
+        return {"binding": binding, "database": str(self.database_path), "groups": self.groups,
+                "designer": str(self.repo_path), "multi_site": self.multi_site}
+
+    def snapshot_state(self, *, binding):
+        pool = self.combination_pool
+        saved = self._retained if pool is None else {
+            "identity": list(pool.identity[1:]), "bank": pool.bank_reference, "seen": sorted(pool.seen),
+        }
+        return ScientificState.create("ligand-vdm-bank", self._state_identity(binding), {"pool": saved})
+
+    def restore_state(self, state, *, binding):
+        saved = ScientificState.validate(state, "ligand-vdm-bank", self._state_identity(binding))["pool"]
+        if self.snapshot_state(binding=binding).payload["pool"] == saved:
+            return  # live journal readback; the worker owns its speculative suffix
+        if saved is not None:
+            validate_reference(saved["bank"])
+        self.combination_pool = None
+        self._retained = saved
 
     def _queue_placements(self, features, placements, protomers, *, manager):
         proto = protomers[features["receptor"]]
@@ -559,7 +634,12 @@ class VdmLigandMutator(Mutator):
         return {"vdm_ligand": self.last_mutation_telemetry}
 
     def record_dispatched_combination(self, sequence):
-        self.combination_pool.seen.add(sequence)
+        if self.combination_pool is None:
+            # Replaying a completed native refill before a geometry reader exists.
+            if sequence not in self._retained["seen"]:
+                self._retained["seen"].append(sequence)
+        else:
+            self.combination_pool.seen.add(sequence)
 
 
 def propose_ligand_batch(request):

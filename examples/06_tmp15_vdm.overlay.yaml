@@ -1,0 +1,19 @@
+# Mutator-only overlay for TMP15-RF3Pocket.v1 (55-site hotspot).
+# No RF3 options, losses or Decision settings are overridden.
+mutator:
+  enabled_aliases: [VDMLigand]
+  proposal_batch: {mode: sequential, count: 2, dispatch_count: 1, prefetch: true}
+  mutator_terms:
+    VDMLigand:
+      _type: vdm_ligand
+      multi_site: true
+      python_bin: ${oc.env:VDM_PYTHON}
+      repo_path: ${oc.env:VDM_DESIGNER}
+      database_path: ${oc.env:VDM_DATABASE}
+      cg_atommap: ${oc.env:VDM_CG_MAP}
+      scan_workers: 1
+      position_selector: hotspot('A_1:5;A_1:6;A_1:9;A_1:10;A_1:11;A_1:12;A_1:14;A_1:17;A_1:18;A_1:19;A_1:83;A_1:84;A_1:87;A_1:88;A_1:90;A_1:91;A_1:94;A_1:100;A_1:104;A_1:105;A_1:106;A_1:107;A_1:108;A_1:109;A_1:110;A_1:111;A_1:112;A_1:113;A_1:115;A_1:116;A_1:177;A_1:178;A_1:179;A_1:180;A_1:181;A_1:182;A_1:183;A_1:184;A_1:185;A_1:186;A_1:188;A_1:189;A_1:192;A_1:197;A_1:198;A_1:199;A_1:200;A_1:201;A_1:202;A_1:203;A_1:204;A_1:205;A_1:206;A_1:209;A_1:210')
+stages:
+  default:
+    mutators: [VDMLigand]
+    mutation_num: 4
