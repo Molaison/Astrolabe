@@ -15,7 +15,7 @@ import tempfile
 import threading
 
 from astrolabe.core.generation import NativeGenerator
-from astrolabe.mutators.rfd4_types import GeneratedStructure, GenerationRequest
+from astrolabe.mutators.rfd4_types import GeneratedStructure, GenerationRequest, ResidueRef
 
 _PROTOCOL = "astrolabe-rfd4-native-v1"
 _WORKER = Path(__file__).parent / "wrappers" / "rfd4_worker.py"
@@ -67,36 +67,34 @@ def validate_generation(generation=None):
         raise ValueError("generation must be a mapping")
     supplied = dict(generation or {})
     allowed = {"mode", "nsteps", "partial_t_backbone", "partial_t_latent",
-               "partial_trajectory_fraction_steps", "recycle_strategy", "precision"}
+               "partial_trajectory_fraction_steps", "couple_partial_t", "recycle_strategy", "precision"}
     unknown = set(supplied) - allowed
     if unknown:
         raise ValueError(f"Unknown RFD4 generation settings: {sorted(unknown)}")
-    mode = supplied.pop("mode", "partial")
+    partial_keys = {"partial_t_backbone", "partial_t_latent", "partial_trajectory_fraction_steps"}
+    mode = supplied.pop("mode", "partial" if partial_keys & supplied.keys() else "inpaint")
     if mode not in ("partial", "inpaint", "inverse_folding"):
         raise ValueError("generation mode must be partial, inpaint or inverse_folding")
-    if mode != "partial" and {"partial_t_backbone", "partial_t_latent",
-                              "partial_trajectory_fraction_steps"} & supplied.keys():
+    if mode != "partial" and (partial_keys | {"couple_partial_t"}) & supplied.keys():
         raise ValueError(f"{mode} mode does not accept partial diffusion settings")
-    values = {"nsteps": 60, "recycle_strategy": "medium/front_loaded",
-              "precision": "bf16-mixed", **supplied}
+    values = dict(supplied)
     fraction = "partial_trajectory_fraction_steps" in supplied
     if fraction and {"partial_t_backbone", "partial_t_latent"} & supplied.keys():
         raise ValueError("Trajectory fraction and modality start times are mutually exclusive")
     values["mode"] = mode
-    if mode == "partial" and not fraction:
-        values.setdefault("partial_t_backbone", 0.8)
-        values.setdefault("partial_t_latent", 0.8)
-    if type(values["nsteps"]) is not int or values["nsteps"] < 1:
+    if mode == "partial":
+        times = len({"partial_t_backbone", "partial_t_latent"}.intersection(supplied))
+        coupled = supplied.get("couple_partial_t", False)
+        if type(coupled) is not bool or coupled != (times == 1) or not (times or fraction):
+            raise ValueError("partial requires a trajectory fraction, two start times, or one time with couple_partial_t=true")
+    if "nsteps" in values and (type(values["nsteps"]) is not int or values["nsteps"] < 1):
         raise ValueError("nsteps must be a positive integer")
-    # Native preset bands cover exactly 60 intervals. Do not invent a rescaling rule.
-    if values["nsteps"] != 60:
-        raise ValueError("Native recycle presets require nsteps=60; schedule rescaling is unsupported")
     strategies = {f"{level}/{shape}" for level in ("low", "medium", "high")
                   for shape in ("flat", "front_loaded", "midpeak")}
     strategies.update({"thinking_low", "thinking_medium", "thinking_high"})
-    if values["recycle_strategy"] not in strategies:
+    if "recycle_strategy" in values and values["recycle_strategy"] not in strategies:
         raise ValueError("Unsupported native recycle_strategy")
-    if values["precision"] not in {"bf16-mixed", "16-mixed", "32-true"}:
+    if "precision" in values and values["precision"] not in {"bf16-mixed", "16-mixed", "32-true"}:
         raise ValueError("precision must be bf16-mixed, 16-mixed, or 32-true")
     for key in ("partial_t_backbone", "partial_t_latent", "partial_trajectory_fraction_steps"):
         if key not in values:
@@ -107,7 +105,7 @@ def validate_generation(generation=None):
         upper_ok = value <= 1 if key.endswith("fraction_steps") else value < 1
         if not 0 < value or not upper_ok:
             raise ValueError(f"Invalid native partial diffusion value for {key}")
-        if key.endswith("fraction_steps") and round(value * values["nsteps"]) < 1:
+        if key.endswith("fraction_steps") and "nsteps" in values and round(value * values["nsteps"]) < 1:
             raise ValueError("Trajectory fraction must select at least one native interval")
     return values
 
@@ -139,9 +137,9 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         self.model_dir = Path(model_dir).resolve()
         self.cache_dir = Path(cache_dir).resolve()
         self.generation = validate_generation(generation)
-        self.max_fixed_atom_rmsd = float(max_fixed_atom_rmsd)
+        self.max_fixed_atom_rmsd = None if max_fixed_atom_rmsd is None else float(max_fixed_atom_rmsd)
         self.request_timeout = float(request_timeout)
-        if not math.isfinite(self.max_fixed_atom_rmsd) or self.max_fixed_atom_rmsd < 0:
+        if self.max_fixed_atom_rmsd is not None and (not math.isfinite(self.max_fixed_atom_rmsd) or self.max_fixed_atom_rmsd < 0):
             raise ValueError("max_fixed_atom_rmsd must be finite and nonnegative")
         if not math.isfinite(self.request_timeout) or self.request_timeout <= 0:
             raise ValueError("request_timeout must be finite and positive")
@@ -244,7 +242,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                     "dependency_identity": "installed_records_plus_device_inode_size_mtime_ns_ctime_ns",
                     "generation": dict(self.generation),
                     "max_fixed_atom_rmsd_angstrom": self.max_fixed_atom_rmsd,
-                    "fixed_atom_gate": "engineering_tolerance_not_biologically_validated",
+                    "fixed_atom_gate": "record_only" if self.max_fixed_atom_rmsd is None else "aligned_rmsd",
                     "structure_status": "generated_unrefolded"}
 
     def _request(self, request):
@@ -311,9 +309,13 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
             raise ValueError("Duplicate residue references in condition plan")
         mutable = {(r.chain, r.position) for r in request.plan.mutable_sites}
         stable = fixed | {(chain, 1) for chain in ligand_chains}
+        fixed_backbone = set(request.plan.fixed_backbone or ())
+        fixed_sidechain = set(request.plan.fixed_sidechain)
         for hbond in request.plan.hbonds:
             site = (hbond.atom.chain, hbond.atom.position)
-            if type(hbond.atom.position) is not int or site not in stable or site in mutable or hbond.role not in {"DONOR", "ACCEPTOR", "BOTH"}:
+            geometry = fixed_backbone if hbond.atom.atom in {"N", "CA", "C", "O"} else fixed_sidechain
+            fixed_atom = site in stable or ResidueRef(*site) in geometry
+            if type(hbond.atom.position) is not int or not fixed_atom or site in mutable or hbond.role not in {"DONOR", "ACCEPTOR", "BOTH"}:
                 raise ValueError("C_HB requires a stable atom with fixed identity and coordinates and its own role")
         if set(request.plan.excluded_amino_acids) - _AA or len(set(request.plan.excluded_amino_acids)) == 20:
             raise ValueError("Invalid forbidden canonical amino acids")

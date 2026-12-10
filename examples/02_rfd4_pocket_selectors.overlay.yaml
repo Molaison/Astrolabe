@@ -1,0 +1,15 @@
+# Apply to a case that already declares its RFD4 mutator, accepted parent and evaluator.
+mutator:
+  mutator_terms:
+    rfd4:
+      generation: {mode: inverse_folding}
+      position_selector: "interface(interface_distance=6, source='polymer', partner='ligand', side='source', backend='native')"
+      # Clear restrictions if inherited from the fixed-backbone example or a legacy case.
+      sequence_release: null
+      fixed_backbone_selector: null
+      fixed_sidechain_selector: null
+      max_fixed_atom_rmsd: null
+      conditions:
+        - name: C_HB
+          selector: "ligand_atoms(chain='B', names=['OB','OC'])"
+          value: ACCEPTOR

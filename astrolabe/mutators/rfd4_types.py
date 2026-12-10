@@ -83,6 +83,20 @@ class HBondCondition:
 
 
 @dataclass(frozen=True)
+class NativeCondition:
+    name: str
+    value: bool | int | float | str
+    residues: tuple[ResidueRef, ...]
+    atoms: tuple[AtomRef, ...]
+
+    @classmethod
+    def from_record(cls, record):
+        return cls(record["name"], record["value"],
+                   tuple(ResidueRef(**r) for r in record["residues"]),
+                   tuple(AtomRef(**a) for a in record["atoms"]))
+
+
+@dataclass(frozen=True)
 class ConditionPlan:
     released: tuple[ResidueRef, ...]
     fixed_coordinates: tuple[ResidueRef, ...]
@@ -93,6 +107,11 @@ class ConditionPlan:
     # Partial/inpaint couple coordinate and sequence release. In inverse
     # folding no coordinate sites are released; sequence has its own mask.
     sequence_release: tuple[ResidueRef, ...] | None = None
+
+    # None identifies historical coupled-coordinate plans during replay.
+    fixed_backbone: tuple[ResidueRef, ...] | None = None
+    fixed_sidechain: tuple[ResidueRef, ...] = ()
+    conditions: tuple[NativeCondition, ...] = ()
 
     @property
     def mutable_sites(self):
@@ -107,6 +126,8 @@ def sequence_release_sites(mode, mask, binder_chains, feedback):
         return None
     if any((feedback or {}).get(key) is not None for key in ("fixed_plan_path", "reconstruction")):
         raise ValueError("inverse_folding does not consume legacy fixed plans or reconstruction")
+    if mask is None:
+        return None
     if not isinstance(mask, Mapping) or not mask:
         raise ValueError("inverse_folding requires a nonempty sequence_release mapping")
     sites = []
@@ -139,11 +160,21 @@ class GenerationRequest:
             if self.mode != "inverse_folding" or ResidueRef(anchor.chain, anchor.position) in self.plan.mutable_sites:
                 raise ValueError("Covalent anchor requires inverse_folding with protected sequence")
         if self.mode != "inverse_folding":
-            if self.plan.sequence_release is not None:
-                raise ValueError("Independent sequence_release requires inverse_folding")
-            return
+            if self.plan.fixed_backbone is None:
+                if self.plan.sequence_release is not None:
+                    raise ValueError("Independent sequence release requires coordinate selectors")
+                return
         protein = {ResidueRef(c.chain, i) for c in self.chains if c.kind == "protein"
                    for i in range(1, c.residue_count + 1)}
+        if self.plan.fixed_backbone is not None:
+            ligands = {ResidueRef(c.chain, 1) for c in self.chains if c.kind == "ligand"}
+            sequence = self.plan.sequence_release
+            masks = (sequence, self.plan.fixed_backbone, self.plan.fixed_sidechain)
+            if (not sequence or self.plan.released or self.plan.reconstruction is not None
+                    or set(self.plan.fixed_coordinates) != ligands
+                    or any(len(mask) != len(set(mask)) or not set(mask) <= protein for mask in masks)):
+                raise ValueError("Invalid indexed RFD4 sequence or protein coordinate masks")
+            return
         fixed = protein | {ResidueRef(c.chain, 1) for c in self.chains if c.kind == "ligand"}
         sites = self.plan.sequence_release
         if (not sites or self.plan.released or self.plan.reconstruction is not None

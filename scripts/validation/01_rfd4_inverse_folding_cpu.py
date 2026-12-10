@@ -47,6 +47,28 @@ def native(settings, payload):
     assert np.array_equal(C_CRD.mask(aa), ~protein | np.isin(aa.atom_name, ["N", "CA", "C", "O"]))
     assert np.all(C_SEQ.mask(aa)[~protein]) and np.count_nonzero(~protein) == 43
 
+    # Exercise independent masks and native scalar authoring on the normalized parent.
+    from rfproteina.conditions import C_HB, HBondEnum, SEQUENCE_PROBABILITY_CONDITION_BY_TOKEN
+    variant = payload["selector_variant"]
+    variant_dir = root / "selector-variant"
+    variant_dir.mkdir()
+    (variant_dir / req["source_file"]).write_bytes((root / req["source_file"]).read_bytes())
+    worker.prepare({"root": str(variant_dir), "request": variant})
+    conditioned = worker._annotated(variant_dir / "annotated_input.cif")
+    protein = conditioned.chain_id == "A"
+    bb = np.isin(conditioned.atom_name, ["N", "CA", "C", "O"])
+    coordinate_mask = ~protein | (protein & (conditioned.res_id == 1) & ~bb)
+    assert np.array_equal(C_CRD.mask(conditioned), coordinate_mask)
+    assert np.all(C_SEQ.mask(conditioned)[protein & (conditioned.res_id == 1)])
+    hb = C_HB.annotation(conditioned)
+    assert set(conditioned.atom_name[(~protein) & (hb == HBondEnum.ACCEPTOR)]) == {"OB", "OC"}
+    assert np.array_equal(hb == HBondEnum.DONOR, protein & (conditioned.res_id == 1) & (conditioned.atom_name == "N"))
+    mutable = ~C_SEQ.mask(conditioned)
+    for token, expected in (("CYS", 0.0), ("ALA", 0.25)):
+        values = SEQUENCE_PROBABILITY_CONDITION_BY_TOKEN[token].annotation(conditioned, default="generate")
+        assert np.allclose(values[mutable], expected)
+    assert np.isnan(SEQUENCE_PROBABILITY_CONDITION_BY_TOKEN["PHE"].annotation(conditioned, default="generate")[mutable]).all()
+
     def sample(cfg, model):
         assert cfg.seed == req["seed"] and cfg.inputs == str(root / "annotated_input.cif")
         assert resolve_inverse_folding_method(cfg.generation.args) == "resampled_forward_marginal"
@@ -81,12 +103,12 @@ def native(settings, payload):
             generation.update(partial_t_backbone=0.8, partial_t_latent=0.8)
         args = worker._compose({**settings, "generation": generation}).generation.args
         assert not args.inverse_folding and args.partial_t_backbone == (0.8 if mode == "partial" else None)
-    checked = dict(payload, max_fixed_atom_rmsd=0.5)
+    checked = dict(payload, max_fixed_atom_rmsd=0.001)
     # Directly exercise the same validate operation as initial/cache readback.
     # Each negative control differs from the accepted fixture in just one respect.
     bad = root / "generated.cif"
-    cases = [("CA", "A", "5", "Cartn_x", "50.0", "moved a fixed atom"),
-             ("OB", "B", "1", "Cartn_x", "50.0", "moved a fixed atom"),
+    cases = [("CA", "A", "5", "Cartn_x", "50.0", "exceeds engineering gate"),
+             ("OB", "B", "1", "Cartn_x", "50.0", "exceeds engineering gate"),
              ("CA", "A", "1", "label_asym_id", "X", "chain mapping")]
     for atom, chain, pos, col, value, error in cases:
         doc = gemmi.cif.read(result["structure_path"])
@@ -96,6 +118,9 @@ def native(settings, payload):
         row["_atom_site." + col] = value
         doc.write_file(str(bad))
         rejects(error, worker.validate, checked)
+        if col == "Cartn_x":
+            measured = worker.validate(dict(checked, max_fixed_atom_rmsd=None))
+            assert measured["fixed_atom_gate"] == "record_only" and measured["fixed_atom_max_displacement_angstrom"] > 0.001
     doc = gemmi.cif.read(result["structure_path"])
     doc.sole_block().init_loop("_chem_comp_bond.", [
         "comp_id", "atom_id_1", "atom_id_2", "pdbx_stereo_config",
@@ -202,25 +227,50 @@ def run():
     with tempfile.TemporaryDirectory(prefix="rfd4-canary-") as directory:
         options["cache_dir"] = directory
         mut = RFD4Mutator(**options)
-        partial = RFD4Mutator(**{**options, "generation": {}, "sequence_release": None})
+        partial = RFD4Mutator(**{**options, "generation": {"mode": "partial", "partial_t_backbone": 0.8, "partial_t_latent": 0.8}})
         old = partial.prepare_generation(state.mutable_protomers, scores, {}, allocation=2)
-        assert old.mode == "partial" and old.plan.sequence_release is None and len(old.plan.released) == 2
+        assert old.mode == "partial" and len(old.plan.mutable_sites) == 2
         assert partial.backend.generation["partial_t_backbone"] == 0.8
         assert validate_generation({"mode": "inpaint"})["mode"] == "inpaint"
         rejects("partial diffusion settings", validate_generation,
                 {"mode": "inverse_folding", "partial_t_latent": 0.5})
         rejects("sequence_release", sequence_release_sites, "inverse_folding", {"B": [1]}, ["A"], {})
-        global_config.input_factory.covalent_bonds = [("A", "B")]
-        rejects("covalent_bonds", mut.prepare_generation, state.mutable_protomers, scores)
-        global_config.input_factory.covalent_bonds = []
         prepared = json.loads(json.dumps(mut.prepare_native_mutation(state.mutable_protomers, scores,
                                                                       {"seed": cfg.seed})))
         restored = mut.restore_prepared_request(prepared, str(source))
         assert restored.seed == cfg.seed and restored.mode == "inverse_folding"
-        assert len(restored.plan.mutable_sites) == 55 and len(restored.plan.fixed_coordinates) == 239
+        assert len(restored.plan.mutable_sites) == 55 and len(restored.plan.fixed_backbone) == 238 and len(restored.plan.fixed_coordinates) == 1
         assert prepared["backend"]["model"]["model.safetensors"]
         bad = {**prepared, "request": {**prepared["request"], "mode": "partial"}}
         rejects("mode differs", mut.restore_prepared_request, bad, str(source))
+
+        pocket = "interface(interface_distance=6, source='polymer', partner='ligand', side='source', backend='native')"
+        variant = RFD4Mutator(**{**options, "position_selector": pocket, "fixed_backbone_selector": None,
+                                 "fixed_sidechain_selector": "positions(1,chain='A')", "conditions": [
+            {"name": "C_HB", "selector": "ligand_atoms(chain='B',names=['OB','OC'])", "value": "ACCEPTOR"},
+            {"name": "C_HB", "selector": "positions(1,chain='A')", "atoms": ["N"], "value": "DONOR"},
+            {"name": "C_SEQ_PROB_ALA", "selector": pocket, "value": 0.25},
+        ]})
+        global_config.mutation_policy.excluded_amino_acids = ["C"]
+        dynamic = variant.prepare_generation(state.mutable_protomers, scores, {}, allocation=238)
+        variant_record, _ = variant.backend._request(dynamic)
+        global_config.mutation_policy.excluded_amino_acids = list(cfg.exclude_AA)
+        assert len(dynamic.plan.mutable_sites) > 0 and not dynamic.plan.fixed_backbone
+        import gemmi
+        displaced = Path(directory) / "displaced-parent.cif"
+        doc = gemmi.cif.read(str(source))
+        for row in doc.sole_block().find_mmcif_category("_atom_site."):
+            if row["_atom_site.label_asym_id"] == "B":
+                row["_atom_site.Cartn_x"] = str(float(row["_atom_site.Cartn_x"]) + 100)
+        doc.write_file(str(displaced))
+        from astrolabe.mutators.utils import EmptyMutationSelection
+        moved_scores = Scores(names=["AB"], artifacts=ScoreArtifacts(structures={"AB": displaced}))
+        try:
+            variant.prepare_generation(state.mutable_protomers, moved_scores, {}, allocation=238)
+        except EmptyMutationSelection:
+            pass
+        else:
+            raise AssertionError("Moved parent ligand must empty the 6 Å interface selector")
 
         class CpuClient:
             def __init__(self, name, factory, settings, **kw):
@@ -233,7 +283,7 @@ def run():
                 env = {**os.environ, **self.kw["env"], "CUDA_VISIBLE_DEVICES": ""}
                 proc = subprocess.run([self.kw["python_bin"], __file__, "--native"],
                                       cwd=self.kw["cwd"], env=env, check=True, text=True,
-                                      input=json.dumps([self.settings, payload]), stdout=subprocess.PIPE)
+                                      input=json.dumps([self.settings, {**payload, "selector_variant": variant_record}]), stdout=subprocess.PIPE)
                 return json.loads(proc.stdout.splitlines()[-1])
 
         with patch("astrolabe.runtime.model_execution.NativeModelClient", CpuClient):
@@ -249,6 +299,30 @@ def run():
         assert manifest["native_run"]["mode"] == "inverse_folding"
         assert manifest["validation"]["fixed_atom_max_displacement_angstrom"] == 0
         assert manifest["fingerprint"]["model"] == prepared["backend"]["model"]
+        # Use an actual published proposal to exercise bootstrap -> accepted -> rejected.
+        from types import SimpleNamespace
+        from astrolabe.core.runtime_context import resolve_runtime_context
+        from astrolabe.design.generated_structure import publish_generated_structure
+        from astrolabe.design.native_mutation import finalize_mutation_stack
+        source_mutator = RFD4Mutator(**options, bootstrap_structures={"AB": str(source)},
+                                    structure_source="mutator.rfd4.structure")
+        ctx = resolve_runtime_context()
+        accepted = SimpleNamespace(last_accepted=0)
+        ctx.components.decisions = accepted
+        runtime = {"step": 1}
+        assert source_mutator._parent_scores(scores, runtime, ctx).complex_paths["AB"] == source
+        index = publish_generated_structure(result, Path(directory) / "parents", attempt="1:rfd4")
+        publication = {"step": 1, "attempt": "1:rfd4", "index_path": str(index),
+                       "request_digest": result.generated.request_digest,
+                       "structure_digest": result.generated.structure_digest}
+        runtime["generated_structure_records"] = {"AB": publication}
+        finalize_mutation_stack(runtime, accepted=True)
+        accepted.last_accepted = 1
+        runtime.update(step=2, generated_structure_records={})
+        finalize_mutation_stack(runtime, accepted=False)
+        parent = source_mutator._parent_scores(scores, runtime, ctx)
+        assert parent.complex_paths["AB"] == index.parent / "rfd4.generated.cif"
+        assert scores.complex_paths["AB"] == source
         print("PASS tmp15: A 238 fixed backbones / 183 protected / 55 sequence-release; BLA 43 fixed atoms;"
               " seed 17; prepared JSON, native config, cache and cold journal replay, substitution and rejection controls")
 

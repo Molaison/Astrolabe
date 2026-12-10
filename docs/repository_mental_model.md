@@ -332,10 +332,7 @@ cursor. See [request coordinate binding](architecture_convergence.md#rapidock-re
 
 ## Configuration and mutation ownership
 
-RFD4 的 `generation.mode` 选择原生采样器；`sequence_release` 是物理链的序列允许位点，
-不代表释放骨架。Mutator 与当前可变位点、选择器和 stage 预算求交，冻结实际掩码；
-worker 在源坐标系检查 inverse folding 的骨架和配体，trajectory journal 重放同一发布记录。
-见[配置与边界](rfd4_codesign.md#固定骨架反向折叠)。
+RFD4 的 `position_selector` 使用 LigandMPNN 的序列选区入口。每个提案按当前母本分别解析序列、骨架、侧链和具名原子条件，结合预算与保护位点，然后冻结实际掩码。`generation.mode` 选择原生采样器；逆折叠自身保持输入 Cα。坐标条件和序列条件由同一份请求交给原生 worker，trajectory journal 重放该请求的发布记录。见[配置与示例](rfd4_codesign.md#固定骨架反向折叠)。
 
 AF3 container dependencies have two process owners. The shared interpreter
 retains the Torch/JAX accelerator lock. The image-owned `/opt/af3-runtime`

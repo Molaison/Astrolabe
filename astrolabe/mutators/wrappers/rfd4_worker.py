@@ -23,29 +23,26 @@ _SIDECHAINS = dict(zip(_AA3, (
 def _compose(settings, *, inputs="<ANNOTATED_INPUT>", out_dir="<REQUEST_OUTPUT>", seed=0):
     from hydra import compose, initialize_config_dir
     from omegaconf import OmegaConf, open_dict
+    from rfproteina.utils.env import load_dotenv
+    load_dotenv()
     generation = settings["generation"]
-    overrides = [f"recycle_strategy={generation['recycle_strategy']}"]
+    overrides = []
+    if "recycle_strategy" in generation:
+        overrides.append(f"recycle_strategy={generation['recycle_strategy']}")
     if generation.get("mode") == "inverse_folding":
         overrides.append("generation=inverse_folding")
     with initialize_config_dir(version_base="1.3", config_dir=str(Path(settings["source_dir"]) / "configs")):
         cfg = compose(config_name="inference", overrides=overrides)
     with open_dict(cfg):
-        for key, value in {
-            "inputs": inputs, "out_dir": out_dir, "seed": seed,
-            "hf_ckpt_path": settings["model_dir"], "hf_ckpt_revision": None,
-            "ckpt_path": None, "ckpt_name": None, "autoencoder_ckpt_path": None,
-            "adapter_path": None, "inference_backend": "native",
-            "metrics": None, "metrics_tags": [], "delete_failing_pre_oracle": False,
-            "search": {"checkpoints": None, "save_states": False, "resume_from": None, "resume_seed": None},
-            "skip_existing": False, "num_replicates": 1, "num_workers": 0,
-            "batch_size": 1, "gen_njobs": 1, "eval_njobs": 1, "job_id": None,
-            "compile_lengths": None, "compress_outputs": False, "save_chain_of_interest": False,
-            "precision": settings["generation"]["precision"], "prevalidate_inputs": True,
-        }.items():
-            cfg[key] = value
-        for key in ("nsteps", "partial_t_backbone", "partial_t_latent", "partial_trajectory_fraction_steps"):
-            cfg.generation.args[key] = settings["generation"].get(key)
-        cfg.generation.args.couple_partial_t = False
+        cfg.inputs, cfg.out_dir, cfg.seed = inputs, out_dir, seed
+        cfg.hf_ckpt_path = settings["model_dir"]
+        # Astrolabe owns evaluation. This call produces only a mutator proposal.
+        cfg.metrics, cfg.metrics_tags = None, []
+        if "precision" in generation:
+            cfg.precision = generation["precision"]
+        for key in ("nsteps", "partial_t_backbone", "partial_t_latent", "partial_trajectory_fraction_steps", "couple_partial_t"):
+            if key in generation:
+                cfg.generation.args[key] = generation[key]
     OmegaConf.resolve(cfg)
     args = cfg.generation.args
     inverse = generation.get("mode") == "inverse_folding"
@@ -220,7 +217,8 @@ def _raw_structure(path, *, ligand_codes=(), inverse=False, topology=None):
                     values = file.block["atom_site"]["pdbx_formal_charge"].as_array(str)
                     explicit = str(values[index]) not in {"", ".", "?"}
                 if explicit and int(arr.charge[index]) != int(atom.charge):
-                    raise ValueError(f"Ligand charge disagrees with retained CCD: {code}/{name}")
+                    raise ValueError(f"Ligand charge disagrees with retained CCD: {code}/{name} "
+                                     f"has parent charge {int(arr.charge[index])}, CCD charge {int(atom.charge)}")
                 arr.charge[index] = atom.charge
         arr._custom_ccd_registry = templates
         arr.set_annotation("chem_comp_type", np.array([
@@ -407,7 +405,7 @@ def _normalize(root, request):
     arr.set_annotation("transformation_id", np.full(len(arr), "1", dtype=str))
     omitted = {(entry["chain"], entry["position"], atom["name"])
                for entry in mapping for atom in entry["atoms"] if not atom["native_present"]}
-    if omitted and request.get("mode") == "inverse_folding":
+    if omitted and request.get("mode") == "inverse_folding" and request["plan"].get("fixed_backbone") is None:
         raise ValueError("inverse_folding cannot preserve projected terminal OXT coordinates")
     for condition in request["plan"]["hbonds"]:
         atom = condition["atom"]
@@ -443,19 +441,32 @@ def _projection(mapping, native_atom_count):
             "native_input_atom_count": native_atom_count, "omitted_atoms": omitted}
 
 
-def _masks(arr, request):
+def _masks(arr, request, *, physical_chains=None):
     """Atom masks in normalized coordinates; do not fix released side chains."""
     import numpy as np
     plan = request["plan"]
     inverse = request.get("mode") == "inverse_folding"
-    sequence_sites = plan["sequence_release"] if inverse else plan["released"]
+    sequence_sites = plan.get("sequence_release")
+    if sequence_sites is None:
+        sequence_sites = plan["released"]
     released = {(x["chain"], x["position"]) for x in sequence_sites}
     fixed = {(x["chain"], x["position"]) for x in plan["fixed_coordinates"]}
     ligands = {(chain["chain"], 1) for chain in request["chains"]
                if chain.get("kind", "protein") == "ligand"}
-    sites = list(zip(map(str, arr.physical_chain), map(int, arr.res_id)))
+    chains = arr.physical_chain if physical_chains is None else physical_chains
+    sites = list(zip(map(str, chains), map(int, arr.res_id)))
     if released & ligands:
         raise ValueError("Ligand residues must never be released")
+    if plan.get("fixed_backbone") is not None:
+        bb = {(x["chain"], x["position"]) for x in plan["fixed_backbone"]}
+        sc = {(x["chain"], x["position"]) for x in plan["fixed_sidechain"]}
+        bb_atoms = np.isin(arr.atom_name, ["N", "CA", "C", "O"])
+        fixed_mask = np.where(bb_atoms, [s in bb for s in sites], [s in sc for s in sites])
+        fixed_mask &= ~np.isin(arr.element, ["H", "D"])
+        release_mask = np.array([s in released for s in sites])
+        if np.any(fixed_mask & ~bb_atoms & release_mask):
+            raise ValueError("Released sequence conflicts with a fixed sidechain atom")
+        return sites, release_mask, fixed_mask | np.array([s in ligands for s in sites])
     if inverse:
         if plan["released"] or not released or fixed != set(sites) or not released <= fixed:
             raise ValueError("Invalid inverse_folding coordinate or sequence mask")
@@ -467,6 +478,37 @@ def _masks(arr, request):
     if inverse:
         fixed_mask &= np.isin(arr.atom_name, ["N", "CA", "C", "O"])
     return sites, release_mask, fixed_mask | ligand_mask
+
+
+def _apply_named_conditions(arr, sites, rules):
+    import numpy as np
+    from atomworks.ml.conditions import C_CRD, C_IDX, C_SEQ, CONDITIONS
+    from atomworks.io.utils.standard_annotations.base import Level
+    from rfproteina.conditions import C_CRDGRP, C_IDXGRP, C_INTCRD, SequenceProbability
+    from rfproteina.inference_utils.condition_spec import _apply_condition_value, resolve_standard_annotation
+
+    by_site, by_atom = {}, {}
+    for i, (site, atom) in enumerate(zip(sites, arr.atom_name)):
+        by_site.setdefault(site, []).append(i)
+        by_atom[(*site, str(atom))] = i
+    for rule in rules:
+        cls = resolve_standard_annotation(rule["name"])
+        if cls in (C_CRD, C_SEQ, C_IDX, C_CRDGRP, C_IDXGRP, C_INTCRD) or cls not in tuple(CONDITIONS) or cls.n_body != 1:
+            raise ValueError(f"{rule['name']} is not a scalar design condition for fixed-length mutation")
+        if cls.level == Level.RESIDUE and rule["atoms"]:
+            raise ValueError(f"{rule['name']} requires whole residues")
+        if issubclass(cls, SequenceProbability):
+            value = rule["value"]
+            if type(value) not in (float, int) or not 0 <= value <= 1:
+                raise ValueError(f"{rule['name']} probability must be between 0 and 1")
+        try:
+            indices = {i for r in rule["residues"] for i in by_site[r["chain"], r["position"]]}
+            for a in rule["atoms"]:
+                indices.add(by_atom[a["chain"], a["position"], a["atom"]])
+        except KeyError as exc:
+            raise ValueError(f"{rule['name']} target absent from native input: {exc}") from exc
+        if indices:
+            _apply_condition_value(cls, arr, np.asarray(sorted(indices)), rule["value"])
 
 
 def _condition(arr, request):
@@ -493,19 +535,19 @@ def _condition(arr, request):
         if selected.sum() != 1 or not fixed_mask[selected].all():
             raise ValueError(f"C_HB atom is missing or not a stable heavy atom: {key}")
         hbond[selected] = HBondEnum[condition["role"]].value
-    C_HB.set_annotation(arr, hbond)
-    excluded = set(request["plan"]["excluded_amino_acids"])
-    # An unrestricted proposal must leave probability conditioning unspecified.
-    # A dense 1/20 vector is an explicit soft distribution, not a neutral mask.
-    # Canonical output identity is still checked at the validation boundary.
-    if not excluded:
-        return arr
-    # Preserve the existing explicit-exclusion protocol when exclusions are requested.
-    allowed = set(_AA3) - excluded
-    for token, condition in SEQUENCE_PROBABILITY_CONDITION_BY_TOKEN.items():
-        values = condition.default_annotation(arr)
-        probability = 1.0 / len(allowed) if token in _AA1 and _AA1[token] in allowed else 0.0
-        values[release_mask] = probability
+    if seen:
+        C_HB.set_annotation(arr, hbond)
+    rules = request["plan"].get("conditions", ())
+    if rules:
+        _apply_named_conditions(arr, sites, rules)
+    # Unspecified channels retain the native probability mass. Only the banned
+    # identities receive zero; no uniform prior is imposed on allowed tokens.
+    for aa in request["plan"]["excluded_amino_acids"]:
+        condition = SEQUENCE_PROBABILITY_CONDITION_BY_TOKEN[_AA3[aa]]
+        values = condition.annotation(arr, default="generate").copy()
+        if np.any(np.isfinite(values[release_mask]) & (values[release_mask] != 0)):
+            raise ValueError(f"Explicit sequence probability conflicts with exclude_AA for {aa}")
+        values[release_mask] = 0
         condition.set_annotation(arr, values)
     return arr
 
@@ -643,6 +685,8 @@ def validate(payload):
     rmsd = unaligned = None
     rotation = translation = None
     inverse_evidence = {}
+    legacy_frame_gate = inverse and request["plan"].get("fixed_backbone") is None
+    rmsd_limit = payload["max_fixed_atom_rmsd"]
     if source_coords:
         first, second = np.asarray(source_coords, dtype=np.float64), np.asarray(generated_coords, dtype=np.float64)
         if inverse:
@@ -650,10 +694,10 @@ def validate(payload):
             # native three-decimal CIF writer (Angstrom, per atom).
             displacement = np.linalg.norm(second - first, axis=1)
             maximum = float(displacement.max())
-            if maximum > 0.001:
+            if legacy_frame_gate and maximum > 0.001:
                 raise ValueError(f"inverse_folding moved a fixed atom by {maximum:.6g} A in the source frame")
             inverse_evidence = {"fixed_atom_max_displacement_angstrom": maximum,
-                                "fixed_atom_displacement_limit_angstrom": 0.001}
+                                "fixed_atom_displacement_limit_angstrom": 0.001 if legacy_frame_gate else None}
         unaligned = float(np.sqrt(np.mean(np.sum((first - second) ** 2, axis=1))))
         x, y = first - first.mean(0), second - second.mean(0)
         u, _, vt = np.linalg.svd(y.T @ x)
@@ -663,7 +707,7 @@ def validate(payload):
         shift = first.mean(0) - second.mean(0) @ transform
         rmsd = float(np.sqrt(np.mean(np.sum((second @ transform + shift - first) ** 2, axis=1))))
         rotation, translation = transform.tolist(), shift.tolist()
-        if not np.isfinite(rmsd) or rmsd > payload["max_fixed_atom_rmsd"]:
+        if not np.isfinite(rmsd) or rmsd_limit is not None and rmsd > rmsd_limit:
             raise ValueError(f"Native-representable fixed heavy atom RMSD {rmsd:.6g} A exceeds engineering gate {payload['max_fixed_atom_rmsd']} A")
     if topology is not None:
         p, l = topology.protein, topology.ligand
@@ -678,14 +722,15 @@ def validate(payload):
             "mapping": mapping, "output_mapping": output_mapping,
             "projection": _projection(mapping, len(arr)),
             "input_atom_count": len(arr), "generated_atom_count": len(output),
-            "fixed_atom_rmsd_scope": ("source_frame_protein_N_CA_C_O_and_ligand_atoms" if inverse else
+            "fixed_atom_rmsd_scope": ("explicit_protein_atom_masks_and_ligand_atoms" if request["plan"].get("fixed_backbone") is not None else
+                                      "source_frame_protein_N_CA_C_O_and_ligand_atoms" if inverse else
                                       "native_representable_fixed_heavy_atoms_excluding_projected_OXT"),
             "fixed_heavy_atom_count": len(source_coords), "fixed_atom_rmsd_angstrom": rmsd,
             "fixed_atom_unaligned_rmsd_angstrom": unaligned,
             "fixed_atom_alignment": {"rotation": rotation, "translation": translation},
             "max_fixed_atom_rmsd_angstrom": payload["max_fixed_atom_rmsd"],
-            "fixed_atom_gate": ("per_atom_source_frame_CIF_precision" if inverse else
-                                "engineering_tolerance_not_biologically_validated"),
+            "fixed_atom_gate": ("per_atom_source_frame_CIF_precision" if legacy_frame_gate else
+                                "record_only" if rmsd_limit is None else "aligned_rmsd"),
             "structure_status": "generated_unrefolded"}
 
 
@@ -738,11 +783,11 @@ def _check_covalent_batch(batch, request):
     released = (batch[C_SEQ.full_name][0, arr.token_id[ca]] == UNIFIED_ATOM37_ENCODING.token_to_idx["<M>"])
     observed = set(zip(arr.chain_id[ca][released.cpu().numpy()], arr.res_id[ca][released.cpu().numpy()]))
     expected = {(r["chain"], r["position"]) for r in request["plan"]["sequence_release"]}
-    fixed = ligand | np.isin(arr.atom_name, ["N", "CA", "C", "O"])
+    _, _, fixed = _masks(arr, request, physical_chains=arr.chain_id)
     coord_condition = batch[C_CRD.full_name][0, arr.token_id, build_atom37_slots(arr)]
     if (observed != expected or not np.array_equal(C_CRD.mask(arr), fixed)
             or not np.array_equal(coord_condition.isfinite().all(-1).cpu().numpy(), fixed)):
-        raise ValueError("Proteina changed the fixed-backbone or sequence-release mask")
+        raise ValueError("Proteina changed the coordinate or sequence-release mask")
     return {"tokens": [i, j], "bond_mask": True, "bond_order": 1, "token_bond_path_length": 1,
             "bound_CAB_charge": int(batch["charge"][0, j, 1]), "fixed_atoms": int(fixed.sum()),
             "sequence_release_count": len(observed)}

@@ -73,22 +73,31 @@ seqs:
   --overlay "$PWD/examples/01_rfd4_inverse_folding.overlay.yaml" --dry-run
 ```
 
-- `generation.mode: inverse_folding` 选择 Proteina 原生 `generation=inverse_folding`；
-  必须解析为 `inverse_folding=true`、`inverse_folding_method=resampled_forward_marginal`。
-  三个 partial 时间/轨迹参数、旧 `feedback.fixed_plan_path` 和变长重构均不接受。
-  省略模式仍为 partial；inpaint 不启用反向折叠。
-- `sequence_release: {A: [5, 6, ...]}` 是**物理 binder 链、从 1 开始的残基序号**，
-  不是作者编号，也不是必须发生的替换。每次只从该列表与当前可变、未锁定、被 selector
-  选中位点的交集中按 stage 预算取样。tmp15 示例允许既有 55 位，预算 55；不要求 55 个序列差异。
-- 每条蛋白链的 N、Cα、C、O 都作为固定坐标条件；只在实际释放的位点去掉序列条件，
-  不固定其侧链。非共价靶配体保持 CCD 身份、重原子化学和坐标。不能表达的终端 OXT、
-  蛋白–配体共价键、不相容的配体立体化学声明不会退化成游离配体或 partial 运行。
-- worker 对原始输入坐标系逐原子比较。任一固定原子位移超过 **0.001 Å**
-  （三位小数 CIF 的写出精度容差）即拒绝，不能靠整链叠合或平均 RMSD 通过。
-  固定序列改变、链/残基映射不符也拒绝；不把源坐标粘回生成结果。
-- prepared request 冻结输入字节、模式、实际序列释放掩码、固定残基、seed 和后端指纹。
-  后端清单保留模型资产、实际 Hydra 参数、源到原生原子的映射及坐标验收值。
-  普通 trajectory journal 重放发布的 CIF 和清单，不从序列重抽；这不等于恢复中断的扩散轨迹。
+`position_selector` 与 LigandMPNN 使用同一入口。每次提案都在当轮母本上选位，与可变位点、受保护位点和 stage 预算合成实际的序列释放集合。旧配置中的 `sequence_release` 仍可作为物理链白名单重放。新实验只写 selector。已有 RFD4 case 可以直接叠加[动态 6 Å 口袋示例](../examples/02_rfd4_pocket_selectors.overlay.yaml)，它会清除继承的静态白名单和坐标门限，沿用 case 的预算、母本、配体和 evaluator。
+
+若 case 配置 `bootstrap_structures: {AB: /absolute/parent.cif}`，初始母本由该文件提供。`structure_source: mutator.rfd4.structure` 让后续轮次从上一次接受的 RFD4 提案读取坐标。一次拒绝会沿用原母本。省略 `structure_source` 时，后续轮次使用当轮已接受的 evaluator 坐标。
+
+在 `mutator.mutator_terms.rfd4` 下可以独立设置以下选项。例如，这组条件在每轮选取配体 6 Å 内的蛋白残基，固定 A1–8 的骨架、A13 的侧链，并给 B 链配体的两个具名原子指定受体角色。
+
+```yaml
+generation: {mode: inverse_folding}
+position_selector: "interface(interface_distance=6, source='polymer', partner='ligand', side='source')"
+fixed_backbone_selector: "positions('1-8', chain='A')"
+fixed_sidechain_selector: "positions(13, chain='A')"
+conditions:
+  - name: C_HB
+    selector: "ligand_atoms(chain='B', names=['OB','OC'])"
+    value: ACCEPTOR
+  - name: C_HB
+    selector: "positions(1, chain='A')"
+    atoms: [N]
+    value: DONOR
+```
+
+- 两个 `fixed_*_selector` 都可省略。对普通等长设计，省略时该类蛋白原子的坐标没有额外固定条件。配体仍保留位置和身份。选择侧链固定时，具有侧链重原子的残基按 Proteina 规则保留序列身份，且不占用可变预算。坐标固定采用二值掩码。
+- 原生 `inverse_folding` 使用 `resampled_forward_marginal`，始终以输入 Cα 为目标。需要 Cα 也重新生成时，选 `inpaint`，或配置 `partial` 及其起始时间。模式和 partial 参数均省略时，使用原生基础采样。旧实验若依赖 Astrolabe 隐式的 0.8/0.8，请显式提供两个起始时间。
+- `conditions` 按声明顺序交给原生单体条件处理器。`atoms` 在选中的蛋白残基内按名字赋值。配体直接用 `ligand_atoms(names=...)`。例如 `C_SEQ_PROB_ALA` 可在整个位点赋 `0.25`，其他氨基酸保留原生未指定值。`C_SEQ`、`C_CRD`、索引/坐标分组和成对条件不通过这个标量接口设置。
+- 源 CIF、实际掩码、逐原子条件、模式、seed 和后端指纹随提案冻结。恢复读取原提案的输入。worker 检查原子与序列身份，记录固定原子的源坐标系最大偏移和对齐 RMSD。原始坐标差包含坐标系平移。新 selector 默认只记录坐标偏移；显式设置 `max_fixed_atom_rmsd` 才按对齐 RMSD 拒收。生成坐标直接来自 Proteina。除了已经声明的采样参数，Astrolabe 只绑定输入、输出、seed、本地权重，并关闭由 evaluator 负责的原生指标。
 
 **CPU 行为 canary：** 配置上文的 `ASTROLABE_RFD4_PYTHON`、`ASTROLABE_RFD4_SOURCE`、
 `ASTROLABE_RFD4_MODEL`，再设置 `ASTROLABE_RFD4_CANARY_INPUT` 指向原 tmp15 游离 BLA
@@ -367,10 +376,11 @@ remains unsupported. Cached generated results are still diagnosed normally.
 on the retained structure, instead of corrupting the accepted parent as a
 partial-diffusion initial state. Remove inherited `partial_t_backbone`,
 `partial_t_latent`, and `partial_trajectory_fraction_steps` keys: supplying any
-of them, even as null, with inpaint mode is an error. Missing mode or explicit
-`mode: partial` retains the historical partial defaults. Inpaint mode is part
-of the generation fingerprint and cache identity; ordinary full-generation
-steps/recycles still count toward the actual model work budget.
+of them, even as null, with inpaint mode is an error. Omitting both the mode and partial parameters selects full-noise generation.
+Partial generation needs an explicit trajectory fraction, two start times, or
+one start time with `couple_partial_t: true`. A supplied partial parameter also
+selects partial mode when the mode is omitted. The mode, steps and recycle
+strategy are included in the generation fingerprint.
 
 With local repair enabled, opt in to `feedback.retention.repair_segment_length`
 to release one **complete, contiguous, fixed-length, indexed** binder segment.

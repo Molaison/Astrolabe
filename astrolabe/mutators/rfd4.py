@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
+from copy import copy
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -20,6 +22,7 @@ from astrolabe.mutators.capabilities import MutatorCapabilities, PROTEIN_ONLY
 from astrolabe.mutators.rfd4_types import (
     AtomRef, ChainSpec, ConditionPlan, CovalentLink, GenerationRequest, GenerationResult,
     HBondCondition, ResidueRef, sequence_release_sites,
+    NativeCondition,
 )
 from astrolabe.mutators.utils import prepare_exclude_sites
 from astrolabe.evaluators.per_residue_scores import combine_per_proto_mutator_scores
@@ -156,6 +159,10 @@ def _request_from_record(record: dict, structure_path: str, *, expected_mode=Non
             excluded_amino_acids=tuple(plan["excluded_amino_acids"]),
             feedback_json=plan["feedback_json"],
             reconstruction=plan.get("reconstruction"),
+            fixed_backbone=(tuple(ResidueRef(**s) for s in plan["fixed_backbone"])
+                            if plan.get("fixed_backbone") is not None else None),
+            fixed_sidechain=tuple(ResidueRef(**s) for s in plan.get("fixed_sidechain", ())),
+            conditions=tuple(NativeCondition.from_record(c) for c in plan.get("conditions", ())),
             sequence_release=(tuple(ResidueRef(**site) for site in plan["sequence_release"])
                               if plan.get("sequence_release") is not None else None),
         ), seed=record["seed"], mode=mode, topology=CovalentLink.from_record(record.get("topology")),
@@ -169,12 +176,23 @@ class RFD4Mutator(Mutator):
 
     def __init__(self, *, assembly, binder_chains, target_chains, python_bin,
                  source_dir, model_dir, cache_dir, generation=None,
-                 max_fixed_atom_rmsd=0.5, request_timeout=1800, feedback=None,
-                 position_selector=None, mutation_weight=1.0, seed=0, sequence_release=None):
+                 max_fixed_atom_rmsd=None, request_timeout=1800, feedback=None,
+                 position_selector=None, mutation_weight=1.0, seed=0, sequence_release=None,
+                 fixed_backbone_selector=None, fixed_sidechain_selector=None, conditions=(),
+                 bootstrap_structures=None, structure_source=None):
         from astrolabe.mutators.rfd4_backend import RFD4Backend, validate_generation
         if not isinstance(assembly, str) or not assembly:
             raise ValueError("RFD4 assembly must be explicit")
         self.assembly = assembly
+        self.structure_source = structure_source
+        self.bootstrap_reference = None
+        if bootstrap_structures is not None:
+            if not isinstance(bootstrap_structures, Mapping) or set(bootstrap_structures) != {assembly}:
+                raise ValueError("RFD4 bootstrap_structures must map its assembly to one coordinate file")
+            source = Path(bootstrap_structures[assembly])
+            if not source.is_absolute() or not source.is_file():
+                raise ValueError("RFD4 bootstrap structure must be an existing absolute file")
+            self.bootstrap_reference = file_reference(source)
         self.binder_chains = tuple(str(chain) for chain in binder_chains)
         self.target_chains = tuple(str(chain) for chain in target_chains)
         groups = self.binder_chains + self.target_chains
@@ -210,7 +228,20 @@ class RFD4Mutator(Mutator):
         self.mode = validate_generation(generation)["mode"]
         self.sequence_release = sequence_release_sites(
             self.mode, sequence_release, self.binder_chains, self.feedback,
-        )
+        ) or frozenset()
+        from .rfd4_selectors import validate_selectors
+        validate_selectors(fixed_backbone_selector, fixed_sidechain_selector, conditions)
+        self.fixed_backbone_selector = fixed_backbone_selector
+        self.fixed_sidechain_selector = fixed_sidechain_selector
+        self.conditions = list(conditions)
+        explicit_geometry = fixed_backbone_selector is not None or fixed_sidechain_selector is not None or bool(conditions)
+        legacy_plan = self.feedback.get("fixed_plan_path") or self.feedback.get("reconstruction")
+        self.selector_geometry = explicit_geometry or (not legacy_plan and sequence_release is None and (
+            self.mode == "inverse_folding" or not self.feedback.get("enabled") or position_selector is not None))
+        if explicit_geometry and (self.feedback.get("fixed_plan_path") or self.feedback.get("reconstruction")):
+            raise ValueError("RFD4 coordinate selectors require an indexed dynamic plan")
+        if max_fixed_atom_rmsd is None and not self.selector_geometry:
+            max_fixed_atom_rmsd = 0.5
         self.backend = RFD4Backend(
             python_bin=python_bin, source_dir=source_dir, model_dir=model_dir,
             cache_dir=cache_dir, generation=generation,
@@ -302,9 +333,44 @@ class RFD4Mutator(Mutator):
         topology = CovalentLink(*ends, ctx.nonstandard_residues.custom_ccd)
         topology.validate(chains)
         anchor = topology.protein
-        if self.sequence_release is None or ResidueRef(anchor.chain, anchor.position) in self.sequence_release:
+        if ResidueRef(anchor.chain, anchor.position) in self.sequence_release:
             raise ValueError("RFD4 sequence_release cannot include a covalent anchor")
         return topology
+
+    def _parent_scores(self, scores, runtime, ctx):
+        if self.bootstrap_reference is None and self.structure_source is None:
+            return scores
+        alias = getattr(self, "alias", None) or self.name
+        if self.structure_source not in (None, f"mutator.{alias}.structure"):
+            raise ValueError(f"Expected the RFD4 producer reference mutator.{alias}.structure")
+        parent = getattr(ctx.components.decisions, "last_accepted", None)
+        if parent is None:
+            if runtime.get("step", 0) > 1:
+                raise ValueError("RFD4 needs the accepted trajectory step to select its parent")
+            parent = 0
+        if parent == 0 and self.bootstrap_reference is not None:
+            path = validate_reference(self.bootstrap_reference)
+        elif parent > 0 and self.structure_source:
+            from astrolabe.design.generated_structure import read_generated_publication
+            record = runtime.get("accepted_generated_structures", {}).get(self.assembly)
+            if not record or record["step"] != parent:
+                raise ValueError(f"Missing RFD4 publication for accepted step {parent}")
+            index, path = read_generated_publication(record["index_path"])
+            attempt = index["attempt"].split(":")
+            if (index["assembly"] != self.assembly or index["attempt"] != record["attempt"]
+                    or attempt[:2] != [str(record.get("origin_step", parent)), alias]
+                    or index["structure_digest"] != record["structure_digest"]
+                    or index["request_digest"] != record["request_digest"]):
+                raise ValueError("Accepted RFD4 structure disagrees with its recorded producer or candidate")
+        else:
+            return scores
+        # The geometry view is local to this proposal. Keep evaluator evidence and
+        # the accepted score object intact for scoring, decisions and other mutators.
+        view = copy(scores)
+        view.artifacts = copy(scores.artifacts)
+        view.complex_paths = {**(scores.complex_paths or {}), self.assembly: Path(path)}
+        view.complex_poses = None
+        return view
 
     def prepare_generation(self, protomers, evaluation_scores, runtime_config=None, *,
                            allocation=None, proposal_seed=None, protected_positions=None):
@@ -333,6 +399,7 @@ class RFD4Mutator(Mutator):
         physical = {chain.chain for chain in chains}
         if set(self.binder_chains + self.target_chains) != physical:
             raise ValueError("RFD4 chain groups must cover the complete physical assembly")
+        evaluation_scores = self._parent_scores(evaluation_scores, runtime_config or {}, ctx)
         paths = getattr(evaluation_scores, "complex_paths", {}) or {}
         if self.assembly not in paths:
             raise ValueError("RFD4 requires an accepted evaluator complex for its assembly")
@@ -368,7 +435,20 @@ class RFD4Mutator(Mutator):
                          if selected[chain.protomer].mutable_mask[position]
                          and position not in excluded.get(chain.protomer, ())
                          and position not in (protected_positions or {}).get(chain.protomer, ()))
-        if self.sequence_release is not None:
+        if self.selector_geometry:
+            from .rfd4_selectors import resolve_conditions
+            backbone, sidechain, conditions = resolve_conditions(
+                self.assembly, evaluation_scores, all_protomers, self.fixed_backbone_selector,
+                self.fixed_sidechain_selector, self.conditions,
+            )
+            # Proteina fixes the residue identity when a non-backbone atom is fixed.
+            sequences = {c.chain: c.sequence for c in chains}
+            locked = {r for r in sidechain if sequences[r.chain][r.position - 1] != "G"}
+            if topology is not None:
+                anchor = topology.protein
+                locked.add(ResidueRef(anchor.chain, anchor.position))
+            eligible = tuple(r for r in eligible if r not in locked)
+        if self.sequence_release:
             binder_sites = {ResidueRef(c.chain, i) for c in chains if c.chain in self.binder_chains
                             for i in range(1, c.residue_count + 1)}
             if not self.sequence_release <= binder_sites:
@@ -483,7 +563,11 @@ class RFD4Mutator(Mutator):
             return None
         if len(set(plan.released)) != len(plan.released) or len(plan.released) > budget or not set(plan.released) <= set(eligible):
             raise ValueError("RFD4 condition plan exceeds the eligible mutation budget")
-        if self.mode == "inverse_folding":
+        if self.selector_geometry:
+            ligands = tuple(ResidueRef(c.chain, 1) for c in chains if c.kind == "ligand")
+            plan = replace(plan, sequence_release=plan.released, released=(), fixed_coordinates=ligands,
+                           fixed_backbone=backbone, fixed_sidechain=sidechain, conditions=conditions)
+        elif self.mode == "inverse_folding":
             fixed = tuple(ResidueRef(c.chain, i) for c in chains for i in range(1, c.residue_count + 1))
             plan = replace(plan, sequence_release=plan.released, released=(), fixed_coordinates=fixed)
         return GenerationRequest(path, self.assembly, chains, plan, seed, self.mode, topology)
@@ -553,7 +637,12 @@ class RFD4Mutator(Mutator):
                 "backend": {key: str(getattr(self.backend, key, None)) for key in
                             ("python_bin", "source_dir", "model_dir", "max_fixed_atom_rmsd")},
                 **({"sequence_release": [asdict(r) for r in sorted(self.sequence_release)]}
-                   if self.backend.generation.get("mode") == "inverse_folding" else {}),
+                   if self.sequence_release else {}),
+                **({"fixed_backbone_selector": self.fixed_backbone_selector,
+                    "fixed_sidechain_selector": self.fixed_sidechain_selector,
+                    "conditions": self.conditions} if self.selector_geometry else {}),
+                **({"bootstrap": self.bootstrap_reference, "structure_source": self.structure_source}
+                   if self.bootstrap_reference or self.structure_source else {}),
                 "weight": self.mutation_weight, "seed": self.seed,
                 "generation": self.backend.generation}
 
@@ -617,6 +706,7 @@ class RFD4Mutator(Mutator):
             request_record.pop("structure_path")
         return {
             "request": request_record,
+            **({"structure_path": request.structure_path} if request and (self.bootstrap_reference or self.structure_source) else {}),
             "input_hex": Path(request.structure_path).read_bytes().hex() if request else None,
             "input_suffix": Path(request.structure_path).suffix.lower() if request else None,
             "backend": self.backend.fingerprint(),
@@ -635,7 +725,7 @@ class RFD4Mutator(Mutator):
         request = _request_from_record(prepared["request"], path, expected_mode=self.mode)
         if request.topology != self._covalent_link(resolve_runtime_context(), request.chains):
             raise ValueError("RFD4 frozen topology no longer matches live declaration/USER_CCD")
-        if self.sequence_release is not None and not set(request.plan.mutable_sites) <= self.sequence_release:
+        if self.sequence_release and not set(request.plan.mutable_sites) <= self.sequence_release:
             raise ValueError("Prepared sequence_release exceeds configured allowlist")
         if request.mode == "inverse_folding" and manifest_path is not None:
             manifest = json.loads(Path(manifest_path).read_bytes())

@@ -14,8 +14,10 @@ mutator:
       binder_chains: [A]
       target_chains: [B]
       generation: {mode: inverse_folding}
-      sequence_release:
-        A: [5, 6, 9, 10, 11, 12, 14, 17, 18, 19, 83, 84, 87, 88, 90, 91, 94, 100, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 115, 116, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 188, 189, 192, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 209, 210]
+      position_selector: "positions('5-6,9-12,14,17-19,83-84,87-88,90-91,94,100,104-113,115-116,177-186,188-189,192,197-206,209-210', chain='A')"
+      # Reproduce the strict backbone experiment. Omit to leave N/C/O unconstrained.
+      fixed_backbone_selector: "positions(chain='A')"
+      max_fixed_atom_rmsd: 0.001  # Explicit aligned RMSD acceptance gate in angstroms.
 stages:
   default:
     mutators: [rfd4]

@@ -1128,4 +1128,10 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
 
 def finalize_mutation_stack(runtime_config: dict, accepted: bool) -> None:
     resolve_runtime_context().design_state.segment_manager.finish_pre_update_step(accepted=bool(accepted))
+    if accepted:
+        records = runtime_config.get("generated_structure_records") or {}
+        if records:
+            runtime_config["accepted_generated_structures"] = dict(records)
+        else:
+            runtime_config.pop("accepted_generated_structures", None)
     runtime_config.pop("mutator_stack_source_sequences", None)

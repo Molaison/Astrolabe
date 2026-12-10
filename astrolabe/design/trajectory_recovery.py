@@ -721,7 +721,7 @@ class DurableTrajectory(NativeDecisionBindings):
 
             (attempt, (index, _, _)), = generated.items()
             native = self._verify_generated(generated)[attempt]
-            source = str(scores.complex_paths[native.assembly])
+            source = prepared.get("structure_path") or str(scores.complex_paths[native.assembly])
             if Path(source).read_bytes() != bytes.fromhex(prepared["input_hex"]):
                 raise ContractConflict("RFD4 prepared source differs from its accepted coordinates")
             directory = Path(index).parent
@@ -964,6 +964,7 @@ class DurableTrajectory(NativeDecisionBindings):
             "supply": self.data.put(None if self.supply is None else self.supply.checkpoint(self.current),
                                     NUMERIC_TREE_CODEC),
             "generated_structure_records": self.runtime_config.get("generated_structure_records", {}),
+            "accepted_generated_structures": self.runtime_config.get("accepted_generated_structures", {}),
             "banks": self._bank_states(),
             "dynamic_binding_site": runtime_context.current_run_state.dynamic_binding_site,
             "mutators": self._mutator_states(),
@@ -1032,6 +1033,7 @@ class DurableTrajectory(NativeDecisionBindings):
         self.runtime_config.clear()
         self.runtime_config.update(self._runtime_defaults)
         self.runtime_config["generated_structure_records"] = state["generated_structure_records"]
+        self.runtime_config["accepted_generated_structures"] = state.get("accepted_generated_structures", {})
         for name, values in state["audit"].items():
             setattr(runtime_context.components.evaluation_journal, name, values)
         self._live = parent

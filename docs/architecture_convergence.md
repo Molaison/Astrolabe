@@ -100,6 +100,48 @@ Unchanged scheduling, cache speed, GPU inference, model numerics and scientific
 search outcomes: N/A to this CPU-only change; none measured. Original scoring
 chain: BLOCKED outside the CCD scope. No merge or deployment.
 
+## 2026-12-10 · RFD4 per-proposal selectors
+
+Baseline `f7844dcf`, including the accepted RF3–ZBV covalent input. f102 used the Astrolabe Python in
+`Astrolabe_a13_schema_runtime_20261118.sif`, Proteina source `ed63183a7f27`,
+and the `a06e2509c7033b010fc43614e9fd840303588502` weights snapshot.
+The [selector configuration and CPU reproduction](rfd4_codesign.md#固定骨架反向折叠)
+use the accepted structure as the coordinate source for each proposal.
+
+| Gates | Observed behavior |
+|---|---|
+| A3, A4, B1–B4, D2 | `scripts/validation/01_rfd4_inverse_folding_cpu.py` on tmp15–BLA recovered the 55-site legacy mask and independently specified backbone and sidechain masks. Moving ligand B by 100 Å in a scratch copy changed a nonempty 6 Å interface to an empty mutation selection. |
+| C6, D6, D7 | Readback of the native annotated CIF recovered the ligand OB/OC acceptors, protein A1 N donor and a 0.25 alanine condition. Excluded cysteine received zero on released sites while unspecified phenylalanine retained its native unset value. Cached and journal-replayed requests retained the frozen plan. |
+| D1, F1, F3–F5, G1, G3, G6 | `astrolabe run --standalone case.yaml --overlay examples/01_rfd4_inverse_folding.overlay.yaml --dry-run` resolved the overlay. `python3.11 scripts/validation/architecture_ratchet.py` passed. |
+| Covalent integration | The actual TY3 step-0 parent and ZBV CCD produced a native 2,039-atom dataset item on CPU. In the collated model batch, SG–CAB connected tokens 12 and 276 with order 1, path length 1 and bound CAB charge −1. Selecting A9–17 released eight residues, protected A13 and conditioned 43 ligand atoms. |
+
+The f102 GPU qualification used one RFD4 proposal per case with the local weights
+and native inverse-folding preset. The free-BLA case used only a sequence-based
+diagnostic loss. In its 6 Å pocket, nine A-chain sites were released and six
+changed, all inside the mask. For the 48 conditioned heavy atoms, the maximum
+raw coordinate difference was 32.514 Å and the aligned RMSD was 0.054 Å. The
+raw difference includes the model frame translation. The optional RMSD gate
+uses the aligned measurement. No coordinates were copied back to the output.
+Uplift run `6c75558fdf8944a4ae3d2339ddacebc8` delivered the parent and the
+generated proposal. The first technical attempt lacked GCC; the next sampled
+output exposed the inherited 0.001 Å source-frame gate. These were retries of
+the same sample. Runtime and receipts: `/tmp/zpzeng/rfd4-dynamic-selectors.hlAz6M/`.
+
+On the TY3 Stage C input, f102 GPU run `4993a8f229b64f73b084c4cdfa4a67fc`
+used the original `bootstrap_structures` file, `structure_source: mutator.rfd4.structure`,
+A9–17, the two ligand HB acceptors and the native inverse preset. The trajectory
+seed was 17 and the sampled proposal seed was 18, as in the free-BLA run. With
+both protein coordinate selectors omitted, the loaded model consumed the eight-site
+release and the 43-atom ligand coordinate mask. Six residues changed (R11K, A12M,
+K14E, R15I, D16T, R17K). The native CIF retained the Cys13 SG–ZBV CAB single
+bond and CAB charge −1. The parent and generated distances were 1.119 and
+1.142 Å, respectively. The short parent distance predates generation. The
+sequence-only diagnostic stage produced no RF3 prediction. Uplift delivered the
+native records; the generated structure is in the RFD4 request cache under
+`704e9a63bd17799203e46020a1ee56602970c3d9a580f34a491451036da2a3c9/generated.cif`.
+The CPU canary also resolved a real publication after acceptance, rejected a
+subsequent attempt and verified that the next request still used the accepted parent.
+
 ## 2026-12-09 · RFD4 fixed-backbone inverse folding (CPU acceptance)
 
 Baseline `b34890956e5b`, branch `zewu/rfd4-inverse-folding-20261209`. Reused the

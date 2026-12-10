@@ -226,7 +226,7 @@ def _validate_common_options(family, kind, cfg, root, *, allow_unresolved=False)
     elif family == 'mutator':
         normalized = str(kind).lower()
         if normalized == 'rfd4':
-            numeric('max_fixed_atom_rmsd', integer=False)
+            numeric('max_fixed_atom_rmsd', integer=False, nullable=True)
             numeric('request_timeout', integer=False, positive=True)
             seed(nullable=False)
         if normalized in {'proton_pottsmpnn', 'proton-pottsmpnn', 'vdm_proton'}:
@@ -824,13 +824,17 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                         for filename in files:
                             if not (directory / filename).is_file():
                                 fail(field, f'missing {filename}')
-            number('max_fixed_atom_rmsd', 0.5, 0)
+            if value('max_fixed_atom_rmsd') is not None:
+                number('max_fixed_atom_rmsd', None, 0)
             number('request_timeout', 1800, 0.000000001)
             generation = cfg.get('generation')
             if not (allow_unresolved and '${' in str(generation)):
                 from astrolabe.mutators.rfd4_backend import validate_generation
                 try:
                     from astrolabe.mutators.rfd4_types import sequence_release_sites
+                    from astrolabe.mutators.rfd4_selectors import validate_selectors
+                    validate_selectors(cfg.get("fixed_backbone_selector"), cfg.get("fixed_sidechain_selector"),
+                                       cfg.get("conditions", ()))
                     mode = validate_generation(generation)["mode"]
                     sequence_release_sites(mode, cfg.get("sequence_release"), cfg.get("binder_chains", ()),
                                            cfg.get("feedback"))
