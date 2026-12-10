@@ -237,6 +237,12 @@ def selected_loss_imports(terms):
     for alias, term in terms.items():
         if term and term.get("_type") == "protein_ca_centroid_distance":
             yield alias, "gemmi", "gemmi"
+        elif term and term.get("_type") == "biotite_interface_delta_sasa":
+            # Uses the same residue_delta_sasa implementation as the buried-interface Selector.
+            from astrolabe.selectors.backends import BIOTITE
+
+            for module in BIOTITE.imports:
+                yield alias, module, module
 
 
 def check_startup_dependencies(cfg: dict, *, timeout: float = 5.0) -> Path | None:
