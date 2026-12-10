@@ -778,3 +778,13 @@ native execution owner when their model, native settings, cache and subprocess
 environment match. Role-level sampling remains separate and owner cleanup is
 transferred once. This does not establish GPU, concurrent inference or
 interrupted-recovery compatibility.
+
+### Target-driven ligand-pocket proposals
+
+The existing multi-site `vdm_ligand` intake can consume a compact, parent-bound
+Designer manifest and optionally compose target-driven protein-pair and local
+rotamer nodes. Static CG indices are reusable across parents; coordinate banks,
+polar obligations and speculative supply remain parent-bound. The graph owns
+local geometry compatibility and bounded search, while Trial retains sequence
+budget, dispatch, deduplication, acceptance and recovery. See the
+[configuration, owner map and evidence boundaries](development/vdm_pocket_repair.md).

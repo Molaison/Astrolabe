@@ -21,12 +21,13 @@ class PlacementBank:
         # A scan has a private UUID directory. Publish a bank only after COMMIT.
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TABLE placements(path TEXT PRIMARY KEY, pos INTEGER, residue INTEGER, "
-                       "aa TEXT, score REAL, atoms TEXT) WITHOUT ROWID")
+                       "aa TEXT, score REAL, atoms TEXT, sampling_key TEXT) WITHOUT ROWID")
             for placement, names, coords, radii in placements:
-                db.execute("INSERT INTO placements VALUES(?,?,?,?,?,?)", (
+                db.execute("INSERT INTO placements VALUES(?,?,?,?,?,?,?)", (
                     placement["placement_path"], placement["position"], placement["residue_number"],
                     placement["to"], placement["template_c_score"],
                     json.dumps([placement, names, coords.tolist(), radii.tolist()], allow_nan=False),
+                    placement.get("sampling_key", placement["placement_path"]),
                 ))
         return cls(path)
 
@@ -58,14 +59,22 @@ class WeightedSites:
         db.executemany("INSERT INTO allowed VALUES(?)", ((n,) for n in positions))
         db.execute("CREATE TEMP TABLE blocked(aa TEXT PRIMARY KEY)")
         db.executemany("INSERT INTO blocked VALUES(?)", ((aa,) for aa in excluded))
-        eligible = (" FROM placements JOIN allowed USING(residue)"
-                    " WHERE aa NOT IN (SELECT aa FROM blocked)")
+        joined = " FROM placements JOIN allowed USING(residue)"
+        condition = " WHERE aa NOT IN (SELECT aa FROM blocked)"
+        eligible = joined + condition
         top, = db.execute("SELECT MAX(score)" + eligible).fetchone()
         db.execute("CREATE TEMP TABLE cdf(pos INTEGER, mass REAL, path TEXT,"
                    " PRIMARY KEY(pos, mass, path)) WITHOUT ROWID")
         self.sites = {}
         self.identities = {}
-        rows = db.execute("SELECT pos,aa,path,score" + eligible + " ORDER BY path")
+        # Compact placement IDs are content hashes and need not sort by site.
+        # Group by each site's first key; this also preserves legacy PDB order.
+        columns = {row[1] for row in db.execute("PRAGMA table_info(placements)")}
+        order_key = "sampling_key" if "sampling_key" in columns else "path"
+        db.execute("CREATE TEMP TABLE site_order AS SELECT pos,MIN(" + order_key + ") AS first_path"
+                   + eligible + " GROUP BY pos")
+        rows = db.execute("SELECT pos,aa,path,score" + joined
+                          + " JOIN site_order USING(pos)" + condition + " ORDER BY first_path," + order_key + ",path")
         with db:
             for pos, group in groupby(rows, key=lambda row: row[0]):
                 mass = 0.

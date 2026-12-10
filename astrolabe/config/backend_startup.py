@@ -225,6 +225,13 @@ def _validate_common_options(family, kind, cfg, root, *, allow_unresolved=False)
                     boolean(field)
     elif family == 'mutator':
         normalized = str(kind).lower()
+        if normalized == 'vdm_ligand':
+            for field in ('multi_site', 'pocket_repairs',
+                          'fallback_to_all_mutable_if_selector_empty',
+                          'map_sequence_positions_to_pdb_residues'):
+                boolean(field)
+            numeric('scan_workers', 1, high=32, nullable=True)
+            text('index_cache', nullable=True)
         if normalized == 'rfd4':
             numeric('max_fixed_atom_rmsd', integer=False)
             numeric('request_timeout', integer=False, positive=True)
@@ -845,14 +852,33 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             repo = asset('repo_path', required=True, kind='dir')
             asset('database_path', required=True, kind='dir')
             atommap = asset('cg_atommap', required=True)
+            choice('placement_format', {'pdb', 'manifest'}, 'pdb')
+            for field, fixed in (('fallback_to_all_mutable_if_selector_empty', False),
+                                 ('map_sequence_positions_to_pdb_residues', True)):
+                selected = cfg.get(field, fixed)
+                if selected is not fixed and not (allow_unresolved and isinstance(selected, str)
+                                                  and '${' in selected):
+                    fail(field, f'vdm_ligand requires {str(fixed).lower()}')
+            repairs = value('pocket_repairs') is True
+            if repairs or value('pair_library_path') not in _MISSING:
+                asset('pair_library_path', required=repairs)
+            if repairs and (value('multi_site') is not True or value('placement_format') != 'manifest'):
+                fail('pocket_repairs', 'requires multi_site=true and placement_format=manifest')
             if atommap is not None and '${' not in str(atommap) and atommap.suffix.lower() != '.json':
                 fail('cg_atommap', 'expected the vdM Designer JSON atom map')
             if check_paths and repo is not None and '${' not in str(repo):
                 sampler = repo / 'vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py'
                 if not sampler.is_file():
                     fail('repo_path', f'missing {sampler.relative_to(repo)}')
-                elif value('multi_site') is True and '--defer_clashes' not in sampler.read_text():
-                    fail('repo_path', 'multi_site requires Designer with deferred sidechain clash screening')
+                else:
+                    capabilities = sampler.read_text()
+                    if value('multi_site') is True and '--defer_clashes' not in capabilities:
+                        fail('repo_path', 'multi_site requires Designer with deferred sidechain clash screening')
+                    if value('placement_format') == 'manifest' and any(
+                        flag not in capabilities for flag in
+                        ('--placement_manifest', '--mutable_sites_json', '--index_cache')
+                    ):
+                        fail('repo_path', 'manifest mode requires the indexed Designer sampler')
         elif normalized_kind == 'vdm_pair':
             asset('library_path', required=True)
             if value('site_map') not in _MISSING:

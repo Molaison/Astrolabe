@@ -102,6 +102,8 @@ class _LigandPool:
     seen: set = field(default_factory=set)
     bank_reference: dict = field(default_factory=dict)
     build_seconds: float = 0.
+    repair_graph: object = None
+    repair_metadata: dict = field(default_factory=dict)
 
     @classmethod
     def build(cls, identity, features):
@@ -189,9 +191,16 @@ class VdmLigandMutator(Mutator):
 
     def __init__(self, *, python_bin, repo_path, database_path, cg_atommap,
                  output_dir, position_selector=None, multi_site=False,
-                 binder_chain=None, ligand_chain=None, scan_workers=None):
+                 binder_chain=None, ligand_chain=None, scan_workers=None,
+                 placement_format="pdb", index_cache=None, pocket_repairs=False,
+                 pair_library_path=None, fallback_to_all_mutable_if_selector_empty=False,
+                 map_sequence_positions_to_pdb_residues=True):
         if type(multi_site) is not bool:
             raise ValueError("vdm_ligand.multi_site must be a boolean.")
+        if fallback_to_all_mutable_if_selector_empty is not False:
+            raise ValueError("vdm_ligand requires fallback_to_all_mutable_if_selector_empty=false.")
+        if map_sequence_positions_to_pdb_residues is not True:
+            raise ValueError("vdm_ligand requires map_sequence_positions_to_pdb_residues=true.")
         self.python_bin = Path(python_bin).expanduser().absolute()
         if not self.python_bin.is_file():
             raise ValueError("vdm_ligand python_bin must identify the Designer interpreter")
@@ -201,11 +210,25 @@ class VdmLigandMutator(Mutator):
         self.output_dir = Path(output_dir).resolve()
         self.position_selector = position_selector
         self.multi_site = multi_site
+        self.declared_covalent_projection = ("protein_backbone_locked_endpoints" if multi_site else None)
         self.binder_chain = binder_chain
         self.ligand_chain = ligand_chain
         if scan_workers is not None and (type(scan_workers) is not int or not 1 <= scan_workers <= 32):
             raise ValueError("vdm_ligand.scan_workers must be an integer in [1, 32].")
         self.scan_workers = scan_workers
+        if placement_format not in {"pdb", "manifest"}:
+            raise ValueError("vdm_ligand.placement_format must be pdb or manifest.")
+        self.placement_format = placement_format
+        self.index_cache = (Path(index_cache).expanduser().resolve() if index_cache is not None
+                            else self.output_dir / "static-index")
+        if type(pocket_repairs) is not bool:
+            raise ValueError("vdm_ligand.pocket_repairs must be a boolean.")
+        self.pocket_repairs = pocket_repairs
+        self.pair_library_path = (Path(pair_library_path).expanduser().resolve(strict=True)
+                                  if pair_library_path is not None else None)
+        if pocket_repairs and (not multi_site or placement_format != "manifest" or self.pair_library_path is None):
+            raise ValueError("pocket_repairs requires multi_site=true, placement_format=manifest and pair_library_path.")
+        self.pair_library_reference = (file_reference(self.pair_library_path) if pocket_repairs else None)
         self.parent_placements = OrderedDict()
         self.combination_pool = None
         self._retained = None
@@ -282,6 +305,9 @@ class VdmLigandMutator(Mutator):
         if not source:
             raise FileNotFoundError("vdm_ligand active complex has no structure.")
         ligand_ccd = str(ligand_proto.sequence)
+        custom_ccd = context.nonstandard_residues.custom_ccd if self.pocket_repairs else None
+        if self.pocket_repairs and not custom_ccd:
+            raise ValueError("pocket_repairs requires explicit ligand CCD chemistry in nonstandard_residues.")
         structure_path = Path(source).resolve(strict=True)
         sequences, numbering, _ = _structure_sequences(
             structure_path, fixed_ccd_chains={ligand_chain: ligand_ccd},
@@ -298,6 +324,7 @@ class VdmLigandMutator(Mutator):
             "oligomer": name, "structure": structure_path, "sequence": sequence,
             "receptor": receptor, "receptor_chain": receptor_chain, "ligand_chain": ligand_chain,
             "ligand_ccd": ligand_ccd, "positions": {ids[pos][0]: pos for pos in positions},
+            "custom_ccd": custom_ccd,
             "excluded_aas": frozenset(TOKEN_TO_CANONICAL_AA[token]
                                      for token in tokens_for_excluded_aas(context.mutation_policy.excluded_amino_acids)
                                      if token in TOKEN_TO_CANONICAL_AA),
@@ -337,6 +364,17 @@ class VdmLigandMutator(Mutator):
         output = self.output_dir / uuid.uuid4().hex
         output.mkdir(parents=True)
         log = output / "designer.log"
+        compact = self.placement_format == "manifest"
+        manifest = output / "placements.jsonl"
+        arguments = []
+        if compact:
+            mask = output / "mutable-sites.json"
+            mask.write_text(json.dumps([
+                {"chain": features["receptor_chain"], "resnum": number}
+                for number in sorted(features["positions"])
+            ]))
+            arguments = ["--mutable_sites_json", str(mask), "--placement_manifest", str(manifest),
+                         "--index_cache", str(self.index_cache)]
         env = dict(os.environ, PYTHONPATH=str(self.repo_path), PYTHONDONTWRITEBYTECODE="1")
         with log.open("w") as stream:
             completed = subprocess.run(
@@ -344,6 +382,7 @@ class VdmLigandMutator(Mutator):
                  "--input_dir", str(features["structure"]), "--output_dir", str(output),
                  "--vdm_database", str(self.database_path), "--cg_atommap", str(self.cg_atommap),
                  "--protein_chains", features["receptor_chain"], "--ligand_chain", features["ligand_chain"],
+                 *arguments,
                  *(["--n_threads", str(self.scan_workers)] if self.scan_workers is not None else []),
                  *(["--defer_clashes"] if self.multi_site else [])],
                 env=env, cwd=self.repo_path, stdout=stream, stderr=subprocess.STDOUT, check=False,
@@ -354,9 +393,19 @@ class VdmLigandMutator(Mutator):
             for line in stream:
                 statuses.extend(re.findall(r" - INFO - Status: (\w+)", line))
                 logged_error |= bool(re.search(r" - (?:ERROR|CRITICAL) - ", line))
-        if completed.returncode or statuses not in (["completed"], ["no_interface_residues"]) or logged_error:
+        if (completed.returncode or logged_error
+                or statuses not in (["completed"], ["no_interface_residues"], ["no_eligible_residues"])):
             raise RuntimeError(f"vdm_ligand Designer failed (exit {completed.returncode}). See {log}.")
-        placements = self._placement_rows(features, output, log)
+        if compact:
+            from astrolabe.mutators.vdm_ligand_manifest import read_placement_manifest
+            if not manifest.is_file():
+                raise RuntimeError(f"vdm_ligand Designer did not publish its placement manifest: {manifest}")
+            placements = read_placement_manifest(
+                manifest, features=features, groups=self.groups, log=log,
+                topology=_sidechain_elements, multi_site=self.multi_site, keep_identity=self.pocket_repairs,
+            )
+        else:
+            placements = self._placement_rows(features, output, log)
         if self.multi_site:
             return PlacementBank.write(output / "placements.sqlite", placements)
         return sorted(placements, key=lambda p: (p["ligand_rmsd"], -p["template_c_score"],
@@ -457,10 +506,18 @@ class VdmLigandMutator(Mutator):
         budget = self.n_mutations()  # resolve on the controller, never the worker
         identity = (features["parent_id"], features["oligomer"], features["sequence"],
                     str(features["structure"]), file_reference(features["structure"])["sha256"])
+        if self.placement_format == "manifest":
+            native_mask = [sorted(features["positions"].items()), sorted(features["excluded_aas"])]
+            identity += (hashlib.sha256(json.dumps(native_mask).encode()).hexdigest(),)
+        if self.pocket_repairs:
+            identity += (hashlib.sha256(features["custom_ccd"].encode()).hexdigest(),)
         binding = features.get("draw_binding")
 
         def factory(resources):
             pool, reused = self._geometry(features, identity)
+            if self.pocket_repairs:
+                from astrolabe.mutators.vdm_ligand_repairs import repair_draw_factory
+                return repair_draw_factory(pool, features, self.pair_library_path, budget, reused=reused)
             sampler = WeightedSites(pool.placements, features["positions"].keys(), features["excluded_aas"])
             resources.callback(sampler.close)
             cap = min(budget, len(sampler.sites))
@@ -557,7 +614,9 @@ class VdmLigandMutator(Mutator):
 
     def _state_identity(self, binding):
         return {"binding": binding, "database": str(self.database_path), "groups": self.groups,
-                "designer": str(self.repo_path), "multi_site": self.multi_site}
+                "designer": str(self.repo_path), "multi_site": self.multi_site,
+                "placement_format": self.placement_format, "pocket_repairs": self.pocket_repairs,
+                "pair_library": self.pair_library_reference}
 
     def snapshot_state(self, *, binding):
         pool = self.combination_pool
@@ -602,7 +661,7 @@ class VdmLigandMutator(Mutator):
         manager = runtime_ctx.design_state.segment_manager if mutation_manager is None else mutation_manager
         if self.multi_site:
             features, pool, designed, selected, telemetry = mutation_output
-            placements = [row[0] for row in selected]
+            placements = [row[0] for row in selected if row[0]["from"] != row[0]["to"]]
             suffix = ".pdb" if pool.source.suffix.lower() == ".pdb" else ".cif"
             preview_dir = Path(runtime_ctx.runtime_resources.out_dir) / "structures" / "vdm_ligand"
             preview_dir.mkdir(parents=True, exist_ok=True)
@@ -617,6 +676,7 @@ class VdmLigandMutator(Mutator):
                 "step": int(runtime_ctx.current_run_state.step), "mutation_count": len(placements),
                 "receptor_chain": features["receptor_chain"], "ligand_chain": features["ligand_chain"],
                 "ligand_ccd": features["ligand_ccd"], "placements": placements, **telemetry,
+                "placed_rotamers": [row[0] for row in selected],
             }
             logger.info("vdm_ligand proposal %s", json.dumps(self.last_mutation_telemetry, allow_nan=False))
             return {"vdm_ligand": self.last_mutation_telemetry}
@@ -664,7 +724,7 @@ def propose_ligand_batch(request):
     receptor = features["receptor"]
     ligand = features["ligand_chain"]
     placed = tuple(PlacedResidue(receptor, chain, row["position"], row["residue_number"], "", row["to"])
-                   for row in telemetry["placements"])
+                   for row in telemetry.get("placed_rotamers", telemetry["placements"]))
     observed, _, _ = _structure_sequences(
         path, fixed_ccd_chains={ligand: features["ligand_ccd"]},
         fixed_ccd_atoms={ligand: {atom for group in mutator.groups.values() for atom in group["lgd_sel"]}},

@@ -1,0 +1,91 @@
+# Target-driven vdM pocket proposals
+
+The existing `vdm_ligand` Mutator consumes ligand-CG placements and, when explicitly
+enabled, natural protein-pair motifs and parent-observed rotamers. Trial remains
+the owner of the sequence budget, RNG seed, acceptance and Evaluator dispatch.
+The target graph proposes a complete local geometry; its support labels are not
+RF3 results or proof that a buried-unsatisfied atom was repaired.
+
+## Configuration and ownership
+
+Start from the existing `examples/06_tmp15_vdm.overlay.yaml`. The indexed Designer
+requires its native `--placement_manifest`, `--mutable_sites_json` and
+`--index_cache` options. Add the following settings to the selected vdM alias:
+
+```yaml
+placement_format: manifest
+index_cache: ${oc.env:VDM_INDEX_CACHE}
+pocket_repairs: true
+pair_library_path: ${oc.env:VDM_PAIR_LIBRARY}
+fallback_to_all_mutable_if_selector_empty: false
+map_sequence_positions_to_pdb_residues: true
+```
+
+`pocket_repairs` additionally requires `multi_site: true`, an explicit natural
+pair library and the active custom ligand CCD. `placement_format: pdb` and
+`pocket_repairs: false` retain the earlier ligand-only intake. An empty selector
+never expands the mutation mask. The live stage budget counts changed sequence
+positions; KEEP and same-identity repacking consume no sequence edit.
+
+Startup checks the selected modes and required native Designer capabilities
+before model dispatch. The two selector compatibility flags have the fixed
+semantics shown above; unsupported values fail rather than changing numbering
+or widening the mask. Source admission permits this multi-site adapter to consume
+an explicitly bound covalent complex, checks the ligand CCD and the original
+mmCIF connection table, and rejects malformed or inconsistent connections.
+
+| Owner | Responsibility |
+|---|---|
+| Designer `indexed_cg_search` | Masked, exact CG range queries over static, mmap-backed source indices |
+| `vdm_ligand_manifest` / `vdm_ligand_bank` | Validate source, mask, atom topology and parent identity; store compact geometry and stable sampling order |
+| `pocket_chemistry` / `pocket_targets` | Atom-resolved bound-complex chemistry, directional H bonds, SASA and cavity diagnostics |
+| `pocket_repairs` / `pocket_node_geometry` / `pocket_pair_index` | Natural local nodes, conservative target queries, fixed collision checks and explicit partner obligations |
+| `pocket_repair_search` | Sparse compatibility, arc consistency and forward checking within the current edit budget |
+| `vdm_ligand_repairs` | Bind the diagnostic and repair inventory to the existing frozen-parent pool |
+| Existing Trial supply and recovery owners | Bounded prefetch, parent invalidation, dispatched-sequence deduplication and accepted-state transitions |
+
+## State and search boundaries
+
+Static CG indices are keyed by source metadata and atom correspondence, so a new
+parent can reuse them. A parent placement bank is still coordinate-dependent.
+Manifest-mode parent identity also includes the actual mutation mask and excluded
+identities; repair mode adds the explicit CCD and pair-library reference.
+
+The graph retains distinct rotamers of one sequence until it compares local
+target coverage and occupied original void voxels. It then deduplicates by
+sequence before RF3. Conditional collisions with an old mutable sidechain require
+a compatible replacement at that site. Fixed backbone, ligand and protected
+covalent endpoints remain hard constraints. A required partner cannot be the
+node itself; one rotamer may support several ligand/protein relationships.
+
+Search uses at most 8,192 visited assignments per draw. Hitting this work bound
+reports `vdm_ligand_sampling_limit`, not exhaustion. A complete search with no
+unseen supported sequence reports `vdm_ligand_repair_space_exhausted`; a graph
+without supported targets reports `vdm_ligand_no_eligible_repairs`. These outcomes
+are registered proposal rejections and never create an Evaluator score. Native
+ligand C_score remains a sampling heuristic; motifs without that score use
+uniform weight. No local support metric replaces the configured acceptance loss.
+
+## Diagnostic interpretation and validation
+
+`astrolabe design pocket-diagnose` and `astrolabe design pocket-repair` are the
+public diagnostic entries. A repair can form a new H bond, remove an old polar
+atom, lose an old partner or change cavity volume; these are separate outcomes.
+Idealized hydrogen positions and assumed protonation are reported explicitly.
+Surface polar atoms are not automatically called BUNs. Water/membrane exposure
+requires a verified membrane frame; absent that frame, open space stays unknown.
+
+The complete candidate preview and every valid RF3 sample must be diagnosed
+independently. Preserve the original evaluator seed, recycles, sample count,
+diffusion steps, CCD, covalent endpoints and acceptance settings during a paired
+comparison. Report valid sample denominators, candidate limits and rejected
+draws. Runtime validation additionally records cold pool creation, same-parent
+draws, new-parent rebuilds and time when an available Evaluator has no candidate.
+
+`tests/test_pocket_repair_search.py` covers exact partner obligations, shared
+centres, reciprocal replacement, KEEP budgets, 3–4-site composition, collision
+rejection, sequence deduplication and deterministic reconstruction. These are
+labelled geometric controls. `verification/trial/ligand-vdm/01_replay.py` exercises
+the actual Trial with a delayed synthetic source, including parent changes and
+cut/resume; it is neither COMBS nor an RF3 performance measurement. Real TMP15
+and TY3 evidence belongs to the task's recorded run, input and source manifests.
