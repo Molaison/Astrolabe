@@ -24,7 +24,9 @@ def _chemical_context(pool, features):
 
 def _ligand_placements(bank):
     with closing(bank.connect()) as connection:
-        for (atoms,) in connection.execute("SELECT atoms FROM placements ORDER BY pos,path"):
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(placements)")}
+        order = "pos,sampling_key,path" if "sampling_key" in columns else "pos,path"
+        for (atoms,) in connection.execute("SELECT atoms FROM placements ORDER BY " + order):
             placement, names, coords, _ = json.loads(atoms)
             placement = {**placement, "residue_type": placement["to"]}
             yield dict(placement=placement, atom_names=names, coordinates=coords)
