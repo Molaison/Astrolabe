@@ -43,4 +43,5 @@ def preserve_fixed_target_homology(cfg, protomer):
     protomer._homology={k:raw.get(k) for k in ['unpairedMsa','pairedMsa']}
     protomer._homology['templates']=templates
     # The public property otherwise remasks/reformats every new sequence value.
+    protomer._candidate_homology = protomer._homology
     protomer._homology_seq=protomer.sequence

@@ -713,18 +713,20 @@ class Protomer:
                 raise ValueError("preserveA3m chain must remain fixed")
             return self._homology
         if getattr(self, "_homology_seq", None) == seq:
-            return self._homology
+            return getattr(self, "_candidate_homology", self._homology)
 
         retained_msa_positions = (
             (~self.mutable_mask).nonzero()[0].tolist()
             if self._mask_mutable_msa
             else list(range(len(seq)))
         )
+        # A candidate-specific query row is not a change to the declared system.
+        candidate_homology = self._homology.copy()
         for key in ("unpairedMsa", "pairedMsa"):
             msa_string = self._homology.get(key, None)
             if not isinstance(msa_string, str) or msa_string.strip() == "":
                 continue
-            self._homology[key] = mask_msa_fixpos(
+            candidate_homology[key] = mask_msa_fixpos(
                 seq,
                 retained_msa_positions,
                 msa_string,
@@ -732,7 +734,8 @@ class Protomer:
             )
 
         self._homology_seq = seq
-        return self._homology
+        self._candidate_homology = candidate_homology
+        return candidate_homology
 
     @property
     def length(self) -> int:
