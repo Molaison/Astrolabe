@@ -23,6 +23,28 @@ speedup. See the [registry/preset inventory and method boundaries](thirdparty_to
 them. An individual cached wheel or an installed site environment is **not** a
 complete new installation. No new full AF3 database download is part of setup.
 
+**Previous decisions, not a new equivalence definition.** Arena 224,
+[slot 39 alternatives](/xcf26/zpzeng/practice_arena/224_astrolabe_architecture_handoff/inputs/001_execution_architecture/01_shared_contracts/39_score_kernel_optimization/01_alternatives.md)
+compared CCP4 SC and TMol against the actual Rosetta definitions. The
+[accepted slot 39 implementation](/xcf26/zpzeng/practice_arena/224_astrolabe_architecture_handoff/publish/001_execution_architecture/01_shared_contracts/39_score_kernel_optimization/README.md)
+retained Rosetta LJ radii and molecular surfaces; it accelerated SC neighbour
+search with SciPy and optimized native BUNS. The historical 4.710 → 2.095 s
+(2.248×) refers to **hot Score on 13 inputs, still using Rosetta**. It is not
+a PyRosetta-free implementation. Among 35 benchmark presets examined this
+turn, 22 planned a Pose dependency (12 selected protomer SC), 12 were already
+Pose-free, one lacked required binding inputs. A paper all-atom Rg changed
+from 2.624521 to 2.430640 Å when the Pose route adding atoms was disabled:
+old physical definitions/thresholds are not anonymously switched to a proxy.
+
+`183a6f7a` qualified grouped/ROI standard-protein Cα centroid distances with
+exact per-input agreement and 4.01× CPU component throughput, and separately
+named `biotite_interface_delta_sasa`. This area is not SC or CMS. The
+[method matrix, input bindings and actual CLI comparisons](thirdparty_tool_replace_rosetta.md#roi-sasa-qualification)
+record the disjoint scopes. `e9b1fc00` supplies a
+[Pose-free structural example](../examples/07_fixed_protein_centroids.yaml)
+and makes its Gemmi requirement visible. No benchmark preset was counted as
+newly migrated merely because it already ran without Rosetta.
+
 ### First paired GPU measurements (f102, RTX 3090, existing installations)
 
 Each arrow is baseline → candidate on the **same physical card** for the same
