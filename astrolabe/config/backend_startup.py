@@ -226,7 +226,7 @@ def _validate_common_options(family, kind, cfg, root, *, allow_unresolved=False)
     elif family == 'mutator':
         normalized = str(kind).lower()
         if normalized == 'vdm_ligand':
-            for field in ('multi_site', 'pocket_repairs',
+            for field in ('multi_site', 'pocket_repairs', 'local_first',
                           'fallback_to_all_mutable_if_selector_empty',
                           'map_sequence_positions_to_pdb_residues'):
                 boolean(field)
@@ -860,6 +860,8 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                                                   and '${' in selected):
                     fail(field, f'vdm_ligand requires {str(fixed).lower()}')
             repairs = value('pocket_repairs') is True
+            if value('local_first') is True and not repairs:
+                fail('local_first', 'requires pocket_repairs=true')
             if repairs or value('pair_library_path') not in _MISSING:
                 asset('pair_library_path', required=repairs)
             if repairs and (value('multi_site') is not True or value('placement_format') != 'manifest'):

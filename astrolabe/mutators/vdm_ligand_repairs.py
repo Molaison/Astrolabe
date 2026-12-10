@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from contextlib import closing
+from dataclasses import replace
+
 import json
 import time
 
+from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.mutators.pocket_repair_search import RepairGraph
 
 
@@ -73,24 +76,64 @@ def prepare_repair_graph(pool, features, library_path, *, index_cache=None, scan
     return pool.repair_graph
 
 
-def repair_draw_factory(pool, features, library_path, budget, *, reused, index_cache=None, scan_workers=None):
+def needs_local_head(identity, pool, retained, reservations):
+    """Match _geometry's sequence-history scope, including durable replay."""
+    if reservations:
+        return False
+    if pool is not None and pool.identity[1:4] == identity[:3] and pool.seen:
+        return False
+    return not (retained and tuple(retained["identity"][:3]) == identity[:3] and retained["seen"])
+
+
+def repair_draw_factory(pool, features, library_path, budget, *, reused, index_cache=None,
+                        scan_workers=None, local_head=False):
+    if local_head:
+        # Share the immutable bank and clash memo, never cache the prefix as a
+        # complete graph. Only the controller commits sequences to pool.seen.
+        prefix = replace(pool, repair_graph=None, repair_metadata={},
+                         build_seconds=0. if reused else pool.build_seconds)
+        draw_local = repair_draw_factory(prefix, features, None, budget, reused=False,
+                                         index_cache=index_cache, scan_workers=scan_workers)
+
+        def first(seed):
+            start = time.perf_counter()
+            try:
+                _, sequence, selected, metadata = draw_local(seed)
+            except ProposalInfeasible as exc:
+                # Only a proven empty local domain may fall through. An attempt
+                # limit or transport error never authorizes a hidden redraw.
+                if exc.reason not in {"vdm_ligand_no_eligible_repairs", "vdm_ligand_repair_space_exhausted"}:
+                    raise
+                elapsed = time.perf_counter() - start
+                full = repair_draw_factory(pool, features, library_path, budget,
+                                           reused=reused, index_cache=index_cache, scan_workers=scan_workers)
+                _, sequence, selected, metadata = full(seed)
+                metadata.update(local_empty_reason=exc.reason, local_prefix_seconds=elapsed,
+                                local_preparation_seconds=prefix.repair_metadata["repair_preparation_seconds"])
+            return pool, sequence, selected, metadata
+        return first
+
+    new_graph = pool.repair_graph is None
     graph = prepare_repair_graph(pool, features, library_path, index_cache=index_cache, scan_workers=scan_workers)
     # Speculative reservations stay on this worker until controller dispatch.
     seen = set(pool.seen) | set(features.get("batch_reservations") or ())
 
     def draw(seed):
-        nonlocal reused
+        nonlocal reused, new_graph
         started = time.perf_counter()
         choice = graph.draw(seed, budget=budget, seen=seen)
         seen.add(choice.sequence)
         telemetry = {
-            "geometry": "reused" if reused else "built",
-            "geometry_seconds": 0. if reused else pool.build_seconds,
+            "repair_scope": "local" if library_path is None else "full",
+            "geometry": "built" if not reused or new_graph else "reused",
+            "geometry_seconds": (pool.build_seconds if not reused else
+                                 pool.repair_metadata["repair_preparation_seconds"] if new_graph else 0.),
             "draw_seconds": time.perf_counter() - started, "draw_seed": seed,
             "parent_id": features["parent_id"], "source_structure": str(pool.source),
             "placement_bank": str(pool.placements.path), **pool.repair_metadata, **choice.telemetry,
             "target_geometry_status": "proposal support; full preview and RF3 per-sample diagnosis required",
         }
         reused = True
+        new_graph = False
         return pool, choice.sequence, choice.selected, telemetry
     return draw

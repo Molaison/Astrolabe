@@ -130,3 +130,25 @@ waits on rejected draws. `rejected_wait_ns` is the subset for those draws.
 `rejected_draws` and `rejected_empty_draws` count them separately from
 `evaluator_request_slots`. A run can end with no dispatchable proposal. Its
 final waiting time is persisted even when every remaining draw is rejected.
+
+## Optional local-first scheduling
+
+Set `local_first: true` on a `pocket_repairs: true` alias to make the first
+candidate of each new parent available before the full natural-pair scan.
+The default is false. This changes proposal order and can change which
+sequences reach the Evaluator. Keep the two protocols separate in benchmarks.
+
+The first draw uses the full masked ligand-CG results, parent-derived local
+rotamers, depolarization and the same compatibility search. Its claim window
+ends at that draw. A subsequent request on the same parent uses the complete
+pair graph and excludes dispatched or reserved sequences. A parent accepted
+on its first proposal need not build a pair graph. Later full draws retain the
+normal bounded prefetch window. This policy does not remove the cost of the
+first complete scan when a parent persists.
+
+Only a proven empty local space permits a full lookup with the original
+seed and budget. An attempt limit remains an explicit rejection. Neither an
+unknown request nor an unavailable producer authorizes a replacement draw.
+Telemetry records `repair_scope` (local or full) and a reason when the
+local set was exhausted. Only the complete graph is retained in a parent
+pool. Sequence history and the configured policy travel with checkpoints.

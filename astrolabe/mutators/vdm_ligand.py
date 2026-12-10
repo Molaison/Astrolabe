@@ -14,7 +14,7 @@ import time
 import uuid
 from collections import Counter, OrderedDict
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import StringIO
 from itertools import combinations
 from pathlib import Path
@@ -213,7 +213,7 @@ class VdmLigandMutator(Mutator):
                  binder_chain=None, ligand_chain=None, scan_workers=None,
                  placement_format="pdb", index_cache=None, pocket_repairs=False,
                  pair_library_path=None, fallback_to_all_mutable_if_selector_empty=False,
-                 map_sequence_positions_to_pdb_residues=True):
+                 map_sequence_positions_to_pdb_residues=True, local_first=False):
         if type(multi_site) is not bool:
             raise ValueError("vdm_ligand.multi_site must be a boolean.")
         if fallback_to_all_mutable_if_selector_empty is not False:
@@ -242,6 +242,9 @@ class VdmLigandMutator(Mutator):
                             else self.output_dir / "static-index")
         if type(pocket_repairs) is not bool:
             raise ValueError("vdm_ligand.pocket_repairs must be a boolean.")
+        if type(local_first) is not bool or (local_first and not pocket_repairs):
+            raise ValueError("local_first must be boolean and requires pocket_repairs=true")
+        self.local_first = local_first
         self.pocket_repairs = pocket_repairs
         self.pair_library_path = (Path(pair_library_path).expanduser().resolve(strict=True)
                                   if pair_library_path is not None else None)
@@ -531,6 +534,15 @@ class VdmLigandMutator(Mutator):
         if self.pocket_repairs:
             identity += (hashlib.sha256(features["custom_ccd"].encode()).hexdigest(),)
         binding = features.get("draw_binding")
+        local_head = False
+        if self.local_first:
+            from astrolabe.mutators.vdm_ligand_repairs import needs_local_head
+            local_head = needs_local_head(identity, self.combination_pool, self._retained,
+                                          features.get("batch_reservations"))
+            if binding is not None and local_head:
+                # Do not start a long speculative suffix that must be joined
+                # when this head changes the parent or consumes the last step.
+                binding = replace(binding, stop=min(binding.stop, binding.step + 1))
 
         def factory(resources):
             pool, reused = self._geometry(features, identity)
@@ -538,7 +550,7 @@ class VdmLigandMutator(Mutator):
                 from astrolabe.mutators.vdm_ligand_repairs import repair_draw_factory
                 return repair_draw_factory(pool, features, self.pair_library_path, budget,
                                            reused=reused, index_cache=self.index_cache / "pairs",
-                                           scan_workers=self.scan_workers)
+                                           scan_workers=self.scan_workers, local_head=local_head)
             sampler = WeightedSites(pool.placements, features["positions"].keys(), features["excluded_aas"])
             resources.callback(sampler.close)
             cap = min(budget, len(sampler.sites))
@@ -600,6 +612,8 @@ class VdmLigandMutator(Mutator):
                 result = factory(resources)(features["proposal_seed"])
         else:
             key = (identity, budget, tuple(features["positions"].items()), features["excluded_aas"])
+            if local_head:
+                key += ("local-head", binding.step)
             if warm_only:
                 binding.window.warm(binding, key=key, factory=factory, directory=self.output_dir)
                 return
@@ -637,6 +651,7 @@ class VdmLigandMutator(Mutator):
         return {"binding": binding, "database": str(self.database_path), "groups": self.groups,
                 "designer": str(self.repo_path), "multi_site": self.multi_site,
                 "placement_format": self.placement_format, "pocket_repairs": self.pocket_repairs,
+                **({"local_first": True} if self.local_first else {}),
                 "pair_library": self.pair_library_reference}
 
     def snapshot_state(self, *, binding):

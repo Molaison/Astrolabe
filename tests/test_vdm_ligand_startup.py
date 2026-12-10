@@ -15,6 +15,13 @@ def errors(settings):
 
 
 class VdmStartupControls(unittest.TestCase):
+    def test_local_head_requires_repair_and_explicit_boolean(self):
+        self.assertTrue(errors(options(local_first=True)))
+        valid = options(pocket_repairs=True, multi_site=True, placement_format='manifest',
+                        pair_library_path='/pairs.json', local_first=True)
+        self.assertFalse(errors(valid))
+        self.assertTrue(errors(dict(valid, local_first="true")))
+
     def test_legacy_and_indexed_inputs_have_explicit_mask_semantics(self):
         for settings in (options(), options(multi_site=True, placement_format='manifest',
                          fallback_to_all_mutable_if_selector_empty=False,
