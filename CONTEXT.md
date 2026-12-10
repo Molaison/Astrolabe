@@ -32,6 +32,12 @@ into local `main`; task `Astrolabe-5nt` remains blocked on GPU acceptance.
 The source branch is retained as merged. The existing SIF was built from
 `7bf9fa4d`; this integration does not rebuild it with the later validator fix.
 
+The later **cached deployment** qualification exercised this 7bf9fa4d SIF in
+two new prefixes on f102 GPU1, four native structures per prefix. This does
+not reclassify the earlier GPU0 attempts or any historical unknown. The
+[installation receipt](verification/installation/01_qualified_setup.md)
+separates the image route, public dependency cache and remaining license gates.
+
 ## Key Decisions And Reasons
 
 The complete setup must **never download the full AF3 sequence databases**.

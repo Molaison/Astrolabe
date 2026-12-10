@@ -253,3 +253,20 @@ site 参数解析和父方的 `package_metadata.py` 未改。在本包分支上�
   父方原始失败保留在 `/tmp/zpzeng/astrolabe-qualification.RxYrQH6C/short-af3-install.log`。
   架构棘轮运行于非 ESM 的 CPython 3.12，exit 0，零回退，未修改 ceiling。
   本次验收不含 GPU 推理、训练、性能比较或 ESMFold/OpenDDE 许可；不将先前的科学结果算作本次运行。
+
+**正式 checkout 的最后复核。** 首次从有既有科学 runtime profile 的本地
+`main` 启动时，旧 launcher 把宿主 setup 错送入容器，容器看不到站点文件。
+失败发生在建根前，保留 `main-af3-install.log`。修复 `b6d9f6ec` 后，仅
+`--cached-site` / `--runner-backend cached-host` 的配置命令走宿主；
+普通 `run` 仍遵守原 profile。以相同裸 shell（不设 `ASTROLABE_PY`，
+禁网络包来源）从真实仓库执行：
+
+```bash
+./scripts/astrolabe setup --cached-site "$HOME/scientific-tool-runtimes/verification/astrolabe-qualified-setup-1210/01_cached_site.json" --software alphafold3 --root "$HOME/scientific-tool-runtimes/verification/astrolabe-qualified-setup-1210/main-af3" --offline --download-budget-bytes 0 --no-activate-checkout
+```
+
+**exit 0，39.13 s，新增包体 0 B。** 新根 `bin/astrolabe run --help` 在
+checkout 外成功。同一主线的三后端预算预检只有两个许可阻塞，未创建完整根；
+不给非宿主命令配置有效 runtime profile 仍明确失败。旧半成品前缀用修复版重开
+也已完成（32.52 s，无重下载）。命令、错误和回执：
+`/tmp/zpzeng/astrolabe-qualification.RxYrQH6C/{main-af3-install.log,main-host-af3-install.log,main-host-af3-time.txt,main-trio-preflight.json,short-af3-resumed.log}`。
