@@ -2,17 +2,18 @@
 from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 import os
-from pathlib import Path
 import socket
 import sqlite3
 import time
 import uuid
 
+from astrolabe.design.retention import PersistenceLayout
+
 _ACTIVE = ContextVar("evaluator_attempt", default=None)
 
 
 def _path(output):
-    return Path(output) / ".trajectory" / "evaluators.sqlite"
+    return PersistenceLayout.for_output(output).trajectory_root / "evaluators.sqlite"
 
 
 def record(output, attempt, evaluation, stage, handle, status, *, pid=None, error=None):
