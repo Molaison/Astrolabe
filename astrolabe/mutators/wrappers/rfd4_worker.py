@@ -1,7 +1,9 @@
 """Private RFD4 boundary. CPU preparation never constructs a Proteina model."""
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import importlib.metadata
 import json
 import os
@@ -58,28 +60,87 @@ def _compose(settings, *, inputs="<ANNOTATED_INPUT>", out_dir="<REQUEST_OUTPUT>"
     return cfg
 
 
-def environment_identity(settings):
-    """Metadata, actual dependency files, and resolved Hydra config without Torch import."""
-    from omegaconf import OmegaConf
-    distributions = []
-    files = set()
+def _scientific_dependency(path):
+    name = os.path.basename(path)
+    return (name.endswith((".py", ".pth")) or ".so" in name
+            or name in {"METADATA", "RECORD", "direct_url.json"})
+
+
+def environment_layout(settings):
+    """Rediscover native distributions. Transfer their file names only when membership changes."""
+    wheels, other_paths, versions, signatures = [], set(), [], []
     for dist in importlib.metadata.distributions():
-        name = dist.metadata.get("Name", "")
-        distributions.append([name, dist.version])
-        for entry in dist.files or ():
-            path = Path(dist.locate_file(entry)).absolute()
-            if (path.suffix in {".py", ".pth"} or ".so" in path.name
-                    or path.name in {"METADATA", "RECORD", "direct_url.json"}):
-                files.add(str(path))
+        base = str(Path(dist.locate_file("")).absolute())
+        record = dist.read_text("RECORD") if sys.version_info >= (3, 12) else None
+        metadata = dist.read_text("METADATA") if record is not None else None
+        if metadata is not None:
+            wheels.append((dist, base, record))
+            signatures.append([base, hashlib.sha256(record.encode()).hexdigest(),
+                               hashlib.sha256(metadata.encode()).hexdigest()])
+        else:
+            # Legacy eggs and older interpreters retain Distribution.files semantics.
+            info = dist.metadata
+            version = [info.get("Name", ""), info["Version"]]
+            versions.append(version)
+            members = sorted(str(dist.locate_file(entry).absolute()) for entry in dist.files or ()
+                             if _scientific_dependency(str(entry)))
+            other_paths.update(members)
+            signatures.append([base, version, members])
     lib = Path(sysconfig.get_config_var("LIBDIR") or "") / (sysconfig.get_config_var("LDLIBRARY") or "")
+    binaries = [str(Path(sys.executable).absolute())]
     if lib.is_file():
-        files.add(str(lib))
-    files.add(str(Path(sys.executable).absolute()))
-    return {"python": sys.version, "executable": sys.executable,
-            "platform": platform.platform(), "machine": platform.machine(),
-            "libc": list(platform.libc_ver()), "distributions": sorted(distributions),
-            "dependency_files": sorted(files), "sys_path": sys.path,
-            "effective_config": OmegaConf.to_container(_compose(settings), resolve=True)}
+        binaries.append(str(lib.absolute()))
+    key = hashlib.sha256(json.dumps([signatures, binaries]).encode()).hexdigest()
+    reply = {"key": key, "skip_missing": sys.version_info >= (3, 12),
+             "environment": {"python": sys.version, "executable": sys.executable,
+                             "platform": platform.platform(), "machine": platform.machine(),
+                             "libc": list(platform.libc_ver()), "sys_path": sys.path}}
+    if key != settings.get("known_layout"):
+        paths = other_paths.union(binaries)
+        for dist, base, record in wheels:
+            info = dist.metadata
+            versions.append([info.get("Name", ""), info["Version"]])
+            paths.update(os.path.join(base, row[0]) for row in csv.reader(io.StringIO(record))
+                         if row and _scientific_dependency(row[0]))
+        reply.update(paths=sorted(paths), distributions=sorted(versions))
+    return reply
+
+
+def dependency_stamps(paths, skip_missing):
+    dependencies = {}
+    for path in paths:
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:
+            if not skip_missing:
+                raise
+            continue  # Distribution.files on 3.12+ omits missing RECORD entries.
+        dependencies[path] = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    return dependencies
+
+
+def create_config_handler(settings):
+    """Use the same import path as the offline probe inside a CPU-only owner."""
+    sys.path[:] = settings["sys_path"]
+    from omegaconf import OmegaConf
+
+    def resolve(request):
+        for name, value in request.get("repeat_env", {}).items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        return OmegaConf.to_container(_compose(request), resolve=True)
+
+    return resolve
+
+
+def environment_identity(settings):
+    layout = environment_layout({})
+    inventory = dict(layout["environment"], distributions=layout["distributions"])
+    inventory["dependency_files"] = sorted(dependency_stamps(layout["paths"], layout["skip_missing"]))
+    inventory["effective_config"] = create_config_handler(inventory)(settings)
+    return inventory
 
 
 def _check_declared_stereo(block, ligand_codes, custom_block=None):
@@ -980,6 +1041,6 @@ def create_handler(settings):
 if __name__ == "__main__":
     payload = json.load(sys.stdin)
     operation = sys.argv[1]
-    result = {"identity": environment_identity, "prepare": prepare, "validate": validate,
+    result = {"identity": environment_identity, "layout": environment_layout, "prepare": prepare, "validate": validate,
               "interaction_metrics": interaction_metrics}[operation](payload)
     print("RFD4_RESULT=" + json.dumps(result, sort_keys=True, allow_nan=False))
