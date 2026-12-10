@@ -205,7 +205,7 @@ def mutation_sequence_view(manager, *, parent_sequences=None, occupied=()):
                 if not mask[position] or position in modified:
                     protected.add((canonical, position - span.start))
         saved.append((proto, proto._locked_positions.copy(), {
-            key: proto.__dict__[key] for key in ("_mutable_mask", "_homology_seq") if key in proto.__dict__
+            key: proto.__dict__[key] for key in ("_mutable_mask", "_homology_seq", "_candidate_homology") if key in proto.__dict__
         }, proto._homology.copy()))
     try:
         if parent_sequences is not None:
@@ -244,7 +244,7 @@ def mutation_sequence_view(manager, *, parent_sequences=None, occupied=()):
             proto._locked_positions = locks
             proto._homology.clear()
             proto._homology.update(homology)
-            for key in ("_mutable_mask", "_homology_seq"):
+            for key in ("_mutable_mask", "_homology_seq", "_candidate_homology"):
                 proto.__dict__.pop(key, None)
             proto.__dict__.update(cached)
 
