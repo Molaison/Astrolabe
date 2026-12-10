@@ -1,5 +1,14 @@
 # Evaluator 统一：未完成事项
 
+**2026-12-10 主线更新。** 下方以 12 月 5 日为起点的表是需求和当时的缺口，
+不是当前支持矩阵。普通轨迹和串行 refinement 已为指定的 ESMFold1 标量组及
+CPU 控制组验证限定引用、预期来源分母和成员失败传播；
+[已验收与仍拒绝的组合](../../verification/evaluator_unification/01_group_scalar_acceptance.md)按真实入口列出。
+队列容量不等于原生抽样数。普通 Beam 的 CPU 补位、可恢复的同父供给、共享注册表
+和无权重双 CUDA 端点分别有验收；不能拼接为所有模型都可并发且端到端提速。
+见[六包实施台账](../architecture_convergence.md#six-package-architecture-integration-2026-12-10)。
+
+
 本页登记以 `34f498b` 为起点的 Evaluator 统一改动留下的实现和验收缺口。已通过的原生 CPU 准备、AF3 归档重放、单卡单并发和 GPU 运行在[实施台账](08_evaluator_score_execution.md#实施验收)记录。它们不证明同卡多 worker、所有后端的权重前向或所有 Core 条件已经通过。后端支持与拒绝的现状见[逐后端矩阵](08_evaluator_score_execution.md#分后端支持拒绝和未验证)，这里不重复已经关闭的事项。
 
 <a id="beam-evaluator-open-work"></a>

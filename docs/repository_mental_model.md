@@ -54,7 +54,12 @@ Loss 注册项显式声明实际返回作用域：按复合物键返回的映射
 只对同父态完整方案的确定性拒绝累计；批次准备时冻结历史和权重，已准备
 的 draw 在恢复时沿用原游标。结构联合、多 alias 及原生执行中崩溃尚未验收。
 
-**Beam 评价流水线方向（2026-12-05，待实施）：**在既有 Search/Trial 和资源 owner 中，让不同候选的 CPU 准备、GPU 前向及 CPU Score 重叠；资源和后端资格允许时一张 GPU 可执行多个请求并及时补位。保持候选身份、预算、Beam 选择与 unknown 围栏；是否自动重试及次数仍待用户决定。源码缺口、各 owner 和验收条件见[待解决清单](development/10_evaluator_unification_remaining.md#beam-evaluator-open-work)。
+**Beam 评价流水线方向（2026-12-05 提出，部分已实现）：**在既有 Search/Trial 和资源 owner 中，让不同候选的 CPU 准备、GPU 前向及 CPU Score 重叠；资源和后端资格允许时一张 GPU 可执行多个请求并及时补位。保持候选身份、预算、Beam 选择与 unknown 围栏；是否自动重试及次数仍待用户决定。源码缺口、各 owner 和验收条件见[待解决清单](development/10_evaluator_unification_remaining.md#beam-evaluator-open-work)。
+普通 Beam 的冷热恢复、同父候选的有界供给和双端点 CUDA 租约已有分开实测。
+队列上限只约束存留及在途工作，不改变原生每请求抽样数；
+组内各成员保留独立调用和来源，组只提交一次候选评价。
+[实施台账](architecture_convergence.md#six-package-architecture-integration-2026-12-10)
+区分上述资格和仍未验证的模型/执行组合。
 
 BioEmu2 的 daemon 共享声明与冷启动接线已沿真实 configured Beam 验证一个 root
 及两个不同子候选。三次评价均用 repeat seed 17；在一次合成控制中观察到后续

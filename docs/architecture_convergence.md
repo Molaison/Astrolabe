@@ -77,6 +77,26 @@ A2/A3/A6/B3/B4/C6/D6/F5/G3 PASS only for these controls.
 The first optional run on the host lacked the daemon Torch dependency; the
 SIF attempt is the same control, not an additional outcome.
 
+**GPU and failure boundaries.** `9bce2330` qualified a weight-free PyTorch
+private-kernel control (two daemon processes) on f102 RTX 3090 GPU0, no-wait.
+Two concurrent infer leases returned 52 and 56 with device synchronization,
+separate tokens and no change to default CUDA RNG. An extra MiB beyond the
+1,664 MiB broker envelope was denied. A client disconnect left the lease
+with the executing owner. An error after CUDA enqueue but before sync fenced
+both leases; detach did not free them; owner termination released resources
+without changing the unknown scientific outcome. C3/C7 PASS for this control
+only, not permission to enable AF3 or evidence of GPU throughput. Exact
+invocations and lease events:
+`/tmp/zpzeng/arch-remaining-native-1210-evidence/24_cuda_acceptance.tsv`.
+
+`c0ccb6a9` distinguishes a confirmed required-member error from loss of
+the prediction receipt after model calls. The former yields failed, the
+latter stays unknown. No inferred terminal result or automatic resend.
+See the F5/G3 section of the linked group record. On the integrated code,
+the reference CPU-only profiling task (seed 17, same SIF as the baseline)
+produced the same three score, sequence and decision rows as `ae871673`
+(`/tmp/zpzeng/arch-remaining-evidence-1210/{baseline,integrated}/profiling_cpu/001_run/scores.csv`).
+
 ## Configured refinement retention, Beam refill and evaluator handles (2026-12-10)
 
 **Scope.** f102 CPU only; real local-source `python -m astrolabe --config-dir "$PWD/config" run --task beam_refinement --no-chdir`, seed 17, no GPU/Slurm submission. The old serial baseline was extracted with `git archive 257482d5 -- astrolabe config run.py scripts/astrolabe`; no other worktree was used. The two-slot timing control used the same modified code on both sides, restoring only the old zero-ready predicate. Historical production runs were not resumed or reclassified.
