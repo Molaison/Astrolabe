@@ -113,6 +113,8 @@ class ConditionPlan:
     fixed_sidechain: tuple[ResidueRef, ...] = ()
     conditions: tuple[NativeCondition, ...] = ()
     movable_ligand_atoms: tuple[AtomRef, ...] = ()
+    # None disables conditioning. An empty CCD document uses the native component library.
+    conformer_ccd: str | None = None
 
     @property
     def mutable_sites(self):
@@ -166,6 +168,8 @@ class GenerationRequest:
             if self.mode != "inverse_folding" or ResidueRef(anchor.chain, anchor.position) in self.plan.mutable_sites:
                 raise ValueError("Covalent anchor requires inverse_folding with protected sequence")
         mobile = self.plan.movable_ligand_atoms
+        if self.plan.conformer_ccd is not None and (not mobile or not isinstance(self.plan.conformer_ccd, str)):
+            raise ValueError("CCD conformer conditioning requires movable ligand atoms and a CCD document")
         if mobile:
             ligand_chains = {c.chain for c in self.chains if c.kind == "ligand"}
             if (self.mode != "inverse_folding" or self.plan.fixed_backbone is None or len(set(mobile)) != len(mobile)

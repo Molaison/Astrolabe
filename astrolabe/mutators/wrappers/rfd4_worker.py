@@ -532,6 +532,9 @@ def _condition(arr, request):
     C_SEQ.set_annotation_from_ground_truth(arr, ~release_mask)
     C_CRD.set_annotation_from_ground_truth(arr, fixed_mask)
     C_IDX.set_annotation(arr, np.ones(len(arr), dtype=bool))
+    if request["plan"].get("conformer_ccd") is not None:
+        from astrolabe.mutators.wrappers.rfd4_ligand_worker import condition_on_ccd
+        condition_on_ccd(arr, sites, _mobile_ligand_atoms(request), request["plan"]["conformer_ccd"])
     hbond = C_HB.default_annotation(arr)
     seen = set()
     for condition in request["plan"]["hbonds"]:
@@ -821,7 +824,8 @@ def _inverse_model_class(base):
             if self.mobile_request is None:
                 return super().validation_step(batch, batch_idx, dataloader_idx)
             from astrolabe.mutators.wrappers.rfd4_ligand_worker import mobile_ligand_sampling
-            with mobile_ligand_sampling(self.fm, self.mobile_request):
+            mobile, conformer = self.mobile_request
+            with mobile_ligand_sampling(self.fm, mobile, conformer):
                 return super().validation_step(batch, batch_idx, dataloader_idx)
 
         def _process_single_sample_to_atom_array(self, coords, residue_type, padding_mask,
@@ -876,7 +880,7 @@ def _load(settings):
         covalent = payload["request"].get("topology") is not None
         mobile = _mobile_ligand_atoms(payload["request"])
         if mobile:
-            model.mobile_request = mobile
+            model.mobile_request = (mobile, payload["request"]["plan"].get("conformer_ccd") is not None)
         if covalent:
             model.covalent_request = payload["request"]
             model.covalent_features = None

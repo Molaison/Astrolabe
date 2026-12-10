@@ -835,7 +835,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                     from astrolabe.mutators.rfd4_selectors import validate_selectors
                     mode = validate_generation(generation)["mode"]
                     validate_selectors(cfg.get("fixed_backbone_selector"), cfg.get("fixed_sidechain_selector"),
-                                       cfg.get("conditions", ()), cfg.get("movable_ligand_selector"), mode)
+                                       cfg.get("conditions", ()), cfg.get("movable_ligand_selector"), mode, cfg.get("ligand_conformer"))
                     sequence_release_sites(mode, cfg.get("sequence_release"), cfg.get("binder_chains", ()),
                                            cfg.get("feedback"))
                 except (TypeError, ValueError) as error:

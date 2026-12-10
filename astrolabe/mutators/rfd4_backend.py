@@ -355,6 +355,8 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         data = path.read_bytes()
         record = asdict(request)
         record.pop("structure_path")
+        if request.plan.conformer_ccd is None:
+            record["plan"].pop("conformer_ccd")
         if not request.plan.movable_ligand_atoms:
             record["plan"].pop("movable_ligand_atoms")
         record.update(source_file="source" + suffix, source_sha256=hashlib.sha256(data).hexdigest())

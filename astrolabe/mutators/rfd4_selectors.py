@@ -8,7 +8,9 @@ from astrolabe.selectors.utils import select
 from .rfd4_types import AtomRef, NativeCondition, ResidueRef
 
 
-def validate_selectors(backbone, sidechain, conditions, movable_ligand=None, mode=None):
+def validate_selectors(backbone, sidechain, conditions, movable_ligand=None, mode=None, ligand_conformer=None):
+    if ligand_conformer is not None and (ligand_conformer != "ccd" or movable_ligand is None):
+        raise ValueError("ligand_conformer requires ccd and a movable_ligand_selector")
     if movable_ligand is not None and mode != "inverse_folding":
         raise ValueError("movable_ligand_selector requires generation.mode=inverse_folding")
     selectors = [s for s in (backbone, sidechain, movable_ligand) if s is not None]
