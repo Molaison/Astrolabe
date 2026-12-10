@@ -253,6 +253,19 @@ class DeclaredVdmSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "symmetry-related atoms"):
             self.preflight()
 
+    def test_unparsed_nonempty_connection_table_is_rejected(self):
+        # Gemmi returns zero connections when a required category column is absent.
+        # Those explicit but malformed records must not become declaration-only input.
+        for tag in ("id", "conn_type_id", "ptnr1_label_atom_id"):
+            with self.subTest(missing_tag=tag):
+                self.path = Path(self.tmp.name) / "source.pdb"
+                self.encoded_source()
+                text = self.path.read_text().replace(
+                    f"_struct_conn.{tag}\n", f"_struct_conn.missing_{tag}\n")
+                self.path.write_text(text)
+                with self.assertRaisesRegex(ValueError, "explicit unique identities"):
+                    self.preflight()
+
     def test_pdb_conect_remains_rejected_without_an_order_reader(self):
         text = self.path.read_text().replace("END\n", "CONECT    6    7\nEND\n")
         self.path.write_text(text)

@@ -226,13 +226,15 @@ def _encoded_bonds(path, structure, atoms):
     """Resolve mmCIF connection records through Gemmi's physical atom addresses."""
     import gemmi
 
-    if not structure.connections:
-        return None
     if structure.input_format != gemmi.CoorFormat.Mmcif:
-        raise ValueError("Encoded covalent topology is qualified only for explicit mmCIF connections")
+        if structure.connections:
+            raise ValueError("Encoded covalent topology is qualified only for explicit mmCIF connections")
+        return None
     block = gemmi.cif.read_file(str(path)).sole_block()
+    if not structure.connections and not len(block.find_mmcif_category("_struct_conn.")):
+        return None
     rows = list(block.find(["_struct_conn.id", "_struct_conn.conn_type_id", "_struct_conn.pdbx_value_order"]))
-    if len(rows) != len(structure.connections):
+    if not rows or len(rows) != len(structure.connections):
         raise ValueError("Encoded connections require explicit unique identities, types and bond orders")
     identifiers = set()
     for identifier, kind, order in rows:
