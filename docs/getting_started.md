@@ -464,6 +464,24 @@ read-only input paths must remain available. A receipt does not certify numerica
 equivalence or inference for an untested model. Do not invoke an incomplete root
 if a required check failed.
 
+To reuse the same cached site without a shell preamble, place the absolute
+filesystem locations in a JSON object. Allowed keys: `download_cache`, `sif`,
+`apptainer_bin`, `af3_weights`, `hf_source_cache`, `opendde_v2_assets`.
+Then a fresh install is one invocation, from inside or outside the checkout:
+
+```bash
+/path/to/Astrolabe/scripts/astrolabe setup --cached-site /path/to/site.json --root /path/to/new-root --download-budget-bytes 6442450944 --no-activate-checkout
+```
+
+`--cached-site` selects `cached-host` and defaults to the three native models.
+It cannot provide commands, consent, software selections, output roots or
+spending limits. Conflicting explicit paths are rejected. With a missing
+license this call stops rather than doing a partial three-model installation.
+Use `--preflight` to see the actual outstanding payloads and licenses; the
+operator can add the applicable `--accept-license` IDs to the install invocation
+only after accepting them. `--software alphafold3` explicitly installs just AF3.
+No full AF3 sequence databases are fetched or required.
+
 Without weight consent, prepare only the public third-party dependencies:
 `--runner-backend layered-host --software opendde-v2 --prepare-base opendde-v2-deps`
 or `--software esmfold2 --prepare-base esmfold2-release-deps` with the same cache,

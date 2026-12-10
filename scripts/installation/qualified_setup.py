@@ -103,8 +103,9 @@ def locked_wheel_inventory(base_inputs, repo, pip_sources, wheelhouse):
     from email.parser import BytesParser
     import re
     from zipfile import BadZipFile, ZipFile
-    from packaging.tags import compatible_tags, cpython_tags
-    from packaging.utils import canonicalize_name, parse_wheel_filename, InvalidWheelFilename
+    from installation.package_metadata import (
+        InvalidWheelFilename, canonicalize_name, compatible_tags, cpython_tags, parse_wheel_filename,
+    )
 
     locks = defaultdict(dict)
     tags = {}

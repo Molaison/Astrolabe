@@ -16,10 +16,9 @@ import time
 from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
-from packaging.markers import default_environment
-from packaging.requirements import Requirement
-from packaging.tags import compatible_tags, cpython_tags
-from packaging.utils import canonicalize_name, parse_wheel_filename
+from installation.package_metadata import (
+    Requirement, canonicalize_name, compatible_tags, cpython_tags, default_environment, parse_wheel_filename,
+)
 
 from astrolabe.config.software_catalog import af3_install_scope
 from astrolabe.utils.asset_download import download_url, sha256_file, validate_file

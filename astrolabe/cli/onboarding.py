@@ -793,14 +793,40 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
     return tuple(values)
 
 
+def _apply_cached_site(namespace: argparse.Namespace) -> None:
+    """Reuse installation locations, never prior consent, options, or commands."""
+    if not getattr(namespace, "cached_site", None):
+        return
+    if namespace.runner_backend not in (None, "cached-host"):
+        raise OnboardingError("--cached-site selects cached-host; conflicting --runner-backend")
+    path = Path(namespace.cached_site)
+    try:
+        locations = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise OnboardingError(f"Cannot read --cached-site {path}: {exc}") from exc
+    fields = {"download_cache", "sif", "apptainer_bin", "af3_weights",
+              "hf_source_cache", "opendde_v2_assets"}
+    if not isinstance(locations, dict) or not locations or locations.keys() - fields:
+        raise OnboardingError(f"--cached-site only accepts location keys: {', '.join(sorted(fields))}")
+    for field, value in locations.items():
+        if not isinstance(value, str) or not Path(value).is_absolute():
+            raise OnboardingError(f"--cached-site {field} must be an absolute path")
+        explicit = getattr(namespace, field)
+        if explicit is not None and explicit != value:
+            raise OnboardingError(f"--cached-site conflicts with --{field.replace('_', '-')}")
+        setattr(namespace, field, value)
+    namespace.runner_backend = "cached-host"
+
+
 def _cmd_setup(namespace: argparse.Namespace) -> int:
+    _apply_cached_site(namespace)
     backend = namespace.runner_backend or "apptainer"
     preview = namespace.dry_run or namespace.json or namespace.plan
     if backend not in ("layered-host", "cached-host") and any(getattr(namespace, key, None) for key in (
         "download_cache", "hf_source_cache", "opendde_v2_assets", "wheelhouse", "pip_source_cache",
         "offline", "preflight", "micromamba_archive", "af3_components_cif", "prepare_base", "download_budget_bytes", "cli_revision",
     )):
-        raise OnboardingError("Host cache, offline and batch preflight options require --runner-backend layered-host.")
+        raise OnboardingError("Host cache, offline and batch preflight options require layered-host or cached-host.")
     if namespace.overlay_layer and backend != "apptainer":
         raise OnboardingError("Overlay layers require --runner-backend apptainer.")
     if backend in ("layered-host", "cached-host"):
@@ -1029,6 +1055,8 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     setup_parser.add_argument("--skip-submodules", action="store_true")
     setup_parser.add_argument("--no-nv", action="store_true")
     setup_parser.add_argument("--force", action="store_true")
+    setup_parser.add_argument("--cached-site", metavar="JSON",
+                              help="Use cached-host with reusable absolute cache/image/asset locations only.")
     setup_parser.add_argument("--apptainer-bin")
     setup_parser.add_argument("--sif", help="Existing SIF path; normally pair with --skip-build.")
     setup_parser.add_argument("--from-sif", help="Extend an existing managed SIF rather than starting from the baseline image.")
