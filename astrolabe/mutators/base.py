@@ -364,12 +364,18 @@ def _mcmc_from_config(term_conf, mutator_conf, *, legacy_pore=False):
     return PoreBlockingSubstitutionMutator(**kwargs)
 
 
-def _public_init_options(mutator_cls) -> set[str]:
-    """Return public config option names accepted by a mutator class."""
-    supported: set[str] = set()
+def _internal_init_options(mutator_cls) -> set[str]:
+    """Return internal constructor parameter names forbidden in public config."""
     internal: set[str] = set()
     for cls in mutator_cls.__mro__:
         internal.update(getattr(cls, "_internal_init_params", ()))
+    return internal
+
+
+def _public_init_options(mutator_cls) -> set[str]:
+    """Return public config option names accepted by a mutator class."""
+    supported: set[str] = set()
+    internal = _internal_init_options(mutator_cls)
     for cls in mutator_cls.__mro__:
         parameters = inspect.signature(cls.__init__).parameters
         supported.update(
@@ -382,6 +388,24 @@ def _public_init_options(mutator_cls) -> set[str]:
             break
     supported.difference_update(internal)
     return supported
+
+
+def _reject_internal_mutator_options(
+    mutator_cls,
+    base_conf,
+    overrides,
+    *,
+    owner_name: str | None = None,
+) -> None:
+    """Reject internal mutator init parameters in merged public defaults + overrides."""
+    internal = _internal_init_options(mutator_cls)
+    merged_keys = set(overrides.keys())
+    if base_conf is not None:
+        merged_keys.update(base_conf.keys())
+    forbidden = merged_keys & internal
+    if forbidden:
+        name = owner_name or mutator_cls.__name__
+        raise ValueError(f"{name} does not support options {sorted(forbidden)}")
 
 
 def _validate_public_mutator_options(mutator_cls, kwargs, *, owner_name: str | None = None) -> None:
@@ -403,6 +427,7 @@ def _build_mpnn_mutator(
     from astrolabe.mutators.wrappers.ligandmpnn_run import LigandMPNN
 
     term_conf = dict(term_conf)
+    _reject_internal_mutator_options(mutator_cls, mutator_conf.LigandMPNN, term_conf)
     mode_value = term_conf.pop("execution_mode", None)
     entropy_cutoff = term_conf.pop("entropy_cutoff", None)
     runner_conf, mutator_kwargs = _merge_runner_conf(mutator_conf.LigandMPNN, term_conf)
@@ -572,6 +597,7 @@ def _build_proton_pottsmpnn_mutator(
 
     base_conf = mutator_conf.ProtonPottsMPNN
     term_overrides = dict(term_conf)
+    _reject_internal_mutator_options(ProtonPottsMPNNMutator, base_conf, term_overrides)
     term_criteria = term_overrides.pop("criteria", None)
     runner_conf, mutator_kwargs = _merge_runner_conf(base_conf, term_overrides)
     if term_criteria is not None:
@@ -610,6 +636,12 @@ def _build_dynamicmpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_resu
     from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
     from astrolabe.mutators.wrappers.dynamicmpnn_run import DynamicMPNNRunner
 
+    _reject_internal_mutator_options(
+        DynamicMPNNMutator,
+        mutator_conf.DynamicMPNN,
+        term_conf,
+        owner_name=DynamicMPNNMutator.__name__,
+    )
     runner_conf, mutator_kwargs = _merge_runner_conf(
         mutator_conf.DynamicMPNN, term_conf
     )
@@ -629,6 +661,7 @@ def _build_carbondesign_mutator(term_conf, *, alias, mutator_conf, raw_model_res
     from astrolabe.mutators.wrappers.carbondesign_runner import CarbonDesignRunner
 
     term_conf = dict(term_conf)
+    _reject_internal_mutator_options(CarbonDesignMutator, mutator_conf.CarbonDesign, term_conf)
     mode_value = term_conf.pop("execution_mode", None)
     runner_conf, mutator_kwargs = _merge_runner_conf(mutator_conf.CarbonDesign, term_conf)
     configured_mode = runner_conf.pop("execution_mode", None)
@@ -710,6 +743,7 @@ def _build_nampnn_mutator(term_conf, *, alias, mutator_conf, raw_model_results_d
     from astrolabe.mutators.na_mpnn import NAMPNNMutator
     from astrolabe.mutators.wrappers.na_mpnn_runner import NAMPNNRunner
 
+    _reject_internal_mutator_options(NAMPNNMutator, mutator_conf.NAMPNN, term_conf)
     runner_conf, mutator_kwargs = _merge_runner_conf(mutator_conf.NAMPNN, term_conf)
     sequence_model_runner = NAMPNNRunner(
         runner_conf,
@@ -793,6 +827,7 @@ def _build_vdm_proton_mutator(
     # proton_pottsmpnn; packet paths remain term-local adapter arguments.
     base_conf = mutator_conf.ProtonPottsMPNN
     overrides = dict(term_conf)
+    _reject_internal_mutator_options(VdmProtonMutator, base_conf, overrides)
     term_criteria = overrides.pop("criteria", None)
     runner_conf, kwargs = _merge_runner_conf(base_conf, overrides)
     if term_criteria is not None:

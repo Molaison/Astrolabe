@@ -24,6 +24,41 @@ class SearchAlgorithm(str, Enum):
     MCTS = "mcts"
 
 
+# Ordered for compatibility with serialized protein Beam worker settings.
+BEAM_CONTROL_FIELDS = ("width", "proposals_per_parent", "max_evaluations", "proposal_batch_size")
+
+
+def beam_control_values(search, *, historical=None, historical_path=None):
+    """Resolve explicit Beam controls without assigning protocol or execution defaults.
+
+    Historical-only values stay in their original representation for the native
+    adapter. Public fields are positive integers; neither spelling silently wins
+    a conflict. Reading settings does not construct a policy or consume RNG.
+    """
+    values = {}
+    for name in BEAM_CONTROL_FIELDS:
+        if historical is not None and name in historical:
+            values[name] = historical[name]
+        if name in search.keys():
+            value = search[name]
+            if type(value) is not int or value < 1:
+                raise ValueError(f"search.{name} must be a positive integer")
+            if name in values and (type(values[name]) is not int or values[name] != value):
+                raise ValueError(
+                    f"Conflicting search.{name} and {historical_path}.{name}; "
+                    f"keep the intended value in search.{name}"
+                )
+            values[name] = value
+    return values
+
+
+def native_beam_limits(*, width, proposals_per_parent, max_evaluations, proposal_batch_size):
+    """Project protein/RNA's historical 10x draw cap, not generic Beam's steps fallback."""
+    return dict(width=width, proposals_per_parent=proposals_per_parent,
+                max_evaluations=max_evaluations, proposal_batch_size=proposal_batch_size,
+                proposal_cap=10 * max_evaluations)
+
+
 # Migration guard only: never use this set to infer an execution factory.
 _LEGACY_RNA_MEASUREMENTS = frozenset({"confidence", "bivalent_geometry"})
 _PROTEIN_BEAM_EXECUTION_KEYS = frozenset({
@@ -380,24 +415,15 @@ def dispatch_selected_search(cfg: Any, repeat: Any) -> bool:
                 "search.summary_format must be null or 'json', "
                 f"got {search.get('summary_format')!r}"
             )
-    if algorithm is SearchAlgorithm.BEAM:
-        from astrolabe.design.configured_refinement import run_configured_refinement
-
-        result = run_configured_refinement(cfg, repeat)
-    elif algorithm in (SearchAlgorithm.FEYNMAN_KAC, SearchAlgorithm.MCTS):
-        from astrolabe.design.configured_refinement import run_configured_refinement
-
-        result = run_configured_refinement(cfg, repeat)
+    if algorithm in (SearchAlgorithm.BEAM, SearchAlgorithm.FEYNMAN_KAC, SearchAlgorithm.MCTS):
+        from astrolabe.design.configured_refinement import run_configured_refinement as run_search
     elif algorithm is SearchAlgorithm.PROTEIN_BEAM:
-        from astrolabe.design.beam.protein_beam import run_configured_branching
-
-        result = run_configured_branching(cfg, repeat)
+        from astrolabe.design.beam.protein_beam import run_configured_branching as run_search
     elif algorithm is SearchAlgorithm.RNA_BEAM:
-        from astrolabe.design.beam.rna_beam import run_configured_refinement
-
-        result = run_configured_refinement(cfg, repeat)
+        from astrolabe.design.beam.rna_beam import run_configured_refinement as run_search
     else:
         raise ValueError(f"Unavailable search algorithm: {algorithm.value}")
+    result = run_search(cfg, repeat)
     if summary_format == "json":
         print(json.dumps(result, default=str, allow_nan=False))
     return True

@@ -52,12 +52,14 @@ def _contract_source_paths():
         beam / 'protein_beam_inputs.py',
         beam / 'protein_beam_contract.py',
         beam / 'protein_beam_recovery.py',
+        source / 'losses/base.py',
         source / 'losses/interface_holes.py',
         source / 'losses/interaction.py',
         beam / 'protein_beam_policy.py',
         beam / 'protein_beam_geometry.py',
         beam / 'protein_beam_seeds.py',
         beam / 'protein_beam_budget.py',
+        source / 'evaluators/utils.py',
         source / 'evaluators/inference_pipeline.py',
         source / 'evaluators/inference_backends.py',
         source / 'evaluators/af3_lifecycle.py',
@@ -74,6 +76,7 @@ def _contract_source_paths():
         source / 'mutators/wrappers/ligandmpnn_utils.py',
         beam / 'protein_beam_root_parity.py',
         source / 'cli/app.py',
+        source / 'config/configuration.py',
         source / 'design/coordinator.py',
         source / 'design/composition.py',
         source / 'design/control_journal.py',
@@ -85,14 +88,6 @@ def _contract_source_paths():
         source / 'design/io.py',
         source / 'design/native_sequence.py',
     ]
-    seen = {}
-    for path in sources:
-        if path.name in seen:
-            raise ValueError(
-                f"Duplicate scientific contract source basename {path.name!r}: "
-                f"{seen[path.name]} and {path}"
-            )
-        seen[path.name] = path
     return sources
 
 
@@ -142,8 +137,15 @@ def scientific_contract(cfg):
         if not p.is_file():raise FileNotFoundError(f'Model asset unavailable: {p}')
         info=p.stat()
         assets.append(dict(path=str(p.resolve()),size=info.st_size,mtime_ns=info.st_mtime_ns))
+    repo_root = Path(__file__).resolve().parents[3]
+    source_sha256 = {}
+    for path in sources:
+        key = path.resolve().relative_to(repo_root).as_posix()
+        if key in source_sha256:
+            raise ValueError(f"Duplicate scientific contract source key {key!r}")
+        source_sha256[key] = content_sha256(path)
     contract=dict(config_yaml=OmegaConf.to_yaml(cfg,resolve=False),data_sha256=data,
-                  source_sha256={p.name:content_sha256(p) for p in sources},
+                  source_sha256=source_sha256,
                   readonly_weight_asset_stat=assets)
     digest=hashlib.sha256(json.dumps(contract,sort_keys=True).encode()).hexdigest()
     return contract,digest

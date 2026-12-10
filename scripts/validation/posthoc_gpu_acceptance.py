@@ -177,6 +177,8 @@ def runtime_source_manifest(repo_root: Path) -> dict[str, Any]:
         pass
     else:
         files[harness_relative] = _sha256(harness)
+        helper = Path(_load_cli_compat().__file__).resolve()
+        files[helper.relative_to(repo_root).as_posix()] = _sha256(helper)
     if not files:
         raise AcceptanceError(f"no runtime sources found under {repo_root}")
     fingerprint = _hash_value(files)
@@ -460,18 +462,25 @@ def _fixture_config(out_root: Path, model_dir: Path) -> dict[str, Any]:
 
 
 def _load_cli_compat():
-    try:
-        from scripts.validation import _cli_compat
-
-        return _cli_compat
-    except ModuleNotFoundError:
-        path = Path(__file__).resolve().with_name("_cli_compat.py")
+    path = Path(__file__).resolve().with_name("_cli_compat.py")
+    existing = sys.modules.get("scripts.validation._cli_compat")
+    if existing is not None:
+        existing_file = getattr(existing, "__file__", None)
+        if existing_file and Path(existing_file).resolve() == path:
+            return existing
+    if path.is_file():
         spec = importlib.util.spec_from_file_location("_validation_cli_compat", path)
         if spec is None or spec.loader is None:
             raise AcceptanceError(f"cannot load CLI compat helper: {path}")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
+    try:
+        from scripts.validation import _cli_compat
+
+        return _cli_compat
+    except ImportError as error:
+        raise AcceptanceError(f"cannot load CLI compat helper: {path}") from error
 
 
 def _prepared_commands(
@@ -1650,41 +1659,12 @@ def _run_process(
     stdout_path: Path,
     stderr_path: Path,
     timeout_s: int,
+    cwd: Path | str | None = None,
 ) -> dict[str, Any]:
-    stdout_path.parent.mkdir(parents=True, exist_ok=True)
-    stderr_path.parent.mkdir(parents=True, exist_ok=True)
-    started = time.monotonic()
-    try:
-        completed = subprocess.run(
-            list(command),
-            check=False,
-            capture_output=True,
-            text=True,
-            env=dict(environment),
-            timeout=int(timeout_s),
-        )
-    except subprocess.TimeoutExpired as error:
-        stdout_path.write_text(error.stdout or "", encoding="utf-8")
-        stderr_path.write_text(error.stderr or "", encoding="utf-8")
-        raise AcceptanceError(
-            f"process timed out after {timeout_s}s: {list(command)}"
-        ) from error
-    duration = time.monotonic() - started
-    stdout_path.write_text(completed.stdout, encoding="utf-8")
-    stderr_path.write_text(completed.stderr, encoding="utf-8")
-    record = {
-        "command": list(command),
-        "returncode": completed.returncode,
-        "duration_s": duration,
-        "stdout_log": str(stdout_path),
-        "stderr_log": str(stderr_path),
-    }
-    if completed.returncode != 0:
-        raise AcceptanceError(
-            f"process failed rc={completed.returncode}: {list(command)}; "
-            f"stderr={str(stderr_path)}"
-        )
-    return record
+    return _load_cli_compat().run_process(
+        command, error_type=AcceptanceError, environment=environment, stdout_path=stdout_path,
+        stderr_path=stderr_path, timeout_s=timeout_s, cwd=cwd,
+    )
 
 
 def _parse_json_stdout(path: Path) -> dict[str, Any]:
@@ -2374,8 +2354,9 @@ def _invoke_caller(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     capture_dir = out_root / "evidence" / "requests" / "caller"
     _install_capture(capture_dir)
+    repo_root = Path(prepared["repo_root"]).expanduser().resolve()
     environment = _capture_environment(
-        repo_root=Path(prepared["repo_root"]),
+        repo_root=repo_root,
         capture_dir=capture_dir,
         stage="public_caller",
         max_requests=1,
@@ -2386,6 +2367,7 @@ def _invoke_caller(
         stdout_path=out_root / "logs" / "caller.stdout.json",
         stderr_path=out_root / "logs" / "caller.stderr.log",
         timeout_s=timeout_s,
+        cwd=repo_root,
     )
     summary = _parse_json_stdout(out_root / "logs" / "caller.stdout.json")
     requests = _request_evidence(capture_dir)
@@ -2434,8 +2416,9 @@ def _invoke_baseline(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     capture_dir = out_root / "evidence" / "requests" / "native_baseline"
     _install_capture(capture_dir)
+    repo_root = Path(prepared["repo_root"]).expanduser().resolve()
     environment = _capture_environment(
-        repo_root=Path(prepared["repo_root"]),
+        repo_root=repo_root,
         capture_dir=capture_dir,
         stage="native_baseline",
         max_requests=1,
@@ -2446,6 +2429,7 @@ def _invoke_baseline(
         stdout_path=out_root / "logs" / "baseline.stdout.log",
         stderr_path=out_root / "logs" / "baseline.stderr.log",
         timeout_s=timeout_s,
+        cwd=repo_root,
     )
     requests = _request_evidence(capture_dir)
     if requests["observed_model_requests"] != 1:
@@ -2492,8 +2476,9 @@ def _invoke_cache(
             f"cache request evidence already exists; refusing to replay: {capture_dir}"
         )
     _install_capture(capture_dir)
+    repo_root = Path(prepared["repo_root"]).expanduser().resolve()
     environment = _capture_environment(
-        repo_root=Path(prepared["repo_root"]),
+        repo_root=repo_root,
         capture_dir=capture_dir,
         stage="cache_resume",
         max_requests=0,
@@ -2504,6 +2489,7 @@ def _invoke_cache(
         stdout_path=out_root / "logs" / "cache.stdout.json",
         stderr_path=out_root / "logs" / "cache.stderr.log",
         timeout_s=timeout_s,
+        cwd=repo_root,
     )
     summary = _parse_json_stdout(out_root / "logs" / "cache.stdout.json")
     requests = _request_evidence(capture_dir)

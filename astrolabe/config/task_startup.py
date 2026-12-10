@@ -441,7 +441,7 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
                 fail("search.resume", "requires exactly one repeat")
     isolated = algorithm == "protein_beam"
     if isolated:
-        from astrolabe.design.beam.protein_beam import _COMMON_BEAM_CONTROLS
+        from astrolabe.config.configuration import BEAM_CONTROL_FIELDS
 
         execution = read("search", "execution")
         if execution is _MISSING:
@@ -473,8 +473,8 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
         if socket is not _MISSING and socket is not None and (not isinstance(socket, str) or not socket.strip()):
             fail("search.execution.socket_path", "expected a non-empty socket path or null for a private owner")
         settings = mapping("protein_beam", nullable=True)
-        for key in ("width", "proposals_per_parent", "max_evaluations", "max_generations", "max_total_mutations", "proposal_batch_size", "workers", "in_flight"):
-            source = "search" if key in _COMMON_BEAM_CONTROLS and key in search else "protein_beam"
+        for key in (*BEAM_CONTROL_FIELDS, "max_generations", "max_total_mutations", "workers", "in_flight"):
+            source = "search" if key in BEAM_CONTROL_FIELDS and key in search else "protein_beam"
             value = read(source, key)
             if value is not None or key in {"width", "proposals_per_parent", "max_evaluations", "workers", "in_flight"}:
                 number(value, f"{source}.{key}", minimum=1, integer=True)
