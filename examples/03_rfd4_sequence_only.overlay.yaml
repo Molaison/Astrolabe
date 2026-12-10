@@ -1,0 +1,27 @@
+# TMP15-RF3Pocket.v1 Stage C: original covalent parent -> sequence -> untemplated RF3.
+seed: 20274993
+mutator:
+  enabled_aliases: [rfd4]
+  stack_pre_update: false
+  state_conflict_diagnostics: {enabled: false}
+  mutator_terms:
+    rfd4:
+      _type: rfd4
+      assembly: AB
+      binder_chains: [A]
+      target_chains: [B]
+      generation: {mode: inverse_folding, output_kind: sequence_only}
+      seed: 20274993
+      bootstrap_structures: {AB: "${oc.env:ASTROLABE_RFD4_ACCEPTED_PARENT}"}
+      position_selector: "positions('5-6,9-12,14,17-19,83-84,87-88,90-91,94,100,104-113,115-116,177-186,188-189,192,197-206,209-210', chain='A')"
+      # Reproduce the strict backbone experiment. Omit to leave N/C/O unconstrained.
+      fixed_backbone_selector: "positions(chain='A')"
+      max_fixed_atom_rmsd: null  # Keep measured displacement, do not deliver coordinates.
+stages:
+  default:
+    mutators: [rfd4]
+    mutation_num: 55
+evaluator:
+  rf3:
+    template_selection: []
+    require_untemplated_sequence: true

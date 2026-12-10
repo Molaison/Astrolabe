@@ -97,7 +97,8 @@ def _read_files(result):
         raise ValueError("Generated structure digest does not match retained bytes")
     if structure_sequences(generated.structure_path, result.chains, topology=result.topology) != dict(generated.sequences):
         raise ValueError("Generated structure coordinates disagree with reported sequences")
-    json.loads(metadata)
+    if json.loads(metadata).get("structure_status") == "sequence_evidence_only":
+        raise ValueError("sequence_only native evidence cannot be published as a generated structure")
     return structure, annotated, metadata
 
 

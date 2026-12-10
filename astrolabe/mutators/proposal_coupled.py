@@ -175,6 +175,11 @@ def _rfd4_proposal(request):
             }
             if len(edits) > request.budget or base.protected.intersection(edits):
                 raise ValueError("RFD4 point sample exceeds its eligible allocation")
+        if native.output_kind == "sequence_only":
+            samples.append(AtomicSample(segment_sequences=sequences))
+            receipts.append({**receipt, "output_kind": "sequence_only", "released_count": len(native.plan.mutable_sites),
+                             "native_evidence_manifest": generated.manifest_path})
+            continue
         assembly = result.assembly
         generated_by_chain = dict(generated.sequences)
         preview = StructureProposal(

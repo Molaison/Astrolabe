@@ -99,6 +99,26 @@ conditions:
 - `conditions` 按声明顺序交给原生单体条件处理器。`atoms` 在选中的蛋白残基内按名字赋值。配体直接用 `ligand_atoms(names=...)`。例如 `C_SEQ_PROB_ALA` 可在整个位点赋 `0.25`，其他氨基酸保留原生未指定值。`C_SEQ`、`C_CRD`、索引/坐标分组和成对条件不通过这个标量接口设置。
 - 源 CIF、实际掩码、逐原子条件、模式、seed 和后端指纹随提案冻结。恢复读取原提案的输入。worker 检查原子与序列身份，记录固定原子的源坐标系最大偏移和对齐 RMSD。原始坐标差包含坐标系平移。新 selector 默认只记录坐标偏移；显式设置 `max_fixed_atom_rmsd` 才按对齐 RMSD 拒收。生成坐标直接来自 Proteina。除了已经声明的采样参数，Astrolabe 只绑定输入、输出、seed、本地权重，并关闭由 evaluator 负责的原生指标。
 
+**只交付序列（显式选择，不是结构模式的容差开关）。** 在仓库根目录运行：
+```bash
+export ASTROLABE_RFD4_ACCEPTED_PARENT=/absolute/path/to/stage-c-step000-selected.cif
+./scripts/astrolabe run --standalone "$STAGE_C_CASE" \
+  --overlay "$PWD/examples/03_rfd4_sequence_only.overlay.yaml" --dry-run
+```
+确认 Stage C case 使用独立输出目录、原 RF3 权重、ZBV CCD 与构象；移除 `--dry-run` 即提交正常运行。
+示例在第一步使用顶层 seed 20274993，RFD4 seed 40549987。与原严格 overlay 相同，55 个序列位点开放，
+全蛋白 N/Cα/C/O 和配体坐标作为条件；`generation.output_kind: sequence_only` 使用已有显式 selector
+和 `max_fixed_atom_rmsd: null` 记录位移，不发布 RFD4 坐标。原生 CIF 与序列、键和位移的验证记录保存在
+该请求的 RFD4 cache。普通序列提案交给 RF3；`require_untemplated_sequence: true` 要求
+`template_selection: []`，拒绝蛋白模板及 sample_scoring，保留 `B/ZBV/1/*` 配体构象和 SG–CAB 键。
+不要设置 generated_structure evaluator 或后续轮的 RFD4 structure_source。严格结构 overlay 及门槛独立保留。
+
+验收对照：用同一个已存的 TY3 attempt002 CIF 在 CPU 上走两种合同，不是两次采样。
+995 个条件原子，55 个释放位点中 51 个发生替换，183 个保护位点不变。结构合同因对齐 RMSD
+0.0462864 Å 超过 0.001 Å 而拒绝；序列合同保留最大逐原子位移 0.210801 Å。
+实际构建的 RF3 输入只有新的蛋白序列、独立配体构象及共价端点，没有 RFD4 坐标或蛋白模板。
+该 CPU 回放没有运行 RF3 推理或产生新评分。
+
 **CPU 行为 canary：** 配置上文的 `ASTROLABE_RFD4_PYTHON`、`ASTROLABE_RFD4_SOURCE`、
 `ASTROLABE_RFD4_MODEL`，再设置 `ASTROLABE_RFD4_CANARY_INPUT` 指向原 tmp15 游离 BLA
 的 `tmp15-bla-start.cif`。主解释器使用 Astrolabe 环境；原生 worker 使用独立 Proteina 环境。

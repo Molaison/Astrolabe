@@ -1212,7 +1212,19 @@ def validate_startup_config(
             inverse = (options.get("generation") or {}).get("mode") == "inverse_folding"
             if raw.get("cyclization") or (raw.get("covalent_bonds") and not inverse):
                 errors.append(f"{path}: RFD4 requires inverse_folding for covalent_bonds and cannot represent cyclization")
-            if inverse and raw.get("covalent_bonds"):
+            sequence_only = (options.get("generation") or {}).get("output_kind") == "sequence_only"
+            if sequence_only:
+                if options.get("structure_source"):
+                    errors.append(f"{path}: sequence_only cannot supply structure_source")
+                if options.get("max_fixed_atom_rmsd") is not None:
+                    errors.append(f"{path}: sequence_only requires max_fixed_atom_rmsd: null (record_only)")
+                for name, backend, _, evaluator_options in active_evaluators:
+                    if str(backend).lower() == "generated_structure":
+                        errors.append(f"{path}: sequence_only cannot supply a generated_structure evaluator")
+                    if str(backend).lower() == "rf3" and (evaluator_options.get("template_selection") != []
+                            or evaluator_options.get("require_untemplated_sequence") is not True):
+                        errors.append(f"{path}: sequence_only requires RF3 template_selection: [] and require_untemplated_sequence: true")
+            if inverse and (raw.get("covalent_bonds") or sequence_only):
                 for name, backend, _, evaluator_options in active_evaluators:
                     if str(backend).lower() == "rf3" and "sample_scoring" in evaluator_options:
                         errors.append(f"evaluator.evaluator_terms.{name}: RF3 sample_scoring is not supported")

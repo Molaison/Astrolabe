@@ -609,6 +609,13 @@ def prepare(payload):
 
 
 def validate(payload):
+    request = payload["request"]
+    output_kind = request.get("output_kind", "structure")
+    if output_kind not in {"structure", "sequence_only"}:
+        raise ValueError("Unknown RFD4 output kind")
+    if output_kind == "sequence_only" and (request.get("mode") != "inverse_folding"
+            or request["plan"].get("fixed_backbone") is None or payload["max_fixed_atom_rmsd"] is not None):
+        raise ValueError("sequence_only requires indexed inverse_folding with record_only geometry")
     if payload["request"]["plan"].get("reconstruction") is not None:
         return _unindexed_worker().validate(payload, sys.modules[__name__])
     import numpy as np
@@ -731,7 +738,7 @@ def validate(payload):
             "max_fixed_atom_rmsd_angstrom": payload["max_fixed_atom_rmsd"],
             "fixed_atom_gate": ("per_atom_source_frame_CIF_precision" if legacy_frame_gate else
                                 "record_only" if rmsd_limit is None else "aligned_rmsd"),
-            "structure_status": "generated_unrefolded"}
+            "structure_status": "sequence_evidence_only" if output_kind == "sequence_only" else "generated_unrefolded"}
 
 
 def _unindexed_worker():
@@ -869,7 +876,8 @@ def _load(settings):
                 **({"covalent_features": model.covalent_features} if covalent else {}),
                 "loader": "Proteina.from_pretrained(local_files_only=True)",
                 "generation": "run_generation(cfg, model=resident)", "uplift": False,
-                "structure_status": "generated_unrefolded"}}
+                "structure_status": ("sequence_evidence_only" if payload["request"].get("output_kind") == "sequence_only"
+                                     else "generated_unrefolded")}}
 
     return infer, {"backend": "native_rfd4", "model_dir": settings["model_dir"]}
 

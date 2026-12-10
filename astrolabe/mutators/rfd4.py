@@ -165,7 +165,7 @@ def _request_from_record(record: dict, structure_path: str, *, expected_mode=Non
             conditions=tuple(NativeCondition.from_record(c) for c in plan.get("conditions", ())),
             sequence_release=(tuple(ResidueRef(**site) for site in plan["sequence_release"])
                               if plan.get("sequence_release") is not None else None),
-        ), seed=record["seed"], mode=mode, topology=CovalentLink.from_record(record.get("topology")),
+        ), seed=record["seed"], mode=mode, output_kind=record.get("output_kind", "structure"), topology=CovalentLink.from_record(record.get("topology")),
     )
 
 
@@ -213,6 +213,8 @@ class RFD4Mutator(Mutator):
                                           or self.feedback.get("reconstruction"))
                                   or self.feedback.get("fixed_plan_path")):
             raise ValueError("Proposal feedback requires enabled local repair without a fixed plan")
+        if (generation or {}).get("output_kind") == "sequence_only" and (proposal_feedback or structure_source):
+            raise ValueError("sequence_only cannot supply generated coordinates for feedback or structure_source")
         self._failed_hbond_attempts = Counter()
         self._hbond_attempt_history = []
         self._observed_requests = {}
@@ -225,7 +227,9 @@ class RFD4Mutator(Mutator):
         if not math.isfinite(self.mutation_weight) or self.mutation_weight < 0:
             raise ValueError("RFD4 mutation_weight must be finite and nonnegative")
         self.seed = int(seed)
-        self.mode = validate_generation(generation)["mode"]
+        settings = validate_generation(generation)
+        self.mode = settings["mode"]
+        self.output_kind = settings.get("output_kind", "structure")
         self.sequence_release = sequence_release_sites(
             self.mode, sequence_release, self.binder_chains, self.feedback,
         ) or frozenset()
@@ -570,7 +574,7 @@ class RFD4Mutator(Mutator):
         elif self.mode == "inverse_folding":
             fixed = tuple(ResidueRef(c.chain, i) for c in chains for i in range(1, c.residue_count + 1))
             plan = replace(plan, sequence_release=plan.released, released=(), fixed_coordinates=fixed)
-        return GenerationRequest(path, self.assembly, chains, plan, seed, self.mode, topology)
+        return GenerationRequest(path, self.assembly, chains, plan, seed, self.mode, topology, self.output_kind)
 
     def _observe_hbond_attempt(self, request, generated):
         """Carry measured failed-goal evidence, not rejected coordinates, forward."""
@@ -631,6 +635,7 @@ class RFD4Mutator(Mutator):
         # backend.fingerprint here would start a native CPU interpreter.
         return {"binding": binding, "assembly": self.assembly,
                 "binder": self.binder_chains, "target": self.target_chains,
+                **({"output_kind": self.output_kind} if self.output_kind != "structure" else {}),
                 "feedback": self.feedback, "selector": self.position_selector,
                 "fixed_plan": file_reference(self.feedback["fixed_plan_path"])
                 if self.feedback.get("fixed_plan_path") else None,
@@ -723,6 +728,8 @@ class RFD4Mutator(Mutator):
 
     def restore_prepared_request(self, prepared, path, *, manifest_path=None):
         request = _request_from_record(prepared["request"], path, expected_mode=self.mode)
+        if request.output_kind != self.output_kind:
+            raise ValueError("RFD4 frozen output_kind differs from mutator")
         if request.topology != self._covalent_link(resolve_runtime_context(), request.chains):
             raise ValueError("RFD4 frozen topology no longer matches live declaration/USER_CCD")
         if self.sequence_release and not set(request.plan.mutable_sites) <= self.sequence_release:
@@ -737,6 +744,20 @@ class RFD4Mutator(Mutator):
                     or manifest["fingerprint"] != prepared["backend"]):
                 raise ValueError("RFD4 publication does not belong to the frozen inverse_folding request")
         return request
+
+    def restore_sequence_evidence(self, prepared, evidence_digest, cache_hit):
+        """Reopen this frozen request's immutable evidence; never redraw on replay."""
+        if self.output_kind != "sequence_only":
+            raise ValueError("Sequence evidence cannot serve a structure request")
+        backend = self.backend
+        identity = prepared["backend"]
+        if not isinstance(evidence_digest, str) or len(evidence_digest) != 64 or any(
+                c not in "0123456789abcdef" for c in evidence_digest):
+            raise ValueError("Invalid RFD4 sequence evidence digest")
+        root = backend.cache_dir / evidence_digest
+        source = root / ("source" + prepared["input_suffix"])
+        request = self.restore_prepared_request(prepared, str(source), manifest_path=root / "manifest.json")
+        return request, backend.read_sequence_evidence(request, identity, evidence_digest, cache_hit)
 
     def generate_prepared(self, prepared):
         if prepared["request"] is None:
@@ -768,7 +789,7 @@ class RFD4Mutator(Mutator):
                 else:
                     segment.mutations = mutations
             active_protomers = resolve_runtime_context().design_state.protomers
-            for chain in result.chains:
+            for chain in request.chains:
                 proposed = "".join(manager.segments[name].mutated_sequence
                                    for name in active_protomers[chain.protomer].components)
                 if proposed != dict(generated.sequences)[chain.chain]:
@@ -782,6 +803,8 @@ class RFD4Mutator(Mutator):
 
     def _decode_generated(self, request, generated, *, segments=None):
         """Validate the native artifact and map full assignments without staging."""
+        if request.output_kind != self.output_kind:
+            raise ValueError("RFD4 native evidence does not match the selected output contract")
         design_state = resolve_runtime_context().design_state
         segments = design_state.segments if segments is None else segments
         generated_sequences = dict(generated.sequences)
@@ -838,7 +861,11 @@ class RFD4Mutator(Mutator):
                 if id(segment) in staged and staged[id(segment)][2] != mutations:
                     raise ValueError("RFD4 output couples shared sequence variables inconsistently")
                 staged[id(segment)] = (segment, sequence[region], mutations)
-        return GenerationResult(request.assembly, request.chains, generated, request.topology), staged
+        # The native CIF remains immutable evidence for the sequence and chemistry
+        # checks above. Only structure-mode proposals may publish it as coordinates.
+        result = (None if request.output_kind == "sequence_only" else
+                  GenerationResult(request.assembly, request.chains, generated, request.topology))
+        return result, staged
 
     def mutate(self, protomer, evaluation_scores=None, runtime_config=None):
         prepared = self.prepare_native_mutation(protomer, evaluation_scores, runtime_config)

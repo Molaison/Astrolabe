@@ -150,8 +150,13 @@ class GenerationRequest:
     seed: int
     mode: str = "partial"
     topology: CovalentLink | None = None
+    output_kind: str = "structure"
 
     def __post_init__(self):
+        if self.output_kind not in {"structure", "sequence_only"}:
+            raise ValueError("Unknown RFD4 output kind")
+        if self.output_kind == "sequence_only" and (self.mode != "inverse_folding" or self.plan.fixed_backbone is None):
+            raise ValueError("sequence_only requires indexed inverse_folding coordinate conditions")
         if self.mode not in {"partial", "inpaint", "inverse_folding"}:
             raise ValueError("Unknown RFD4 request mode")
         if self.topology is not None:

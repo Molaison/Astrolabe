@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import fcntl
 import hashlib
 import json
@@ -66,13 +66,16 @@ def validate_generation(generation=None):
     if generation is not None and not isinstance(generation, Mapping):
         raise ValueError("generation must be a mapping")
     supplied = dict(generation or {})
-    allowed = {"mode", "nsteps", "partial_t_backbone", "partial_t_latent",
+    allowed = {"mode", "output_kind", "nsteps", "partial_t_backbone", "partial_t_latent",
                "partial_trajectory_fraction_steps", "couple_partial_t", "recycle_strategy", "precision"}
     unknown = set(supplied) - allowed
     if unknown:
         raise ValueError(f"Unknown RFD4 generation settings: {sorted(unknown)}")
     partial_keys = {"partial_t_backbone", "partial_t_latent", "partial_trajectory_fraction_steps"}
     mode = supplied.pop("mode", "partial" if partial_keys & supplied.keys() else "inpaint")
+    output_kind = supplied.get("output_kind", "structure")
+    if output_kind not in ("structure", "sequence_only") or (output_kind == "sequence_only" and mode != "inverse_folding"):
+        raise ValueError("generation.output_kind must be structure, or sequence_only for inverse_folding")
     if mode not in ("partial", "inpaint", "inverse_folding"):
         raise ValueError("generation mode must be partial, inpaint or inverse_folding")
     if mode != "partial" and (partial_keys | {"couple_partial_t"}) & supplied.keys():
@@ -113,6 +116,8 @@ def validate_generation(generation=None):
 def _check_inverse_run(record, identity, native_run):
     if record["mode"] != "inverse_folding":
         return
+    if record.get("output_kind") == "sequence_only" and native_run.get("structure_status") != "sequence_evidence_only":
+        raise ValueError("RFD4 did not attest a sequence-only native run")
     config = native_run.get("effective_config", {})
     args = config.get("generation", {}).get("args", {})
     if (record.get("model_assets") != identity["model"]
@@ -138,6 +143,8 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         self.cache_dir = Path(cache_dir).resolve()
         self.generation = validate_generation(generation)
         self.max_fixed_atom_rmsd = None if max_fixed_atom_rmsd is None else float(max_fixed_atom_rmsd)
+        if self.generation.get("output_kind") == "sequence_only" and self.max_fixed_atom_rmsd is not None:
+            raise ValueError("sequence_only requires max_fixed_atom_rmsd: null (record_only)")
         self.request_timeout = float(request_timeout)
         if self.max_fixed_atom_rmsd is not None and (not math.isfinite(self.max_fixed_atom_rmsd) or self.max_fixed_atom_rmsd < 0):
             raise ValueError("max_fixed_atom_rmsd must be finite and nonnegative")
@@ -154,6 +161,18 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         self._client_identity = None
         self._digests = {}
         self._mutex = threading.RLock()
+
+    @property
+    def structure_status(self):
+        return ("sequence_evidence_only" if self.generation.get("output_kind") == "sequence_only"
+                else "generated_unrefolded")
+
+    @property
+    def generation_capabilities(self):
+        capabilities = super().generation_capabilities
+        if self.generation.get("output_kind") == "sequence_only":
+            return replace(capabilities, kind="sequence", native_products=("sequence",))
+        return capabilities
 
     def _env(self):
         triton_cache = self.cache_dir / ".compiler" / "triton"
@@ -243,11 +262,13 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                     "generation": dict(self.generation),
                     "max_fixed_atom_rmsd_angstrom": self.max_fixed_atom_rmsd,
                     "fixed_atom_gate": "record_only" if self.max_fixed_atom_rmsd is None else "aligned_rmsd",
-                    "structure_status": "generated_unrefolded"}
+                    "structure_status": self.structure_status}
 
     def _request(self, request):
         if type(request.seed) is not int or not 0 <= request.seed < 2**32:
             raise ValueError("RFD4 seed must be an integer in [0, 2**32)")
+        if request.output_kind != self.generation.get("output_kind", "structure"):
+            raise ValueError("RFD4 request output_kind differs from the backend")
         if request.mode != self.generation["mode"]:
             raise ValueError("RFD4 request mode disagrees with backend generation.mode")
         chains = request.chains
@@ -337,12 +358,21 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         record.update(source_file="source" + suffix, source_sha256=hashlib.sha256(data).hexdigest())
         return json.loads(_json(record)), data
 
+    def read_sequence_evidence(self, request, identity, digest, cache_hit):
+        if request.output_kind != "sequence_only" or identity["generation"] != self.generation:
+            raise ValueError("Invalid sequence_only replay contract")
+        record, _ = self._request(request)
+        record["model_assets"] = identity["model"]
+        if hashlib.sha256(_json({"request": record, "fingerprint": identity})).hexdigest() != digest:
+            raise ValueError("RFD4 sequence evidence belongs to a different request")
+        return self._read(self.cache_dir / digest, record, identity, digest, cache_hit=cache_hit)
+
     def _read(self, root, record, identity, digest, *, cache_hit):
         try:
             manifest = json.loads((root / "manifest.json").read_text())
             if (manifest["request_digest"] != digest or manifest["request"] != record
                     or manifest["fingerprint"] != identity
-                    or manifest["structure_status"] != "generated_unrefolded"):
+                    or manifest["structure_status"] != self.structure_status):
                 raise ValueError("Cache scientific identity mismatch")
             _check_inverse_run(record, identity, manifest["native_run"])
             expected = {record["source_file"], "request.json", "annotated_input.cif", "generated.cif"}
@@ -410,7 +440,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                 checksums = {name: _sha(staging / name) for name in
                              (record["source_file"], "request.json", "annotated_input.cif", "generated.cif")}
                 manifest = {"request_digest": digest, "request": record, "fingerprint": identity,
-                            "structure_status": "generated_unrefolded", "validation": validation,
+                            "structure_status": self.structure_status, "validation": validation,
                             "checksums": checksums, "native_run": result.get("provenance", {})}
                 (staging / "manifest.json").write_bytes(_json(manifest))
                 for path in staging.rglob("*"):

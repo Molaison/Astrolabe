@@ -699,7 +699,11 @@ class DurableTrajectory(NativeDecisionBindings):
                 raise ContractConflict("An external proposal input changed during the ordinary proposal")
             generated = {}
             cache_hit = None
-            if joint and value.output is not None:
+            sequence_evidence = None
+            if joint and value.output is not None and mutator.output_kind == "sequence_only":
+                _, native = value.output
+                sequence_evidence, cache_hit = native.request_digest, native.cache_hit
+            elif joint and value.output is not None:
                 attempt = f"{binding.step}:{binding.alias}"
                 generated[attempt], cache_hit = self._publish_ordinary_generation(
                     mutator, prepared, value.output, attempt,
@@ -707,7 +711,7 @@ class DurableTrajectory(NativeDecisionBindings):
             result = ({"output": None, "requests": value.requests, "infeasible": value.infeasible}
                       if joint else asdict(value))
             return {"result": self.data.put(result, NUMERIC_TREE_CODEC), "files": files,
-                    "generated": generated, "cache_hit": cache_hit}
+                    "generated": generated, "cache_hit": cache_hit, "sequence_evidence": sequence_evidence}
 
         record = self._record("native_proposal", (asdict(binding), budget, projection, evidence, input_files),
                               compute, references=(projection, evidence))
@@ -715,6 +719,10 @@ class DurableTrajectory(NativeDecisionBindings):
             if file_stamp(expected[0]) != expected:
                 raise ContractConflict(f"External proposal input changed: {expected[0]}")
         result = read_numeric_tree(self.data, record["result"])
+        if record.get("sequence_evidence") is not None:
+            result["output"] = mutator.restore_sequence_evidence(
+                prepared, record["sequence_evidence"], record["cache_hit"],
+            )
         generated = record.get("generated", {})
         if generated:
             from astrolabe.mutators.rfd4_types import GeneratedStructure

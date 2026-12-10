@@ -643,6 +643,9 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
                 raise ValueError("vdm_pair sample_bank needs one unmapped pair in a stack, optionally followed by Proton")
             if len(aliases) == 2 and batch.structure_refs.get(aliases[1]) != f".{alias}.structure":
                 raise ValueError("vdm_pair sample_bank needs Proton to consume the selected placement's structure")
+        sequence_only = kind == "rfd4" and (term.get("generation") or {}).get("output_kind") == "sequence_only"
+        if sequence_only and evaluator_kind == "generated_structure":
+            raise ValueError("sequence_only RFD4 cannot supply generated_structure")
         if kind == "rfd4" and len(aliases) != 1:
             raise ValueError("RFD4 is an exclusive native generator; it cannot mix with other Mutators in a stage")
         if kind == "vdm_ligand" and (
@@ -687,7 +690,7 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
                     raise ValueError(f"mutator.proposal_batch.structure_refs: unknown structure producer {source!r}")
                 if source != stage.get("evaluator"):
                     raise ValueError(f"mutator.proposal_batch.structure_refs: {source!r} did not evaluate this stage's base")
-        if kind in STRUCTURE_PROPOSAL_TYPES and batch.mode in ("stack", "sequential"):
+        if kind in STRUCTURE_PROPOSAL_TYPES and not sequence_only and batch.mode in ("stack", "sequential"):
             structure_producers.add(alias)
     return references_in_use
 

@@ -1549,7 +1549,10 @@ class RoseTTAFold3Evaluator(Evaluator):
         base_overrides = _normalize_rf3_conf_container(self.rf3_conf)
         base_overrides.pop("_type", None)
         fixed_ligands = dict(base_overrides.pop("fixed_ligands", {}) or {})
+        require_sequence = base_overrides.pop("require_untemplated_sequence", False)
         template_override = base_overrides.pop("template_selection", None)
+        if require_sequence and (template_override != [] or "sample_scoring" in base_overrides):
+            raise ValueError("RF3 untemplated sequence handoff requires template_selection: [] and no sample_scoring")
         conformer_override = base_overrides.pop("ground_truth_conformer_selection", None)
         for oligo_name, input_obj in inputs.items():
             jobname = f"step_{step:03d}_{oligo_name}"
@@ -1568,7 +1571,7 @@ class RoseTTAFold3Evaluator(Evaluator):
             # The standalone protocol and REPLACE distinguish an explicit
             # empty selection from omission. Existing callers keep inference.
             explicit_empty = bool(replace_conformers or runtime_config.get("rf3_explicit_core"))
-            template_selection_override = _as_selection_list(template_override, explicit_empty=explicit_empty)
+            template_selection_override = _as_selection_list(template_override, explicit_empty=(explicit_empty or require_sequence))
             conformer_selection_override = _as_selection_list(conformer_override, explicit_empty=explicit_empty)
             replace_selections: list[str] = []
             bonds = _build_bonds(input_obj, fixed_ligands=fixed_ligands, core=archive is not None)
@@ -1626,6 +1629,8 @@ class RoseTTAFold3Evaluator(Evaluator):
                         selection = str(chain.id)
                         derived_template_selections.append(selection)
                         derived_protein_template_selections.append(selection)
+            if require_sequence and derived_protein_template_selections:
+                raise ValueError("RF3 untemplated sequence handoff cannot consume protein coordinates")
             template_selection = (
                 _dedupe_selections(
                     list(template_selection_override) + derived_protein_template_selections

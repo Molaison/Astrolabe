@@ -306,7 +306,11 @@ def _build_rf3_evaluator(
     mode, _ = _execution_controls(rf3_conf)
     if mode.value == "daemon" and not rf3_conf.get("python_bin"):
         rf3_conf.python_bin = sys.executable
-    model_runner = rf3_setup(rf3_conf)
+    # Input assembly policy is consumed by the adapter, not the model service.
+    runner_conf = rf3_conf
+    if "require_untemplated_sequence" in rf3_conf:
+        runner_conf = OmegaConf.masked_copy(rf3_conf, [k for k in rf3_conf if k != "require_untemplated_sequence"])
+    model_runner = rf3_setup(runner_conf)
     return RoseTTAFold3Evaluator(model_runner, raw_model_results_dir / "rf3", rf3_conf)
 
 
