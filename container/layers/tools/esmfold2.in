@@ -1,0 +1,19 @@
+# esmfold2, base-v2. Incremental wheels only; see relaxations.yaml.
+transformers==5.16.0
+biotite>=1.0.0,<2
+rdkit
+msgpack-numpy
+scikit-learn
+brotli
+attrs
+cloudpathlib
+httpx
+tenacity
+zstd
+pydssp
+boto3
+huggingface-hub
+safetensors
+pygtrie
+dna-features-viewer
+accelerate

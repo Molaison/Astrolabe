@@ -1,0 +1,7 @@
+# opendde, base-v1. Incremental wheels only; see relaxations.yaml.
+torchvision==0.22.1
+torchaudio==2.7.1
+pdbeccdutils==1.0.0
+scikit-learn-extra==0.3.0
+cuequivariance-ops-torch-cu12==0.8.0; platform_system == 'Linux'
+cuequivariance-torch==0.8.0; platform_system == 'Linux'

@@ -1,0 +1,398 @@
+# L0 candidates only. See README.md for the evidence levels and path rules.
+schema_version: 1
+bases:
+  base-v1:
+    python_version: "3.11"
+    python_platform: x86_64-manylinux_2_28
+    core_file: base-v1.core.txt
+    lock_file: requirements.runtime.lock
+    extra_index_urls: []
+  base-v2:
+    python_version: "3.12"
+    python_platform: x86_64-manylinux_2_28
+    core_file: base-v2.core.txt
+    lock_file: layers/base-v2.lock
+    extra_index_urls: [https://download.pytorch.org/whl/cu126]
+
+tools:
+  alphafold2:
+    assigned_base: base-v1
+    requirement_file: tools/alphafold2.in
+    manifest_paths: ["alphafold2/pyproject.toml","alphafold2/requirements.txt"]
+    upstream_overconstrained:
+      - {"source":"alphafold2/pyproject.toml","spec":"jax==0.4.26","kind":"exact_pin"}
+      - {"source":"alphafold2/pyproject.toml","spec":"numpy==1.24.3","kind":"exact_pin"}
+      - {"source":"alphafold2/pyproject.toml","spec":"tensorflow-cpu==2.16.1","kind":"exact_pin"}
+      - {"source":"alphafold2/pyproject.toml","spec":"docker==5.0.0","kind":"non_inference_bloat"}
+      - {"source":"alphafold2/requirements.txt","spec":"docker==5.0.0","kind":"non_inference_bloat"}
+    relaxed_specs:
+      - "jax==0.4.26 -> inherit jax==0.4.34"
+      - "numpy==1.24.3 -> inherit numpy==1.26.4"
+      - "tensorflow-cpu==2.16.1 -> inherit tensorflow-cpu==2.15.1 (Astrolabe runtime lock)"
+      - "absl-py, biopython, dm-haiku, matplotlib and ml-collections -> inherit their existing runtime-lock pins"
+    stripped_non_inference_deps:
+      - {"source":"alphafold2/pyproject.toml","spec":"docker==5.0.0"}
+      - {"source":"alphafold2/requirements.txt","spec":"docker==5.0.0"}
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      In-process predictor, not the upstream Docker launcher. Keep PDBFixer and OpenMM for the
+      relaxation path.
+
+  alphafold3:
+    assigned_base: base-v1
+    requirement_file: tools/alphafold3.in
+    manifest_paths: ["alphafold3/pyproject.toml","alphafold3/requirements.txt"]
+    upstream_overconstrained:
+      - {"source":"alphafold3/pyproject.toml","spec":"triton==3.1.0","kind":"exact_pin"}
+      - {"source":"alphafold3/pyproject.toml","spec":"rdkit==2024.3.5","kind":"exact_pin"}
+      - {"source":"alphafold3/requirements.txt","spec":"numpy==2.1.3","kind":"exact_pin"}
+    relaxed_specs:
+      - "rdkit==2024.3.5 -> inherit rdkit==2024.3.6"
+      - "The upstream lock's NumPy and NVIDIA pins do not replace the parent runtime lock; the subprocess inherits shared AF3 dependencies and installs only its Triton."
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides:
+      triton:
+        version: "3.1.0"
+        isolation_boundary: subprocess
+        runtime_path: /opt/af3-runtime
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      Only the interpreter at /opt/af3-runtime can see Triton 3.1.0. The parent retains Triton
+      3.3.1.
+
+  boltz:
+    assigned_base: base-v1
+    requirement_file: tools/boltz.in
+    manifest_paths: ["boltz/pyproject.toml"]
+    upstream_overconstrained:
+      - {"source":"boltz/pyproject.toml","spec":"requires-python: >=3.10,<3.13","kind":"conservative_python_cap"}
+      - {"source":"boltz/pyproject.toml","spec":"scipy==1.13.1","kind":"exact_pin"}
+      - {"source":"boltz/pyproject.toml","spec":"dm-tree==0.1.8","kind":"exact_pin"}
+      - {"source":"boltz/pyproject.toml","spec":"biopython==1.84","kind":"exact_pin"}
+      - {"source":"boltz/pyproject.toml","spec":"numba==0.61.0","kind":"exact_pin"}
+    relaxed_specs:
+      - "scipy==1.13.1 -> inherit scipy==1.17.0"
+      - "dm-tree, modelcif, PyYAML, biopython, numba, gemmi and scikit-learn -> inherit the existing runtime-lock pins"
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      Source-only candidate for the PyTorch path. Base v1 supplies the project dependencies.
+      Optional upstream [cuda], lint and test extras are not in this layer; cuEquivariance is not
+      qualified by this solve.
+
+  chai1:
+    assigned_base: base-v1
+    requirement_file: tools/chai1.in
+    manifest_paths: ["chai_lab/requirements.in","chai_lab/pyproject.toml"]
+    upstream_overconstrained:
+      - {"source":"chai_lab/requirements.in","spec":"pandas[parquet,gcp,aws]~=2.1","kind":"non_inference_bloat"}
+      - {"source":"chai_lab/requirements.in","spec":"gemmi~=0.6.3","kind":"narrow_tilde_pin"}
+      - {"source":"chai_lab/requirements.in","spec":"rdkit~=2024.9.5","kind":"narrow_tilde_pin"}
+    relaxed_specs:
+      - "pandas[parquet,gcp,aws]~=2.1 -> inherit pandas==2.3.3 and pyarrow==23.0.0 without GCP or AWS extras"
+      - "gemmi~=0.6.3 -> inherit gemmi==0.7.4"
+      - "rdkit~=2024.9.5 -> inherit rdkit==2024.3.6"
+      - "typer~=0.12 -> inherit typer==0.21.1"
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      Source-only candidate for local inference. PyArrow remains available for parquet MSAs. The
+      Hatch dynamic dependency field comes from requirements.in.
+
+  protenix:
+    assigned_base: base-v1
+    requirement_file: tools/protenix.in
+    manifest_paths: ["protenix/requirements.txt","protenix/setup.py"]
+    upstream_overconstrained:
+      - {"source":"protenix/requirements.txt","spec":"numpy==2.4.1","kind":"exact_pin"}
+      - {"source":"protenix/requirements.txt","spec":"protobuf==6.31.1","kind":"exact_pin"}
+      - {"source":"protenix/requirements.txt","spec":"deepspeed==0.17.5","kind":"non_inference_bloat"}
+      - {"source":"protenix/requirements.txt","spec":"rdkit==2025.9.3","kind":"exact_pin"}
+    relaxed_specs:
+      - "numpy==2.4.1 -> inherit numpy==1.26.4"
+      - "protobuf==6.31.1 -> inherit protobuf==4.25.9, which the existing TensorFlow runtime needs"
+      - "rdkit, pandas, PyYAML, matplotlib, biopython, biotite, modelcif, gemmi, scikit-learn, optree and wandb -> inherit the existing runtime-lock pins"
+      - "fair-esm==2.0.0 -> use the existing Astrolabe vendored ESM2 import patch"
+    stripped_non_inference_deps:
+      - {"source":"protenix/requirements.txt","spec":"ipywidgets==8.1.7"}
+      - {"source":"protenix/requirements.txt","spec":"py3Dmol==2.5.2"}
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      Candidate for the current Astrolabe PyTorch triangle kernels. DeepSpeed and cuEquivariance
+      are optional Protenix execution modes and are not part of this candidate. Notebook and
+      training-only dependencies are outside its scope.
+
+  esmfold:
+    assigned_base: base-v1
+    requirement_file: tools/esmfold.in
+    manifest_paths: ["esm2/setup.py","esm2/environment.yml","openfold_esm2/setup.py","openfold_esm2/environment.yml"]
+    upstream_overconstrained:
+      - {"source":"esm2/setup.py","spec":"deepspeed==0.5.9","kind":"non_inference_bloat"}
+      - {"source":"esm2/environment.yml","spec":"python==3.7","kind":"conservative_python_cap"}
+      - {"source":"esm2/environment.yml","spec":"numpy==1.21.2","kind":"exact_pin"}
+      - {"source":"openfold_esm2/environment.yml","spec":"python==3.10","kind":"conservative_python_cap"}
+      - {"source":"openfold_esm2/environment.yml","spec":"deepspeed==0.14.5","kind":"non_inference_bloat"}
+    relaxed_specs:
+      - "Legacy Conda Python/Torch/NumPy pins -> inherit the current base-v1 stack"
+      - "ESMFold imports the vendored OpenFold CPU-fallback fork; do not install the upstream training/CUDA extension stack."
+    stripped_non_inference_deps:
+      - {"source":"esm2/setup.py","spec":"deepspeed==0.5.9"}
+      - {"source":"esm2/environment.yml","spec":"deepspeed==0.5.9"}
+      - {"source":"openfold_esm2/environment.yml","spec":"deepspeed==0.14.5"}
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      Source-only candidate for esm2 and the Astrolabe OpenFold fork used by the current ESMFold
+      adapter. No claim for optional OpenMM relaxation from the upstream OpenFold standalone
+      recipe.
+
+  rhofold:
+    assigned_base: base-v1
+    requirement_file: tools/rhofold.in
+    manifest_paths: ["rhofold/setup.py","rhofold/envs/environment_linux.yaml"]
+    upstream_overconstrained:
+      - {"source":"rhofold/envs/environment_linux.yaml","spec":"python==3.7.12","kind":"conservative_python_cap"}
+      - {"source":"rhofold/envs/environment_linux.yaml","spec":"pytorch==1.10.2","kind":"exact_pin"}
+      - {"source":"rhofold/envs/environment_linux.yaml","spec":"openmm==7.7.0","kind":"exact_pin"}
+      - {"source":"rhofold/envs/environment_linux.yaml","spec":"numpy==1.21.2","kind":"exact_pin"}
+    relaxed_specs:
+      - "python==3.7.12 and pytorch==1.10.2 (Conda snapshot) -> base-v1 Python and Torch"
+      - "numpy==1.21.2 -> inherit numpy==1.26.4"
+      - "Bio -> use the base Biopython distribution, which provides Bio"
+      - "openmm==7.7.0 -> 8.2.0 (Astrolabe RNA lock)"
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      Retain OpenMM because the Astrolabe RhoFold preset requests Amber relaxation. The old Conda
+      environment is audit evidence, not a pip overlay.
+
+  opendde:
+    assigned_base: base-v1
+    requirement_file: tools/opendde.in
+    manifest_paths: ["opendde/pyproject.toml"]
+    upstream_overconstrained:
+      - {"source":"opendde/pyproject.toml","spec":"numpy==2.4.1","kind":"exact_pin"}
+      - {"source":"opendde/pyproject.toml","spec":"protobuf==6.31.1","kind":"exact_pin"}
+      - {"source":"opendde/pyproject.toml","spec":"rdkit==2025.9.3","kind":"exact_pin"}
+      - {"source":"opendde/pyproject.toml","spec":"triton==3.3.1; platform_system == 'Linux'","kind":"exact_pin"}
+    relaxed_specs:
+      - "numpy==2.4.1 -> inherit numpy==1.26.4"
+      - "protobuf==6.31.1 -> inherit protobuf==4.25.9"
+      - "pandas, PyYAML, matplotlib, RDKit, biopython, biotite, modelcif, gemmi, scikit-learn and optree -> inherit the existing runtime-lock pins"
+    stripped_non_inference_deps:
+      - {"source":"opendde/pyproject.toml","spec":"ipywidgets==8.1.7"}
+      - {"source":"opendde/pyproject.toml","spec":"py3Dmol==2.5.2"}
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      Keep the pinned vendor [gpu] cuEquivariance dependencies from config/third_party_envs.yaml.
+      Do not use metadata from the newer OpenDDE release.
+
+  esm3:
+    assigned_base: base-v1
+    requirement_file: tools/esm3.in
+    manifest_paths: ["esm3/pyproject.toml"]
+    upstream_overconstrained:
+      - {"source":"esm3/pyproject.toml","spec":"requires-python: >=3.11,<3.13","kind":"conservative_python_cap"}
+    relaxed_specs:
+      - "Inherit transformers==4.52.4; keep upstream transformers<4.53.0."
+      - "Exclude torchtext from the candidate inference imports; its published Torch bindings do not target Torch 2.7.1."
+    stripped_non_inference_deps:
+      - {"source":"esm3/pyproject.toml","spec":"ipython"}
+      - {"source":"esm3/pyproject.toml","spec":"ipywidgets"}
+      - {"source":"esm3/pyproject.toml","spec":"py3dmol"}
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      Uses the Molaison esm3 fork in the Astrolabe adapter. The existing Astrolabe no-deps
+      install does not install torchtext. Recheck the selected inference imports at L1.
+
+  dplm:
+    assigned_base: base-v1
+    requirement_file: tools/dplm.in
+    manifest_paths: ["dplm/requirements.txt","dplm/setup.py"]
+    upstream_overconstrained:
+      - {"source":"dplm/requirements.txt","spec":"pytorch_lightning==2.2.0","kind":"exact_pin"}
+      - {"source":"dplm/requirements.txt","spec":"lightning==2.2.0","kind":"exact_pin"}
+      - {"source":"dplm/requirements.txt","spec":"torchtext==0.17.0","kind":"exact_pin"}
+      - {"source":"dplm/requirements.txt","spec":"hydra-core==1.2.0","kind":"exact_pin"}
+      - {"source":"dplm/requirements.txt","spec":"biopython==1.79","kind":"exact_pin"}
+      - {"source":"dplm/requirements.txt","spec":"transformers==4.39.2","kind":"exact_pin"}
+      - {"source":"dplm/requirements.txt","spec":"datasets==2.20.0","kind":"exact_pin"}
+    relaxed_specs:
+      - "Use the already installed Torch 2.7.1, not the installer bootstrap Torch 2.2.0."
+      - "transformers==4.39.2 -> candidate inherits transformers==4.52.4"
+    stripped_non_inference_deps:
+      - {"source":"dplm/requirements.txt","spec":"deepspeed==0.14.4"}
+      - {"source":"dplm/requirements.txt","spec":"pytorch_lightning==2.2.0"}
+      - {"source":"dplm/requirements.txt","spec":"lightning==2.2.0"}
+      - {"source":"dplm/requirements.txt","spec":"datasets==2.20.0"}
+      - {"source":"dplm/requirements.txt","spec":"torchtext==0.17.0"}
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      The daemon imports byprot.models.dplm.dplm. The pinned fork (560b2997) keeps training
+      discovery out of that import path. Retain PEFT for optional LoRA and inherit the other
+      inference dependencies. The existing host recipe stays on Python 3.9; test the
+      candidate Transformers API at L1.
+
+  esmif:
+    assigned_base: base-v1
+    requirement_file: tools/esmif.in
+    manifest_paths: ["esm2/setup.py"]
+    upstream_overconstrained: []
+    relaxed_specs: []
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides: {}
+    compatibility_status: verify
+    note: >-
+      Source-only. ESM-IF1 uses esm2.inverse_folding, not the esmfold extra. Torch, Torch
+      Geometric, Biotite, SciPy and NumPy already come from the runtime lock.
+
+  ligandmpnn:
+    assigned_base: base-v1
+    requirement_file: tools/ligandmpnn.in
+    manifest_paths: []
+    upstream_overconstrained: []
+    relaxed_specs: []
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides: {}
+    compatibility_status: verify
+    note: >-
+      Source-only. The retained implementation is part of Astrolabe, not a vendor package.
+      config/third_party_envs_native.yaml installs Astrolabe; container/requirements.runtime.in
+      and the runtime lock provide Torch, NumPy, ProDy and OmegaConf used by ligandmpnn_run.py
+      and ligandmpnn_utils.py.
+
+  nampnn:
+    assigned_base: base-v1
+    requirement_file: tools/nampnn.in
+    manifest_paths: ["na_mpnn/README.md"]
+    upstream_overconstrained: []
+    relaxed_specs:
+      - "Upstream's documented test versions are Python 3.12.11, NumPy 2.3.3, Torch 2.5.1 and CUDA 12.4; these are not package pins. Base v1 uses the Astrolabe runner's shared interpreter."
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      Source-only Python layer. The pinned README documents ProDy, PyArrow, Pandas and OpenBabel
+      rather than publishing package metadata. Base v1 has the Python dependencies; OpenBabel
+      comes from the shared Conda layer. Verify bindings on the intended interpreter at L1.
+
+  proteinmpnn:
+    assigned_base: base-v1
+    requirement_file: tools/proteinmpnn.in
+    manifest_paths: []
+    upstream_overconstrained: []
+    relaxed_specs: []
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides: {}
+    compatibility_status: verify
+    note: >-
+      Source-only. astrolabe/mutators/proteinmpnn.py uses the in-tree LigandMPNN runtime. Torch,
+      NumPy, ProDy and OmegaConf come from container/requirements.runtime.lock; no separate
+      vendor Python install is used.
+
+  esmfold2:
+    assigned_base: base-v2
+    requirement_file: tools/esmfold2.in
+    manifest_paths: ["biohub_esm/pyproject.toml"]
+    upstream_overconstrained: []
+    relaxed_specs:
+      - "Keep the Biohub requirements torch>=2.11.0 and Triton>=3.6 on Linux x86_64 through base v2; the installer pins transformers==5.16.0."
+    stripped_non_inference_deps:
+      - {"source":"biohub_esm/pyproject.toml","spec":"ipython"}
+      - {"source":"biohub_esm/pyproject.toml","spec":"ipywidgets"}
+      - {"source":"biohub_esm/pyproject.toml","spec":"py3dmol"}
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      Biohub esm 3.5.1 from config/third_party_envs.yaml, not the legacy transformers fork. The
+      exact source manifest is available from the recorded vendor Git revision even if the
+      checkout is empty.
+
+  mol1:
+    assigned_base: base-v2
+    requirement_file: null
+    manifest_paths: ["mol1/pyproject.toml","mol1/requirements.txt"]
+    upstream_overconstrained: []
+    relaxed_specs: []
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides: {}
+    compatibility_status: verify
+    note: >-
+      External GH_MOL1_REPO. The reviewed Mol-1 Constraint source (9e85ad16) requires torch<2.11
+      for its cuda12 extra. Its other accelerated extra uses CUDA 13. There is no compatible
+      accelerated layer declared for base v2.
+
+  proton_pottsmpnn:
+    assigned_base: base-v2
+    requirement_file: tools/proton_pottsmpnn.in
+    manifest_paths: ["proton_pottsmpnn/foundry/pyproject.toml","proton_pottsmpnn/requirements-extra.txt"]
+    upstream_overconstrained:
+      - {"source":"proton_pottsmpnn/foundry/pyproject.toml","spec":"requires-python: >=3.12,<3.13","kind":"conservative_python_cap"}
+    relaxed_specs:
+      - "pandas>=2.1,<3 -> inherit pandas==2.3.3; keep the published FLAML compatibility limit."
+    stripped_non_inference_deps:
+      - {"source":"proton_pottsmpnn/foundry/pyproject.toml","spec":"ipykernel>=6.31.0"}
+      - {"source":"proton_pottsmpnn/requirements-extra.txt","spec":"shap>=0.52"}
+      - {"source":"proton_pottsmpnn/requirements-extra.txt","spec":"nbconvert>=7"}
+      - {"source":"proton_pottsmpnn/requirements-extra.txt","spec":"nbformat>=5"}
+      - {"source":"proton_pottsmpnn/requirements-extra.txt","spec":"jupyterlab>=4"}
+    allowlisted_core_overrides: {}
+    compatibility_status: candidate_relax_pending_gpu_canary
+    note: >-
+      Use the vendored Foundry fork, not upstream rc-foundry. Keep ipdb and propka for
+      module-level imports. A newer compatible AtomWorks release is a candidate via the declared
+      lower bound, not a replacement for the previously qualified external environment. HBPLUS
+      and weights are separate runtime assets.
+
+  rf3:
+    assigned_base: base-v2
+    requirement_file: null
+    manifest_paths: ["foundry/pyproject.toml"]
+    upstream_overconstrained: []
+    relaxed_specs: []
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides: {}
+    compatibility_status: verify
+    note: >-
+      External GH_RF3_REPO. The qualified Foundry 4010e3e2 runtime uses AtomWorks 2.1.1, whose ml
+      extra requires Torch <2.8. The retained checkout and its RF3 CUDA extra are not supplied by
+      the vendor root; no newer compatible stack is qualified here.
+
+  rfd3:
+    assigned_base: base-v2
+    requirement_file: null
+    manifest_paths: ["rfd3/pyproject.toml"]
+    upstream_overconstrained: []
+    relaxed_specs: []
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides: {}
+    compatibility_status: verify
+    note: >-
+      External Foundry source (reviewed manifest at e7601390). RFD3 uses its rfd3 extra
+      (pydantic>=2.8). The local external environment uses AtomWorks 2.1.1 with Torch <2.8; the
+      RFD3 source revision and a compatible AtomWorks upgrade are not frozen here.
+
+  rfd4:
+    assigned_base: base-v2
+    requirement_file: null
+    manifest_paths: ["rfd4/pyproject.toml"]
+    upstream_overconstrained:
+      - {"source":"rfd4/pyproject.toml","spec":"requires-python: >=3.12,<3.13","kind":"conservative_python_cap"}
+    relaxed_specs:
+      - "pandas>=2,<3 -> inherit pandas==2.3.3; do not relax the cap."
+    stripped_non_inference_deps: []
+    allowlisted_core_overrides: {}
+    compatibility_status: verify
+    note: >-
+      External ASTROLABE_RFD4_SOURCE (reviewed manifest ed63183a). The full all-cuda12
+      graph did not resolve against base v2. The solver could only use idna 3.4 from the cu126
+      index, below AtomWorks 3.0.4's floor. A Torch-only index probe still found the locked
+      python-dateutil 4.0.0 incompatible with this extra's boto3 graph. No L0 claim.

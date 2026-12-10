@@ -30,6 +30,7 @@ configuration, input preparation and result analysis on a CPU.
 ```bash
 git clone --depth 1 https://github.com/Molaison/Astrolabe.git
 cd Astrolabe
+python3 --version  # Must be 3.11 or newer
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
@@ -37,6 +38,10 @@ astrolabe --help
 astrolabe setup
 astrolabe demo --out-dir outputs/first-check
 ```
+
+If `python3` is older, use `python3.11 -m venv .venv` instead. The CPU
+bootstrap needs Git, Python with venv/pip, and access to the package index; it
+does not require uv, Conda, Apptainer, or just.
 
 Keep the checkout: the editable install makes its `scripts/install.py`
 available to `astrolabe setup` for model installation.
@@ -49,14 +54,39 @@ For model installation, choose only the software needed by your task:
 ```bash
 astrolabe setup --profile protein --dry-run
 astrolabe setup --profile protein
+
+# Alternative: preview a host install with shared bases rather than a SIF.
+astrolabe setup --runner-backend layered-host --profile protein --json
 ```
 
 The `protein` profile selects AlphaFold 2 and LigandMPNN. The `af3` profile
 includes the AF3-TurboAb database and requires
 `--af3-weights /path/to/authorized/models`. Use `--software` for a specific
 catalog selection. `--dry-run` and `--json` print a plan without
-downloads or writes. Model installation uses the source checkout's existing
-container installer. See [the first-run guide](docs/getting_started.md).
+downloads or writes. The explicit `layered-host` runner installs shared
+host environments without a container. See [layered host setup](docs/getting_started.md#install-on-a-layered-host)
+for task-based selections, licenses, and installation receipts.
+
+For a full built-in base SIF plus a read-only tool overlay, keep the adjacent
+base manifest and run:
+
+```bash
+export BASE_SIF="$HOME/.astrolabe/images/base.sif"
+export TOOL=ligandmpnn
+export OVERLAY="$HOME/.astrolabe/layers/$TOOL.sqsh"
+python scripts/containers/apptainer_build.py --build-overlay-layer \
+  --overlay-tool "$TOOL" \
+  --overlay-base-manifest "$BASE_SIF.base-manifest.json" \
+  --overlay-output "$OVERLAY"
+astrolabe setup --sif "$BASE_SIF" --skip-build \
+  --overlay-layer "$OVERLAY" --software "$TOOL"
+```
+
+The overlay packer needs `mksquashfs` but does not need a preinstalled
+Apptainer. Setup bootstraps Apptainer when the host permits it. A full built-in
+SIF, not a partial/task image, is the overlay base. See the
+[SIF overlay guide](container/README.md#mount-a-tool-layer-on-a-full-sif) for
+site limits and the optional layer interpreter.
 
 To install for the exact command you plan to run, put its full argument list
 after `--command`. For example, preview the requirements of this antibody

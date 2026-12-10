@@ -53,6 +53,7 @@ FEATURE_PACKAGES = {
     ),
     "rhofold": ("dm-tree", "einops", "ml-collections", "python-box"),
     "meeko": ("gemmi", "meeko", "rdkit"),
+    "propka": ("propka",),
 }
 OPTIONAL_WHEEL_LOCKS = {
     "requirements.selectors.lock": {"anarcii", "abnumber"},
@@ -72,6 +73,13 @@ CONDA_FEATURE_PACKAGES = {
     "dssp": {"dssp"},
     "openbabel": {"openbabel"},
     "autodock-vina": {"vina", "libboost-python"},
+    # NetCDF and its non-foundation dependencies are only needed by fpocket.
+    "fpocket": {
+        "fpocket", "blosc", "c-ares", "hdf4", "hdf5", "keyutils", "krb5",
+        "libaec", "libcurl", "libedit", "libev", "libjpeg-turbo", "libnetcdf",
+        "libnghttp2", "libpsl", "libssh2", "libzip", "lz4-c", "snappy",
+    },
+    "hole": {"hole2", "libgfortran-ng"},
 }
 
 

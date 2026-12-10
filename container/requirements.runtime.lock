@@ -170,6 +170,8 @@ attrs==25.4.0 \
     #   -r container/requirements.runtime.in
     #   aiohttp
     #   dm-tree
+    #   jsonschema
+    #   referencing
 beartype==0.22.9 \
     --hash=sha256:8f82b54aa723a2848a56008d18875f91c1db02c32ef6a62319a002e3e25a975f \
     --hash=sha256:d16c9bbc61ea14637596c5f6fbff2ee99cbe3573e46a716401734ef50c3060c2
@@ -2606,6 +2608,10 @@ propcache==0.5.2 \
     # via
     #   aiohttp
     #   yarl
+propka==3.5.1 \
+    --hash=sha256:2df2d81adc9205113a0e6f9d96b06b46e29716bc3a71223075dd396e0eefdfc3 \
+    --hash=sha256:d8083b58d8c4c553ff8704c706190fe37ff82253adcd6e53b31d8ad7d6d52257
+    # via -r container/requirements.runtime.in
 protobuf==4.25.9 \
     --hash=sha256:3683c05154252206f7cb2d371626514b3708199d9bcf683b503dabf3a2e38e06 \
     --hash=sha256:438c636de8fb706a0de94a12a268ef1ae8f5ba5ae655a7671fcda5968ba3c9be \
@@ -3582,7 +3588,9 @@ tensorflow-io-gcs-filesystem==0.37.1 \
 termcolor==3.3.0 \
     --hash=sha256:348871ca648ec6a9a983a13ab626c0acce02f515b9e1983332b17af7979521c5 \
     --hash=sha256:cf642efadaf0a8ebbbf4bc7a31cec2f9b5f21a9f726f4ccbb08192c9c26f43a5
-    # via tensorflow-cpu
+    # via
+    #   -r container/requirements.runtime.in
+    #   tensorflow-cpu
 threadpoolctl==3.6.0 \
     --hash=sha256:43a0b8fd5a2928500110039e43a5eed8480b918967083ea48dc3ab9f13c4a7fb \
     --hash=sha256:8ab8b4aa3491d812b623328249fab5302a68d2d71745c8a4c719a2fcaba9f44e
@@ -3725,6 +3733,7 @@ typing-extensions==4.15.0 \
     #   pydantic
     #   pydantic-core
     #   pytorch-lightning
+    #   referencing
     #   tensorflow-cpu
     #   torch
     #   typer

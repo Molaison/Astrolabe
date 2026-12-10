@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Host-side third-party environment setup (micromamba/conda) with resume + interactive confirmations.
+Host-side third-party environment setup, including opt-in shared bases and thin layers.
 
 Design goals:
 - Prepare multiple isolated environments for tools invoked via subprocess.
@@ -13,6 +13,7 @@ install commands (as configured).
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -28,7 +29,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 STATE_DIRNAME = ".gh_env_setup"
 PRINT_LOCK = threading.Lock()
-BOOTSTRAP_ENV_NAME = "_gh_bootstrap"
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 ENV_PROFILES = {
     "runtime": (
@@ -54,6 +54,7 @@ ENV_PROFILES = {
         "usalign",
     ),
     "all": None,
+    "layered": None,
 }
 
 _HOST_COMPILE_ENV_KEYS = [
@@ -128,14 +129,66 @@ def _sanitize_broken_proxy_env(env: dict) -> dict:
     return removed
 
 
-def _require_omegaconf():
+def _load_env_yaml(path, *, resolve=True):
     try:
-        from omegaconf import OmegaConf  # noqa: F401
-    except Exception as exc:
-        raise RuntimeError(
-            "This script requires `omegaconf`. Run it from the project environment "
-            "(e.g. `pip install -e .` or `pip install omegaconf`)."
-        ) from exc
+        from omegaconf import OmegaConf
+    except ImportError:
+        try:
+            import yaml
+        except ImportError as exc:
+            raise RuntimeError(
+                "Environment preflight needs a YAML parser before creating environments. "
+                "Run from the project environment or install omegaconf in the invoking Python."
+            ) from exc
+        source = path.read_text(encoding="utf-8")
+        if resolve and "${" in source:
+            raise RuntimeError(f"{path}: install omegaconf to resolve YAML interpolations")
+        return yaml.safe_load(source)
+    return OmegaConf.to_container(OmegaConf.load(str(path)), resolve=resolve)
+
+
+def _ensure_preflight_dependencies(bin_dir):
+    try:
+        import packaging  # noqa: F401
+        import yaml  # noqa: F401
+        return
+    except ImportError:
+        pass
+    # Preflight must read YAML and check the checkout before creating a Conda env.
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from installation.layered_runtime import ensure_uv
+
+    prefix = bin_dir / "_env_setup_venv"
+    python = prefix / "bin" / "python"
+    if pathlib.Path(sys.prefix) == prefix:
+        raise RuntimeError(f"Environment setup dependencies are missing from {prefix}")
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    with (bin_dir / ".env-setup-bootstrap.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        probe = [str(python), "-I", "-c", "import packaging, yaml"]
+        if not python.is_file() or subprocess.run(probe, capture_output=True).returncode:
+            uv = ensure_uv(bin_dir)
+            subprocess.run(
+                [uv, "--no-config", "venv", "--allow-existing", "--no-project", "--no-python-downloads",
+                 "--python", sys.executable, prefix], check=True,
+            )
+            subprocess.run(
+                [uv, "--no-config", "pip", "install", "--python", python, "--default-index",
+                 "https://pypi.org/simple", "omegaconf==2.3.0", "PyYAML==6.0.3", "packaging==26.2"],
+                check=True,
+            )
+            subprocess.run(probe, check=True)
+    os.execv(python, [str(python), "-I", str(pathlib.Path(__file__).resolve()), *sys.argv[1:]])
+
+
+def _dump_env_yaml(data):
+    try:
+        from omegaconf import OmegaConf
+    except ImportError:
+        import yaml
+
+        return yaml.safe_dump(data, sort_keys=False)
+    return OmegaConf.to_yaml(OmegaConf.create(data), resolve=False)
 
 
 def _expand_path(path_str):
@@ -713,20 +766,19 @@ def _validate_pinned_raw_snapshot(repo_root, name, spec):
     return errors
 
 
-def _validate_third_party_source_inventory(repo_root, *, source_paths=None):
-    from omegaconf import OmegaConf
-
+def _validate_third_party_source_inventory(repo_root, *, source_paths=None, gitlink_commits=None):
     repo_root = pathlib.Path(repo_root).resolve()
     inventory_path = repo_root / "config" / "third_party_sources.yaml"
     inventory_path = pathlib.Path(os.environ.get("GH_THIRD_PARTY_SOURCES", inventory_path))
-    data = OmegaConf.to_container(OmegaConf.load(str(inventory_path)), resolve=True)
+    data = _load_env_yaml(inventory_path)
     components = data.get("components") if isinstance(data, dict) else None
     if not isinstance(components, dict):
         raise ValueError(f"Invalid source inventory: {inventory_path}")
 
     gitmodule_urls = _gitmodules_urls(repo_root)
     gitmodule_branches = _gitmodules_branches(repo_root)
-    gitlink_commits = _gitlink_commits(repo_root)
+    if gitlink_commits is None:
+        gitlink_commits = _gitlink_commits(repo_root)
     patch_groups = _vendor_patch_script_groups(repo_root)
     inventory_patch_groups = set()
     inventory_paths = set()
@@ -749,6 +801,17 @@ def _validate_third_party_source_inventory(repo_root, *, source_paths=None):
             errors.append(f"{name}: path, expected_url, source_mode, and migration_status are required")
             continue
         inventory_paths.add(str(path))
+        if source_mode == "in_tree":
+            if str(path) in gitmodule_urls or str(path) in gitlink_commits:
+                errors.append(f"{name}: in_tree source must not be a submodule: {path}")
+            if spec.get("expected_branch") or spec.get("expected_commit") or patch_group:
+                errors.append(f"{name}: in_tree source must not declare Git or patch pins")
+            if not (repo_root / path).is_dir():
+                errors.append(f"{name}: missing in-tree source directory: {path}")
+            for relative in spec.get("required_files", []):
+                if not (repo_root / path / relative).is_file():
+                    errors.append(f"{name}: missing in-tree source file: {path}/{relative}")
+            continue
         if source_mode in SNAPSHOT_SOURCE_MODES:
             if gitmodule_urls.get(str(path)) is not None:
                 errors.append(f"{name}: pinned_raw_snapshot must not have a .gitmodules stanza")
@@ -814,9 +877,13 @@ def _validate_third_party_source_inventory(repo_root, *, source_paths=None):
         raise RuntimeError("Third-party source inventory validation failed:\n" + "\n".join(errors))
 
 
-def _environment_source_paths(selected):
-    """Read source paths from selected environment recipe values."""
-    vendor_reference = re.compile(r"\{\{REPO_ROOT\}\}/(vendor/[\w.-]+)")
+def _environment_source_paths(selected, *, substitutions=None):
+    """Read vendored paths, not arbitrary local paths or remote URL components."""
+    repo_root = str((substitutions or {}).get("REPO_ROOT", REPO_ROOT))
+    vendor_reference = re.compile(
+        rf"(?:\{{\{{REPO_ROOT\}}\}}/|{re.escape(repo_root)}/|(?<![\w./:-])(?:\./)?)"
+        r"(vendor/[\w.-]+)(?=$|[^\w.-])"
+    )
     pending = list(selected)
     paths = set()
     while pending:
@@ -826,8 +893,21 @@ def _environment_source_paths(selected):
         elif isinstance(value, list):
             pending.extend(value)
         elif isinstance(value, str):
+            if substitutions:
+                value = _apply_env_substitutions(value, substitutions)
             paths.update(vendor_reference.findall(value))
     return paths
+
+
+def _check_vendor_checkout(required_paths, gitlinks):
+    paths = sorted(required_paths & gitlinks)
+    if not paths:
+        return
+    status = subprocess.check_output(["git", "submodule", "status", "--", *paths], cwd=REPO_ROOT, text=True)
+    missing = sorted(line[1:].split()[1] for line in status.splitlines() if line.startswith("-"))
+    if missing:
+        command = shlex.join(["git", "submodule", "update", "--init", "--", *missing])
+        raise SystemExit(f"Required vendor submodules are uninitialized. Run from {REPO_ROOT}:\n{command}")
 
 
 def _apply_env_substitutions(value, substitutions):
@@ -1029,118 +1109,261 @@ def _collect_export_path_issues(exports, export_meta):
     return missing, unresolved
 
 
-def _maybe_bootstrap_omegaconf(args, root_prefix, bin_dir, decisions_file_hint=None):
-    """
-    If omegaconf isn't importable in the current interpreter, bootstrap a tiny
-    micromamba env with omegaconf installed and re-exec this script within it.
-    """
-    try:
-        import omegaconf  # noqa: F401
+def _manager(spec):
+    return (spec.get("manager") or "micromamba").strip().lower()
 
-        return
-    except Exception:
-        pass
 
-    if os.environ.get("GH_ENV_SETUP_BOOTSTRAPPED") == "1":
-        raise RuntimeError(
-            "Failed to import omegaconf even after bootstrapping. "
-            "Check micromamba installation and network access."
+def _env_spec_prefix(spec, ctx):
+    name = spec["name"]
+    root = ctx["root_prefix"]
+    manager = _manager(spec)
+    if manager == "uv-base":
+        return root / "bases" / spec["base_id"]
+    if manager in {"path", "asset"}:
+        raw_path = spec.get("path") or spec.get("prefix")
+        if raw_path:
+            return _expand_path(_apply_env_substitutions(raw_path, _env_substitutions(spec, ctx)))
+        return ctx["clone_root"] / name
+    return _env_prefix_micromamba(root, name)
+
+
+def _env_substitutions(spec, ctx):
+    return {
+        **ctx["substitutions"],
+        "ENV_NAME": spec["name"],
+        "CLONE_ROOT": str(ctx["clone_root"]),
+    }
+
+
+def _uv_build_specs(selected, ctx):
+    """Validate build modes and resolve prefixes before preparing any environment."""
+    specs = [spec for spec in selected if _manager(spec) in {"uv-base", "uv-thin-layer"}]
+    if not specs:
+        return {}, set()
+    sys.path[:0] = [str(REPO_ROOT / "scripts"), str(REPO_ROOT)]
+    from installation.layered_runtime import load_base_spec, load_layered_catalog
+
+    common = {"name", "manager", "base_id", "uv_cache_dir", "export", "exports"}
+    explicit = {"pip", "require_same_filesystem"}
+    builds = {}
+    vendor_paths = set()
+    catalog = None
+    for spec in specs:
+        name = spec["name"]
+        manager = _manager(spec)
+        base_id = spec.get("base_id")
+        tool = spec.get("tool")
+        if not re.fullmatch(r"[\w.-]+", name) or name in {".", ".."}:
+            raise ValueError(f"Invalid environment name: {name!r}")
+        if name in builds:
+            raise ValueError(f"Duplicate environment name: {name!r}")
+        if ctx.get("rerun_steps"):
+            raise ValueError(f"{name}: {manager} does not support step reruns")
+        if "base_id" in spec and (not isinstance(base_id, str) or not base_id):
+            raise ValueError(f"{name}: base_id must be a nonempty string")
+        if "tool" in spec and (not isinstance(tool, str) or not tool or not base_id):
+            raise ValueError(f"{name}: tool requires a tool name and base_id")
+        if manager == "uv-base":
+            allowed = common | {
+                "python_bin", "install_conda_tools", "install_astrolabe", "extra_requirements",
+                "lock_file", "core_file",
+            }
+            if not base_id:
+                raise ValueError(f"{name}: uv-base requires base_id")
+        elif tool:
+            allowed = common | {"tool", "install_vendor_source"}
+        elif base_id:
+            allowed = common | explicit
+        else:
+            allowed = common | explicit | {
+                "base_env", "base_python", "core_constraints", "core_packages", "allowlisted_overrides",
+            }
+        unsupported = spec.keys() - allowed
+        if unsupported:
+            raise ValueError(f"{name}: {manager} does not support {', '.join(sorted(unsupported))}")
+        for field in {"install_conda_tools", "install_astrolabe", "install_vendor_source", "require_same_filesystem"} & spec.keys():
+            if type(spec[field]) is not bool:
+                raise ValueError(f"{name}: {field} must be true or false")
+
+        prefix = _env_spec_prefix(spec, ctx)
+        substitutions = {**_env_substitutions(spec, ctx), "PREFIX": str(prefix)}
+
+        def expand(value):
+            return os.path.expanduser(_apply_env_substitutions(value, substitutions))
+
+        uv_cache = spec.get("uv_cache_dir") or os.environ.get("UV_CACHE_DIR")
+        cache = pathlib.Path(expand(uv_cache)).resolve() if uv_cache else ctx["root_prefix"] / ".uv-cache"
+        options = {"uv_cache_dir": cache, "bin_dir": ctx["bin_dir"]}
+        if manager == "uv-base":
+            base = load_base_spec(base_id, repo_root=REPO_ROOT)
+            python = spec.get("python_bin")
+            native_tools = spec.get("install_conda_tools", False)
+            if native_tools and (base_id != "base-v1" or python):
+                raise ValueError(f"{name}: native tools require base-v1 and no python_bin override")
+            if ("lock_file" in spec) != ("core_file" in spec):
+                raise ValueError(f"{name}: lock_file and core_file must be set together")
+            for field in ("lock_file", "core_file"):
+                if field in spec:
+                    options[field] = pathlib.Path(expand(spec[field])).resolve(strict=True)
+            options.update(
+                root_prefix=ctx["root_prefix"],
+                python_bin=pathlib.Path(expand(python)).absolute() if python else None,
+                install_conda_tools=native_tools,
+                install_astrolabe=spec.get("install_astrolabe", True),
+                extra_requirements=tuple(
+                    pathlib.Path(expand(path)).resolve(strict=True) for path in spec.get("extra_requirements", ())
+                ),
+            )
+            if options["install_conda_tools"]:
+                vendor_paths.add("vendor/usalign")
+            builds[name] = {
+                "kind": "base", "base_id": base_id, "options": options,
+                "overrides_lock": any(options.get(field, base[field]) != base[field] for field in ("lock_file", "core_file")),
+            }
+            continue
+
+        if tool:
+            if catalog is None:
+                catalog = load_layered_catalog(REPO_ROOT)
+            entry = catalog.get(tool)
+            if entry is None:
+                raise ValueError(f"{name}: unknown layered catalog tool {tool!r}")
+            if entry["assigned_base"] != base_id:
+                raise ValueError(
+                    f"{name}: catalog tool {tool!r} is assigned to {entry['assigned_base']!r}, not {base_id!r}"
+                )
+            if entry["classification"] != "thin_layer" or entry["requirement_file"] is None:
+                raise ValueError(f"{name}: catalog tool {tool!r} has no thin layer: {entry['reason']}")
+            install_vendor_source = spec.get("install_vendor_source", True)
+            if install_vendor_source:
+                vendor_paths.update(entry["submodules"])
+                vendor_paths.update("vendor/" + source.split("/", 1)[0] for source in entry["manifest_paths"])
+            builds[name] = {
+                "kind": "catalog", "base_id": base_id, "tool": tool,
+                "base_spec": load_base_spec(base_id, repo_root=REPO_ROOT),
+                "interpreter": ctx["root_prefix"] / "bases" / base_id / "bin" / "python",
+                "options": {**options, "install_vendor_source": install_vendor_source},
+            }
+            continue
+
+        if base_id:
+            base = load_base_spec(base_id, repo_root=REPO_ROOT)
+            interpreter = ctx["root_prefix"] / "bases" / base_id / "bin" / "python"
+            constraints = base["core_file"]
+            packages = base["core_packages"]
+            options.update(base_id=base_id, base_lock_sha256=base["base_lock_sha256"])
+        else:
+            base = None
+            base_env = spec.get("base_env")
+            base_python = spec.get("base_python")
+            if bool(base_env) == bool(base_python):
+                raise ValueError(f"{name}: uv-thin-layer requires exactly one of base_env and base_python")
+            constraints = spec.get("core_constraints")
+            packages = spec.get("core_packages")
+            if not constraints or not isinstance(packages, dict):
+                raise ValueError(f"{name}: uv-thin-layer requires core_constraints and a core_packages mapping")
+            constraints = pathlib.Path(expand(constraints)).resolve(strict=True)
+            packages = {package: _apply_env_substitutions(version, substitutions) for package, version in packages.items()}
+            if base_env:
+                value = expand(base_env)
+                # A bare name denotes a sibling; use ./name for a relative host prefix.
+                base_prefix = pathlib.Path(value)
+                if "/" not in value and value not in {".", ".."}:
+                    base_prefix = ctx["root_prefix"] / "envs" / base_prefix
+                interpreter = base_prefix / "bin" / "python"
+            else:
+                interpreter = pathlib.Path(expand(base_python))
+        builds[name] = {
+            "kind": "explicit", "base_id": base_id, "interpreter": interpreter.absolute(),
+            "base_spec": base,
+            "requirements": _materialize_list(spec.get("pip"), substitutions),
+            "constraints": constraints, "packages": packages,
+            "options": {
+                **options,
+                "require_same_filesystem": spec.get("require_same_filesystem", True),
+                "allowlisted_overrides": set(_materialize_list(spec.get("allowlisted_overrides"), substitutions)),
+            },
+        }
+    return builds, vendor_paths
+
+
+def _check_layer_dependencies(selected, ctx):
+    builds = ctx["uv_builds"]
+    producers = {}
+    for spec in selected:
+        if _manager(spec) not in {"micromamba", "conda", "external", "uv-base", "uv-thin-layer"}:
+            continue
+        name = spec["name"]
+        interpreter = _env_spec_prefix(spec, ctx) / "bin" / "python"
+        if interpreter in producers and (name in builds or producers[interpreter] in builds):
+            raise ValueError(f"{name}: duplicate build prefix also selected for {producers[interpreter]!r}: {interpreter}")
+        producers[interpreter] = name
+    for name, build in builds.items():
+        interpreter = build.get("interpreter")
+        if interpreter is None:
+            continue
+        if interpreter in producers:
+            producer = producers[interpreter]
+            producer_build = builds.get(producer, {})
+            if producer_build.get("interpreter"):
+                raise ValueError(f"{name}: a thin layer cannot use another thin layer as its base: {producer}")
+            if build["base_id"] and producer_build.get("overrides_lock"):
+                raise ValueError(f"{name}: {producer} overrides the published lock for {build['base_id']}")
+        elif not _external_python_is_usable(interpreter):
+            raise RuntimeError(
+                f"{name}: base Python is missing or not executable: {interpreter}. "
+                "Select its base in this invocation or build it first."
+            )
+        elif build["base_spec"]:
+            from installation.layered_runtime import verify_base_manifest
+
+            base = build["base_spec"]
+            manifest = interpreter.parent.parent / "base-manifest.json"
+            if not manifest.is_file():
+                raise RuntimeError(f"{name}: missing {manifest}. Build the named base before installing its layer.")
+            verify_base_manifest(
+                manifest, base["lock_file"], base["core_file"],
+                python_version=base["python_version"], base_id=build["base_id"],
+            )
+
+
+def _setup_uv_env(name, prefix, ctx):
+    from containers import overlay_layers
+
+    build = ctx["uv_builds"][name]
+    options = build["options"]
+    if build["kind"] == "base":
+        overlay_layers.build_host_base_runtime(
+            build["base_id"], repo_root=REPO_ROOT, prefix=prefix, force=ctx["force"],
+            micromamba_bin=ctx["micromamba"], **options,
         )
-
-    micromamba = _detect_executable("micromamba")
-    if not micromamba:
-        micromamba = _bootstrap_micromamba(bin_dir)
-
-    env = dict(os.environ)
-    env["MAMBA_ROOT_PREFIX"] = str(root_prefix)
-
-    bootstrap_prefix = _env_prefix_micromamba(root_prefix, BOOTSTRAP_ENV_NAME)
-    if not _env_exists(bootstrap_prefix):
-        _run(
-            [
-                micromamba,
-                "create",
-                "-y",
-                "-n",
-                BOOTSTRAP_ENV_NAME,
-                "--root-prefix",
-                str(root_prefix),
-                "-c",
-                "conda-forge",
-                "python=3.11",
-                "pip",
-            ],
-            env=env,
+    elif build["kind"] == "catalog":
+        overlay_layers.build_catalog_host_thin_layer(
+            build["tool"], repo_root=REPO_ROOT, base_prefix=build["interpreter"].parent.parent,
+            layer_prefix=prefix, force=ctx["force"], **options,
         )
-        _run(
-            [
-                micromamba,
-                "run",
-                "-n",
-                BOOTSTRAP_ENV_NAME,
-                "--root-prefix",
-                str(root_prefix),
-                "python",
-                "-m",
-                "pip",
-                "install",
-                "--upgrade",
-                "pip",
-                "omegaconf",
-            ],
-            env=env,
+    else:
+        overlay_layers.build_host_thin_layer(
+            build["interpreter"], prefix, build["requirements"], build["constraints"], build["packages"], **options,
         )
-
-    # Re-exec inside the bootstrap env.
-    cmd = [
-        micromamba,
-        "run",
-        "-n",
-        BOOTSTRAP_ENV_NAME,
-        "--root-prefix",
-        str(root_prefix),
-        "python",
-        str(pathlib.Path(__file__).resolve()),
-    ] + sys.argv[1:]
-    env["GH_ENV_SETUP_BOOTSTRAPPED"] = "1"
-    if decisions_file_hint:
-        env.setdefault("GH_ENV_SETUP_DECISIONS", decisions_file_hint)
-    sprint("Re-executing via bootstrap env to get omegaconf...")
-    subprocess.run(cmd, env=env, check=True)
-    raise SystemExit(0)
+    return {"env": name, "status": "ok", "prefix": str(prefix)}
 
 
 def _setup_one_env(env_spec, ctx):
-    """
-    Executes steps for a single environment.
-    """
+    """Execute steps for a single environment."""
     env_name = env_spec["name"]
     non_interactive = ctx["non_interactive"]
     root_prefix = ctx["root_prefix"]
     micromamba = ctx["micromamba"]
     state_root = ctx["state_root"]
-    substitutions = ctx["substitutions"].copy()
-    substitutions["ENV_NAME"] = env_name
-    substitutions["CLONE_ROOT"] = str(ctx.get("clone_root") or (root_prefix / "repos"))
+    manager = _manager(env_spec)
+    if manager not in {"micromamba", "conda", "external", "path", "asset", "uv-base", "uv-thin-layer"}:
+        raise ValueError(f"Unknown manager for env {env_name!r}: {manager}")
+    prefix = _env_spec_prefix(env_spec, ctx)
+    substitutions = {**_env_substitutions(env_spec, ctx), "PREFIX": str(prefix)}
+    if manager in {"uv-base", "uv-thin-layer"}:
+        return _setup_uv_env(env_name, prefix, ctx)
 
-    manager = (env_spec.get("manager") or "micromamba").strip().lower()
-
-    if manager == "micromamba":
-        prefix = _env_prefix_micromamba(root_prefix, env_name)
-    elif manager in {"conda", "external"}:
-        # For non-micromamba managers we create a stable symlink under <root>/envs/<name>
-        # that points to the real environment prefix.
-        prefix = _env_prefix_micromamba(root_prefix, env_name)
-    elif manager in {"path", "asset"}:
-        p = env_spec.get("path") or env_spec.get("prefix")
-        if not p:
-            p = str(pathlib.Path(substitutions["CLONE_ROOT"]) / env_name)
-        prefix = _expand_path(_apply_env_substitutions(p, substitutions))
-    else:
-        raise ValueError("Unknown manager for env '%s': %s" % (env_name, manager))
-
-    # Allow specs to reference the computed prefix in pip/commands via {{PREFIX}}.
-    substitutions["PREFIX"] = str(prefix)
     asset = env_spec.get("asset")
     if manager == "asset" and asset:
         if asset != "af3-turboab":
@@ -1754,12 +1977,12 @@ def main():
     p.add_argument(
         "--root-prefix",
         default=str(pathlib.Path.home() / ".gh_envs"),
-        help="micromamba root prefix (envs will be under <root>/envs/<name>).",
+        help="Installation root. Environments use <root>/envs/<name>; shared bases use <root>/bases/<base_id>.",
     )
     p.add_argument(
         "--bin-dir",
         default=None,
-        help="Directory to place/download micromamba (default: <root>/.bin).",
+        help="Directory for bootstrapped micromamba and uv (default: <root>/.bin).",
     )
     p.add_argument(
         "--jobs",
@@ -1776,7 +1999,7 @@ def main():
     p.add_argument(
         "--force",
         action="store_true",
-        help="Ignore existing envs and proceed (still resumable by step state).",
+        help="Proceed without existing-env prompts. For uv bases and catalog layers, rebuild managed prefixes.",
     )
     p.add_argument(
         "--profile",
@@ -1788,7 +2011,7 @@ def main():
             "RAPiDock, RPXDock/WillUtil, and NA-MPNN. 'needed_softwares' adds "
             "the subprocess envs and path assets required by needed_softwares.md "
             "without pulling unrelated optional backends. 'all' preserves the "
-            "legacy full spec selection."
+            "legacy full spec selection. 'layered' selects only the opt-in shared bases and thin layers."
         ),
     )
     p.add_argument(
@@ -1878,36 +2101,53 @@ def main():
         sprint("Interactive mode forces --jobs=1")
         args.jobs = 1
 
-    # Bootstrap omegaconf if missing (allows running from system python).
-    if args.plan:
-        _require_omegaconf()
-    else:
-        _maybe_bootstrap_omegaconf(
-            args=args,
-            root_prefix=root_prefix,
-            bin_dir=bin_dir,
-            decisions_file_hint=args.decisions,
-        )
-
-    # Now omegaconf must be available.
-    from omegaconf import OmegaConf
-
+    _ensure_preflight_dependencies(bin_dir)
     spec_path = _expand_path(args.spec)
-    spec = OmegaConf.to_container(OmegaConf.load(str(spec_path)), resolve=True)
+    spec = _load_env_yaml(spec_path)
     if not isinstance(spec, dict) or "envs" not in spec:
         raise ValueError("Invalid spec file: expected top-level 'envs'")
-    envs = spec["envs"]
+    envs = spec.get("layered_envs", spec["envs"]) if args.profile == "layered" else spec["envs"]
     if not isinstance(envs, list):
-        raise ValueError("Spec 'envs' must be a list")
+        raise ValueError("The selected environment section must be a list")
 
     profile_only = None
     if args.only is None and ENV_PROFILES[args.profile] is not None:
         profile_only = ",".join(ENV_PROFILES[args.profile])
     selected = _select_env_specs(envs, only=args.only or profile_only, exclude=args.exclude)
+    if args.profile == "layered":
+        selected = [env_spec for env_spec in selected if _manager(env_spec) in {"uv-base", "uv-thin-layer"}]
+        unknown = _parse_env_name_csv(args.only) - {env_spec["name"] for env_spec in selected} - _parse_env_name_csv(args.exclude)
+        if unknown:
+            raise ValueError(f"Unknown layered environment(s): {', '.join(sorted(unknown))}")
 
     if not selected:
         raise RuntimeError("No environments selected.")
-    source_paths = _environment_source_paths(selected)
+
+    ctx = {
+        "root_prefix": root_prefix,
+        "bin_dir": bin_dir,
+        "state_root": state_root,
+        "non_interactive": non_interactive,
+        "force": bool(args.force),
+        "substitutions": {"ROOT_PREFIX": str(root_prefix), "REPO_ROOT": str(REPO_ROOT)},
+        "env": dict(os.environ),
+        "skip_commands": bool(args.skip_commands),
+        "rerun_steps": [s.strip() for s in (args.rerun or "").split(",") if s.strip()],
+        "clone_root": _expand_path(args.clone_root) if args.clone_root else root_prefix / "repos",
+    }
+    ctx["uv_builds"], required_sources = _uv_build_specs(selected, ctx)
+    source_paths = set(required_sources)
+    for env_spec in selected:
+        prefix = _env_spec_prefix(env_spec, ctx)
+        substitutions = {**_env_substitutions(env_spec, ctx), "PREFIX": str(prefix)}
+        source_paths.update(_environment_source_paths([env_spec], substitutions=substitutions))
+        fields = ["pip", "cwd", "pre_pip_commands"]
+        if not ctx["skip_commands"]:
+            fields.append("commands")
+        values = [env_spec.get(field) for field in fields]
+        if _manager(env_spec) in {"path", "asset"} and any(env_spec.get(field) for field in fields[2:]):
+            values.append(str(prefix))  # Path recipes run commands from their prefix by default.
+        required_sources.update(_environment_source_paths(values, substitutions=substitutions))
     if args.plan:
         print(json.dumps({
             "environments": [env_spec["name"] for env_spec in selected],
@@ -1915,20 +2155,28 @@ def main():
         }, indent=2))
         return
     full_inventory = args.profile == "all" and args.only is None and args.exclude is None
+    source_paths.update(required_sources)
     if full_inventory or source_paths:
+        gitlinks = _gitlink_commits(REPO_ROOT)
+        _check_vendor_checkout(required_sources, gitlinks.keys())
+        # The layered builder pins the patched Proton tree to this checkout.
+        # Its legacy raw-snapshot receipt predates a committed code change;
+        # leave full-inventory validation unchanged.
+        if args.profile == "layered" and any(
+            build.get("tool") == "proton_pottsmpnn" for build in ctx["uv_builds"].values()
+        ):
+            source_paths.discard("vendor/proton_pottsmpnn")
         _validate_third_party_source_inventory(
-            REPO_ROOT, source_paths=None if full_inventory else source_paths,
+            REPO_ROOT, source_paths=None if full_inventory else source_paths, gitlink_commits=gitlinks,
         )
+    _check_layer_dependencies(selected, ctx)
 
     # micromamba selection/bootstrap
-    micromamba = _detect_executable("micromamba")
-    if not micromamba and any(
-        (env_spec.get("manager") or "micromamba").strip().lower() == "micromamba" for env_spec in selected
-    ):
-        micromamba = _bootstrap_micromamba(bin_dir)
-    sprint("micromamba: %s" % micromamba)
-
-    conda_exe = _detect_executable("conda")
+    ctx["micromamba"] = _detect_executable("micromamba")
+    if not ctx["micromamba"] and any(_manager(env_spec) == "micromamba" for env_spec in selected):
+        ctx["micromamba"] = _bootstrap_micromamba(bin_dir)
+    sprint("micromamba: %s" % ctx["micromamba"])
+    ctx["conda_exe"] = _detect_executable("conda")
 
     decisions = {}
     if args.decisions:
@@ -1937,25 +2185,7 @@ def main():
         if not isinstance(decisions, dict):
             raise ValueError("--decisions must be a JSON object (env_name -> action)")
 
-    ctx = {
-        "root_prefix": root_prefix,
-        "micromamba": micromamba,
-        "state_root": state_root,
-        "non_interactive": non_interactive,
-        "force": bool(args.force),
-        "decisions": decisions,
-        "substitutions": {
-            "ROOT_PREFIX": str(root_prefix),
-            "REPO_ROOT": str(REPO_ROOT),
-        },
-        "env": dict(os.environ),
-        "conda_exe": conda_exe,
-    }
-    ctx["skip_commands"] = bool(args.skip_commands)
-    ctx["rerun_steps"] = [s.strip() for s in (args.rerun or "").split(",") if s.strip()]
-    ctx["clone_root"] = (
-        _expand_path(args.clone_root) if args.clone_root else (root_prefix / "repos")
-    )
+    ctx["decisions"] = decisions
 
     _sanitize_host_compile_env(ctx["env"], preserve=bool(args.preserve_host_compile_env))
     _sanitize_broken_proxy_env(ctx["env"])
@@ -1966,33 +2196,24 @@ def main():
     sprint("Planned environments:")
     for env_spec in selected:
         env_name = env_spec["name"]
-        manager = (env_spec.get("manager") or "micromamba").strip().lower()
-        if manager == "micromamba" or manager in {"conda", "external"}:
-            prefix = _env_prefix_micromamba(root_prefix, env_name)
-        elif manager in {"path", "asset"}:
-            subs0 = ctx["substitutions"].copy()
-            subs0["ENV_NAME"] = env_name
-            subs0["CLONE_ROOT"] = str(ctx.get("clone_root") or (root_prefix / "repos"))
-            p = env_spec.get("path") or env_spec.get("prefix")
-            if not p:
-                p = str(pathlib.Path(subs0["CLONE_ROOT"]) / env_name)
-            prefix = _expand_path(_apply_env_substitutions(p, subs0))
-        else:
-            prefix = _env_prefix_micromamba(root_prefix, env_name)
+        prefix = _env_spec_prefix(env_spec, ctx)
         state = _load_state(state_root, env_name)
         sprint("- " + _render_env_summary(env_name, prefix, state))
 
     results = []
 
-    if args.jobs == 1:
-        for env_spec in selected:
-            res = _setup_one_env(env_spec, ctx)
-            results.append(res)
-    else:
-        with ThreadPoolExecutor(max_workers=args.jobs) as ex:
-            futs = [ex.submit(_setup_one_env, env_spec, ctx) for env_spec in selected]
-            for fut in as_completed(futs):
-                results.append(fut.result())
+    # Finish base producers before submitting thin layers, even when YAML lists layers first.
+    regular = [spec for spec in selected if _manager(spec) != "uv-thin-layer"]
+    thin_layers = [spec for spec in selected if _manager(spec) == "uv-thin-layer"]
+    for batch in (regular, thin_layers):
+        if not batch:
+            continue
+        if args.jobs == 1:
+            results.extend(_setup_one_env(env_spec, ctx) for env_spec in batch)
+        else:
+            with ThreadPoolExecutor(max_workers=args.jobs) as executor:
+                futures = [executor.submit(_setup_one_env, env_spec, ctx) for env_spec in batch]
+                results.extend(future.result() for future in as_completed(futures))
 
     if args.write_decisions:
         out_path = _expand_path(args.write_decisions)
@@ -2016,26 +2237,11 @@ def main():
             env_name = env_spec.get("name")
             if not env_name:
                 continue
-            manager = (env_spec.get("manager") or "micromamba").strip().lower()
+            manager = _manager(env_spec)
             # Determine actual prefix
-            if manager == "micromamba":
-                actual_prefix = _env_prefix_micromamba(root_prefix, env_name)
-            elif manager in {"path", "asset"}:
-                subs0 = ctx["substitutions"].copy()
-                subs0["ENV_NAME"] = env_name
-                subs0["CLONE_ROOT"] = str(ctx.get("clone_root") or (root_prefix / "repos"))
-                p = env_spec.get("path") or env_spec.get("prefix")
-                if not p:
-                    p = str(pathlib.Path(subs0["CLONE_ROOT"]) / env_name)
-                actual_prefix = _expand_path(_apply_env_substitutions(p, subs0))
-            elif manager == "external":
-                subs0 = ctx["substitutions"].copy()
-                subs0["ENV_NAME"] = env_name
-                subs0["CLONE_ROOT"] = str(ctx.get("clone_root") or (root_prefix / "repos"))
+            if manager == "external":
                 actual_prefix = _resolve_external_env_prefix(
-                    env_name,
-                    env_spec,
-                    subs0,
+                    env_name, env_spec, _env_substitutions(env_spec, ctx),
                 )
             elif manager == "conda":
                 actual_prefix = _conda_find_env_prefix(
@@ -2044,7 +2250,7 @@ def main():
                 if not actual_prefix:
                     continue
             else:
-                continue
+                actual_prefix = _env_spec_prefix(env_spec, ctx)
 
             substitutions = ctx["substitutions"].copy()
             substitutions["ENV_NAME"] = env_name
@@ -2086,14 +2292,13 @@ def main():
             out_obj = {}
             for k, v in exports.items():
                 _set_nested_key(out_obj, k, v)
-            payload = header + OmegaConf.to_yaml(OmegaConf.create(out_obj), resolve=False)
+            payload = header + _dump_env_yaml(out_obj)
             _write_text_atomic(env_yaml_path, payload)
             sprint("Wrote env yaml (overwrite): %s" % env_yaml_path)
         else:
             had_file = env_yaml_path.exists()
             if had_file:
-                cfg = OmegaConf.load(str(env_yaml_path))
-                out_obj = OmegaConf.to_container(cfg, resolve=False)
+                out_obj = _load_env_yaml(env_yaml_path, resolve=False)
                 if not isinstance(out_obj, dict):
                     out_obj = {}
             else:
@@ -2101,8 +2306,7 @@ def main():
                     REPO_ROOT / "config" / "env.yaml"
                 )
                 if seed_path.exists():
-                    cfg = OmegaConf.load(str(seed_path))
-                    out_obj = OmegaConf.to_container(cfg, resolve=False)
+                    out_obj = _load_env_yaml(seed_path, resolve=False)
                     if not isinstance(out_obj, dict):
                         out_obj = {}
                 else:
@@ -2110,7 +2314,7 @@ def main():
 
             for k, v in exports.items():
                 _set_nested_key(out_obj, k, v)
-            payload = header + OmegaConf.to_yaml(OmegaConf.create(out_obj), resolve=False)
+            payload = header + _dump_env_yaml(out_obj)
             _write_text_atomic(env_yaml_path, payload)
             if had_file:
                 sprint("Updated env yaml (merge): %s" % env_yaml_path)

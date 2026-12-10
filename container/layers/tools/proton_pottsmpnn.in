@@ -1,0 +1,24 @@
+# proton_pottsmpnn, base-v2. Incremental wheels only; see relaxations.yaml.
+rootutils>=1.0.7,<1.1
+environs>=11,<12
+wandb>=0.15.10,<1
+rich>=13.9.4
+jaxtyping>=0.2.17,<1
+beartype>=0.18,<1
+typer>=0.20,<1
+lightning>=2.5
+loralib>=0.1.1
+einx>=0.1,<1
+opt-einsum>=3.4,<4
+dm-tree>=0.1.6,<1
+zstandard
+atomworks[ml]>=2.1.1
+assertpy
+toolz
+flaml>=2.6
+xgboost>=2.1
+lightgbm>=4.6
+scikit-learn>=1.8,<1.9
+ipdb
+matplotlib>=3.8
+propka>=3.5
