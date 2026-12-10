@@ -577,40 +577,62 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
             residues = [chains[c][0][p] for c, p in keys]
             actual_types = [chains[c][1][p] for c, p in keys]
             target = np.array([r[a].coord for r in residues for a in BACKBONE], float)
-            ca_distance = np.linalg.norm(target[1]-target[4])
-            selected = []
-            site_records = records if _candidate_record_index is None else _candidate_record_index.query(target, params['max_backbone_rmsd'],
-                site_types=[([actual] if spec['sequence']=='fixed' else spec['residue_type']) for spec,actual in zip(specs,actual_types)],site_keys=keys)
-            for record in site_records:
+            query_fits = getattr(_candidate_record_index, 'query_fits', None)
+            if query_fits is not None:
+                indexed = query_fits(target, params['max_backbone_rmsd'],
+                    site_types=[([actual] if spec['sequence']=='fixed' else spec['residue_type'])
+                                for spec,actual in zip(specs,actual_types)],site_keys=keys)
+                counts.update(indexed['counts'])
+                fitted_records = indexed['fits']
+            else:
+                ca_distance = np.linalg.norm(target[1]-target[4])
+                selected = []
+                site_records = records if _candidate_record_index is None else _candidate_record_index.query(
+                    target, params['max_backbone_rmsd'],
+                    site_types=[([actual] if spec['sequence']=='fixed' else spec['residue_type'])
+                                for spec,actual in zip(specs,actual_types)],site_keys=keys)
+                for record in site_records:
+                    index, roles, mobile, edges = record
+                    identities = [pairs[index][role]['aa'] for role in roles]
+                    if any(spec['sequence'] == 'mutable' and aa != actual and aa in excluded_aas
+                           for spec, aa, actual in zip(specs, identities, actual_types)):
+                        counts['rejected_excluded_aa'] += 1
+                        continue
+                    if any((spec['residue_type'] is not None and aa not in spec['residue_type']) or
+                           (spec['sequence'] == 'fixed' and aa != actual)
+                           for spec, aa, actual in zip(specs, identities, actual_types)):
+                        counts['rejected_identity'] += 1
+                        continue
+                    if abs(np.linalg.norm(mobile[1]-mobile[4])-ca_distance) <= math.sqrt(12)*params['max_backbone_rmsd']+1e-8:
+                        selected.append(record)
+                counts['distance_candidates'] += len(selected)
+                if not selected:
+                    continue
+                # Native batched proper Kabsch: six N/CA/C anchors.
+                mobiles = np.array([r[2] for r in selected])
+                xc, tc = mobiles-mobiles.mean(1, keepdims=True), target-target.mean(0)
+                u, _, vt = np.linalg.svd(np.einsum('nki,kj->nij', xc, tc))
+                d = np.ones((len(selected), 3)); d[:, 2] = np.linalg.det(u @ vt)
+                rotations = (u*d[:, None, :]) @ vt
+                rmsds = np.sqrt(np.mean(np.sum((xc @ rotations-tc)**2, axis=2), axis=1))
+                counts['backbone_fits'] += len(selected)
+                counts['rejected_backbone'] += int(np.count_nonzero(rmsds > params['max_backbone_rmsd']))
+                fitted_records = [(selected[k], float(rmsds[k]), rotations[k],
+                    target.mean(0)-selected[k][2].mean(0) @ rotations[k])
+                    for k in np.flatnonzero(rmsds <= params['max_backbone_rmsd'])]
+            for record, rmsd, rotation, translation in fitted_records:
                 index, roles, mobile, edges = record
                 identities = [pairs[index][role]['aa'] for role in roles]
-                if any(spec['sequence'] == 'mutable' and aa != actual and aa in excluded_aas
-                       for spec, aa, actual in zip(specs, identities, actual_types)):
-                    counts['rejected_excluded_aa'] += 1
-                    continue
-                if any((spec['residue_type'] is not None and aa not in spec['residue_type']) or
-                       (spec['sequence'] == 'fixed' and aa != actual)
-                       for spec, aa, actual in zip(specs, identities, actual_types)):
-                    counts['rejected_identity'] += 1
-                    continue
-                if abs(np.linalg.norm(mobile[1]-mobile[4])-ca_distance) <= math.sqrt(12)*params['max_backbone_rmsd']+1e-8:
-                    selected.append(record)
-            counts['distance_candidates'] += len(selected)
-            if not selected:
-                continue
-            # v1 batched proper Kabsch: six N/CA/C anchors, one rigid pair transform.
-            mobiles = np.array([r[2] for r in selected])
-            xc, tc = mobiles-mobiles.mean(1, keepdims=True), target-target.mean(0)
-            u, _, vt = np.linalg.svd(np.einsum('nki,kj->nij', xc, tc))
-            d = np.ones((len(selected), 3)); d[:, 2] = np.linalg.det(u @ vt)
-            rotations = (u*d[:, None, :]) @ vt
-            rmsds = np.sqrt(np.mean(np.sum((xc @ rotations-tc)**2, axis=2), axis=1))
-            counts['backbone_fits'] += len(selected)
-            counts['rejected_backbone'] += int(np.count_nonzero(rmsds > params['max_backbone_rmsd']))
-            for k in np.flatnonzero(rmsds <= params['max_backbone_rmsd']):
-                index, roles, mobile, edges = selected[k]
-                rotation = rotations[k]
-                translation = target.mean(0)-mobile.mean(0) @ rotation
+                if query_fits is not None:
+                    if any(spec['sequence'] == 'mutable' and aa != actual and aa in excluded_aas
+                           for spec, aa, actual in zip(specs, identities, actual_types)):
+                        counts['rejected_excluded_aa'] += 1
+                        continue
+                    if any((spec['residue_type'] is not None and aa not in spec['residue_type']) or
+                           (spec['sequence'] == 'fixed' and aa != actual)
+                           for spec, aa, actual in zip(specs, identities, actual_types)):
+                        counts['rejected_identity'] += 1
+                        continue
                 if _placement_filter is not None and not _placement_filter(keys, pairs[index], roles, rotation, translation):
                     counts['rejected_target_distance'] += 1
                     continue
@@ -628,9 +650,7 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
                         reference_mutations > max_total_mutations+recoverable):
                     counts['rejected_budget'] += 1
                     continue
-                rotation = rotations[k]
-                translation = target.mean(0)-mobile.mean(0) @ rotation
-                fits.append((float(rmsds[k]), keys, index, roles, rotation, translation, proposed, edges))
+                fits.append((rmsd, keys, index, roles, rotation, translation, proposed, edges))
         return fits, counts
 
     candidates = []
