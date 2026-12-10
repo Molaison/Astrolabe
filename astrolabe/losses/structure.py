@@ -234,171 +234,164 @@ def dssp_wrapper(file):
     file = str(file)
     dssp_exec = resolve_loss_runtime_context().runtime_resources.dssp_path
     dssp_input = file
+    tmp_file = None
     dssp_tmp_file = None
     try:
-        dssp_input, dssp_tmp_file = _protein_only_pdb_for_dssp(str(file))
-    except Exception as exc:
-        logging.warning("Failed to create protein-only DSSP input for %s: %s", file, exc)
-    if dssp_exec and str(file).endswith((".pdb", ".cif")):
         try:
-            import biotite.structure.io as strucio
-            from biotite.application.dssp import DsspApp
-
-            atoms = strucio.load_structure(dssp_input)
-            sse = DsspApp.annotate_sse(atoms, bin_path=str(dssp_exec))
-            result = [str(x) for x in np.asarray(sse).tolist()]
-            if dssp_tmp_file is not None:
-                os.remove(dssp_tmp_file)
-                dssp_tmp_file = None
-            return result
+            dssp_input, dssp_tmp_file = _protein_only_pdb_for_dssp(str(file))
         except Exception as exc:
-            logging.warning(
-                "Biotite DSSP path failed for %s via %s: %s; falling back to legacy DSSP wrapper",
-                file,
-                dssp_exec,
-                exc,
-            )
-    tmp_file = None
-    if file.endswith(".cif"):
-        from astrolabe.utils.mmcif_fallback import write_centered_pdb_from_mmcif
-
-        cif_path = pathlib.Path(file)
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            delete=False,
-            suffix=".pdb",
-            prefix=cif_path.name + ".dssp_tmp.",
-            dir=str(cif_path.parent),
-        ) as tmp:
-            tmp_file = tmp.name
-        write_centered_pdb_from_mmcif(cif_path, pathlib.Path(tmp_file))
-        file = tmp_file
-    elif not file.endswith(".pdb"):
-        raise ValueError("Unsupported file format: {}".format(file))
-
-    if dssp_tmp_file is not None:
-        os.remove(dssp_tmp_file)
-        dssp_tmp_file = None
-    try:
-        dssp_input, dssp_tmp_file = _protein_only_pdb_for_dssp(str(file))
-    except Exception as exc:
-        logging.warning("Failed to create protein-only DSSP input for %s: %s", file, exc)
-        dssp_input = file
-
-    dssp_exec = resolve_loss_runtime_context().runtime_resources.dssp_path
-    dssp_candidates = []
-    if dssp_exec:
-        cand = str(dssp_exec)
-        dssp_candidates.append(cand)
-        # Treat relative paths as repo-root relative (Hydra often chdirs into the
-        # run directory, so relative paths would otherwise break).
-        try:
-            p = pathlib.Path(cand)
-            if not p.is_absolute():
-                repo_root = pathlib.Path(__file__).resolve().parents[2]
-                dssp_candidates.append(str(repo_root / p))
-        except Exception:
-            pass
-    for name in ("dssp", "mkdssp"):
-        p = shutil.which(name)
-        if p:
-            dssp_candidates.append(p)
-    dssp_candidates.extend(("/usr/bin/dssp", "/usr/bin/mkdssp"))
-
-    dssp_bin = None
-    for cand in dssp_candidates:
-        if not cand:
-            continue
-        try:
-            import pathlib
-
-            if pathlib.Path(cand).exists():
-                dssp_bin = cand
-                break
-        except Exception:
-            continue
-
-    if not dssp_bin:
-        raise FileNotFoundError(
-            "DSSP executable not found. Install dssp/mkdssp or set runtime_resources.dssp_path."
-        )
-
-    # mkdssp has a different CLI from classic DSSP; some builds don't support
-    # extra flags (e.g. --output-format). Use the mkdssp-native interface.
-    if _looks_like_mkdssp(str(dssp_bin)):
-        import importlib
-        import warnings
-        from io import StringIO
-
-        dssp_mod = importlib.import_module("Bio.PDB.DSSP")
-
-        # 'mkdssp -o stdout' is not reliably treated as stdout across builds;
-        # write to a temp file and parse it.
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            delete=False,
-            suffix=".dssp",
-            prefix="mkdssp.",
-        ) as tmp_out:
-            out_path = tmp_out.name
-
-        try:
-            cmd = [str(dssp_bin), "-i", dssp_input, "-o", out_path]
-            completed = subprocess.run(
-                cmd,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
-            err = completed.stderr
-            if err and err.strip():
-                warnings.warn(err)
-
+            logging.warning("Failed to create protein-only DSSP input for %s: %s", file, exc)
+        if dssp_exec and str(file).endswith((".pdb", ".cif")):
             try:
-                with open(out_path, "r", encoding="utf-8") as f:
-                    out = f.read()
-            except Exception:
-                out = ""
+                import biotite.structure.io as strucio
+                from biotite.application.dssp import DsspApp
 
-            if not out.strip():
+                atoms = strucio.load_structure(dssp_input)
+                sse = DsspApp.annotate_sse(atoms, bin_path=str(dssp_exec))
+                return [str(x) for x in np.asarray(sse).tolist()]
+            except Exception as exc:
                 logging.warning(
-                    "DSSP failed to produce output for %s via %s; using Biotite geometry SSE fallback",
+                    "Biotite DSSP path failed for %s via %s: %s; falling back to legacy DSSP wrapper",
                     file,
-                    dssp_bin,
+                    dssp_exec,
+                    exc,
                 )
-                try:
-                    return _dssp_list_from_biotite_geometry(dssp_input)
-                finally:
-                    if tmp_file is not None:
-                        os.remove(tmp_file)
-                    if dssp_tmp_file is not None:
-                        os.remove(dssp_tmp_file)
+        if file.endswith(".cif"):
+            from astrolabe.utils.mmcif_fallback import write_centered_pdb_from_mmcif
 
-            dssp_tuple = dssp_mod._make_dssp_dict(StringIO(out))[0]
-        finally:
+            cif_path = pathlib.Path(file)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                delete=False,
+                suffix=".pdb",
+                prefix=cif_path.name + ".dssp_tmp.",
+                dir=str(cif_path.parent),
+            ) as tmp:
+                tmp_file = tmp.name
+            write_centered_pdb_from_mmcif(cif_path, pathlib.Path(tmp_file))
+            file = tmp_file
+        elif not file.endswith(".pdb"):
+            raise ValueError("Unsupported file format: {}".format(file))
+
+        if dssp_tmp_file is not None:
             try:
-                os.remove(out_path)
+                os.remove(dssp_tmp_file)
+            except FileNotFoundError:
+                pass
+            dssp_tmp_file = None
+        try:
+            dssp_input, dssp_tmp_file = _protein_only_pdb_for_dssp(str(file))
+        except Exception as exc:
+            logging.warning("Failed to create protein-only DSSP input for %s: %s", file, exc)
+            dssp_input = file
+
+        dssp_exec = resolve_loss_runtime_context().runtime_resources.dssp_path
+        dssp_candidates = []
+        if dssp_exec:
+            cand = str(dssp_exec)
+            dssp_candidates.append(cand)
+            # Treat relative paths as repo-root relative (Hydra often chdirs into the
+            # run directory, so relative paths would otherwise break).
+            try:
+                p = pathlib.Path(cand)
+                if not p.is_absolute():
+                    repo_root = pathlib.Path(__file__).resolve().parents[2]
+                    dssp_candidates.append(str(repo_root / p))
             except Exception:
                 pass
-    else:
-        from Bio.PDB.DSSP import dssp_dict_from_pdb_file
+        for name in ("dssp", "mkdssp"):
+            p = shutil.which(name)
+            if p:
+                dssp_candidates.append(p)
+        dssp_candidates.extend(("/usr/bin/dssp", "/usr/bin/mkdssp"))
 
-        dssp_tuple = dssp_dict_from_pdb_file(dssp_input, DSSP=str(dssp_bin))[0]
+        dssp_bin = None
+        for cand in dssp_candidates:
+            if not cand:
+                continue
+            try:
+                if pathlib.Path(cand).exists():
+                    dssp_bin = cand
+                    break
+            except Exception:
+                continue
 
-    if tmp_file is not None:
-        # remove the temporary pdb file
-        os.remove(tmp_file)
-    if dssp_tmp_file is not None:
-        os.remove(dssp_tmp_file)
+        if not dssp_bin:
+            raise FileNotFoundError(
+                "DSSP executable not found. Install dssp/mkdssp or set runtime_resources.dssp_path."
+            )
 
-    dssp_list = []
-    for key in dssp_tuple.keys():
-        dssp_list.append(dssp_tuple[key][1])
+        # mkdssp has a different CLI from classic DSSP; some builds don't support
+        # extra flags (e.g. --output-format). Use the mkdssp-native interface.
+        if _looks_like_mkdssp(str(dssp_bin)):
+            import importlib
+            import warnings
+            from io import StringIO
 
-    return dssp_list
+            dssp_mod = importlib.import_module("Bio.PDB.DSSP")
+
+            # 'mkdssp -o stdout' is not reliably treated as stdout across builds;
+            # write to a temp file and parse it.
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                delete=False,
+                suffix=".dssp",
+                prefix="mkdssp.",
+            ) as tmp_out:
+                out_path = tmp_out.name
+
+            try:
+                cmd = [str(dssp_bin), "-i", dssp_input, "-o", out_path]
+                completed = subprocess.run(
+                    cmd,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    check=False,
+                )
+                err = completed.stderr
+                if err and err.strip():
+                    warnings.warn(err)
+
+                try:
+                    with open(out_path, "r", encoding="utf-8") as f:
+                        out = f.read()
+                except Exception:
+                    out = ""
+
+                if not out.strip():
+                    logging.warning(
+                        "DSSP failed to produce output for %s via %s; using Biotite geometry SSE fallback",
+                        file,
+                        dssp_bin,
+                    )
+                    return _dssp_list_from_biotite_geometry(dssp_input)
+
+                dssp_tuple = dssp_mod._make_dssp_dict(StringIO(out))[0]
+            finally:
+                try:
+                    os.remove(out_path)
+                except Exception:
+                    pass
+        else:
+            from Bio.PDB.DSSP import dssp_dict_from_pdb_file
+
+            dssp_tuple = dssp_dict_from_pdb_file(dssp_input, DSSP=str(dssp_bin))[0]
+
+        dssp_list = []
+        for key in dssp_tuple.keys():
+            dssp_list.append(dssp_tuple[key][1])
+
+        return dssp_list
+    finally:
+        for path in (tmp_file, dssp_tmp_file):
+            if path is not None:
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
 
 
 def _collapse_dssp_symbol(sym: str) -> str:

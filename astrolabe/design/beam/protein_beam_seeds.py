@@ -4,6 +4,15 @@ import json
 from pathlib import Path
 
 
+def _source_digest(source_sha256, relpath):
+    if relpath in source_sha256:
+        return source_sha256[relpath]
+    basename = Path(relpath).name
+    if basename in source_sha256:
+        return source_sha256[basename]
+    raise KeyError(relpath)
+
+
 def load_root(cfg, source_state, contract):
     from omegaconf import OmegaConf
     from astrolabe.design.beam.protein_beam_contract import content_sha256
@@ -42,11 +51,12 @@ def load_root(cfg, source_state, contract):
         for filename,digest in identity.file_sha256.items():
             if content_sha256(package/filename)!=str(digest):
                 raise ValueError('Root prediction implementation changed')
-        if previous['source_sha256']['protein_beam_inputs.py']!=contract['source_sha256']['protein_beam_inputs.py']:
+        inputs_key = 'astrolabe/design/beam/protein_beam_inputs.py'
+        if _source_digest(previous['source_sha256'], inputs_key) != _source_digest(contract['source_sha256'], inputs_key):
             raise ValueError('Root fixed-target input adapter changed')
     else:
-        for name in ('interface_holes.py','interaction.py'):
-            if previous['source_sha256'][name]!=contract['source_sha256'][name]:
+        for relpath in ('astrolabe/losses/interface_holes.py', 'astrolabe/losses/interaction.py'):
+            if _source_digest(previous['source_sha256'], relpath) != _source_digest(contract['source_sha256'], relpath):
                 raise ValueError('Root native metric implementation differs without audited prediction provenance')
     for filename,digest in previous['data_sha256'].items():
         if contract['data_sha256'].get(filename)!=digest or content_sha256(filename)!=digest:
