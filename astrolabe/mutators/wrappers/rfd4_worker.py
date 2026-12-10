@@ -7,6 +7,9 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
+import time
+import uuid
 import sys
 import sysconfig
 
@@ -857,19 +860,56 @@ def _inverse_model_class(base):
     return InverseProteina
 
 
+def _register_resident_strategy():
+    """Keep checkpoint tensors on the assigned GPU when a per-request Trainer exits."""
+    import torch
+    from lightning.pytorch.strategies import SingleDeviceStrategy, StrategyRegistry
+
+    name = "astrolabe_rfd4_resident"
+    if name in StrategyRegistry:
+        return name
+
+    class ResidentSingleDevice(SingleDeviceStrategy):
+        def __init__(self):
+            super().__init__(device=torch.device("cuda", torch.cuda.current_device()))
+
+        def teardown(self):
+            # Lightning owns the Trainer plugins. The daemon owns this module.
+            # Detach only while Strategy.teardown would move it back to CPU.
+            module = self._lightning_module
+            self._lightning_module = None
+            try:
+                super().teardown()
+            finally:
+                self._lightning_module = module
+
+    StrategyRegistry.register(name, ResidentSingleDevice)
+    return name
+
+
 def _load(settings):
     from omegaconf import OmegaConf
     from rfproteina.proteina import Proteina
     from rfproteina.generate import run_generation
     loader = (_inverse_model_class(Proteina) if settings["generation"].get("mode") == "inverse_folding"
               else Proteina)
+    strategy = _register_resident_strategy()
+    load_start = time.monotonic()
     model = loader.from_pretrained(settings["model_dir"], local_files_only=True)
 
+    load_seconds = time.monotonic() - load_start
+    instance = uuid.uuid4().hex
+    requests = 0
+
     def infer(payload):
+        nonlocal requests
+        requests += 1
+        started = time.monotonic()
         mode = settings["generation"].get("mode", "partial")
         if payload["request"].get("mode", "partial") != mode:
             raise ValueError("RFD4 resident generation mode differs from request")
         root = Path(payload["root"])
+        prepared = prepare(payload)
         # A unique parent also isolates native results_<run>_<job>.csv skip checks.
         run_root = root / "native"
         run_root.mkdir(exist_ok=False)
@@ -884,19 +924,44 @@ def _load(settings):
         if covalent:
             model.covalent_request = payload["request"]
             model.covalent_features = None
+        # Native run_generation builds a fresh Trainer and seeds every request.
+        # Lightning accepts registered strategies through its Trainer environment.
+        # Only select ours for the standard single-device generation path.
+        use_resident_strategy = (cfg.hardware.ngpus_per_node_ == cfg.hardware.nnodes_ == 1
+                                 and "PL_TRAINER_STRATEGY" not in os.environ)
+        if use_resident_strategy:
+            os.environ["PL_TRAINER_STRATEGY"] = strategy
+        devices_before = sorted({str(parameter.device) for parameter in model.parameters()})
+        sampling_start = time.monotonic()
         try:
             run_generation(cfg, model=model)
         finally:
+            if use_resident_strategy:
+                del os.environ["PL_TRAINER_STRATEGY"]
             if mobile:
                 model.mobile_request = None
             if covalent:
                 model.covalent_request = None
+        sampling_seconds = time.monotonic() - sampling_start
+        devices_after = sorted({str(parameter.device) for parameter in model.parameters()})
+        if use_resident_strategy and not all(device.startswith("cuda:") for device in devices_after):
+            raise RuntimeError(f"RFD4 resident weights left CUDA after inference: {devices_after}")
         if covalent and model.covalent_features is None:
             raise ValueError("No native covalent model batch was consumed")
         outputs = sorted((run_root / "outputs/inference_samples").rglob("*_generated.cif"))
         if len(outputs) != 1:
             raise RuntimeError(f"Native RFD4 must emit exactly one full generated CIF, got {len(outputs)}")
-        return {"structure_path": str(outputs[0]), "provenance": {"mode": mode, "effective_config": resolved,
+        if not outputs[0].resolve().is_relative_to(run_root.resolve()):
+            raise RuntimeError("Native output is outside its private request directory")
+        shutil.copyfile(outputs[0], root / "generated.cif")
+        validation = validate(payload)
+        if validation["mapping"] != prepared["mapping"]:
+            raise RuntimeError("Input mapping changed during generation")
+        return {"validation": validation, "provenance": {"mode": mode, "effective_config": resolved,
+                "resident": {"model_instance": instance, "pid": os.getpid(), "request_number": requests,
+                             "weight_load_seconds": load_seconds, "devices_before": devices_before,
+                             "devices_after": devices_after, "sampling_seconds": sampling_seconds,
+                             "worker_seconds": time.monotonic() - started},
                 **({"covalent_features": model.covalent_features} if covalent else {}),
                 **({"sampled_ligand_atoms": len(mobile)} if mobile else {}),
                 "loader": "Proteina.from_pretrained(local_files_only=True)",

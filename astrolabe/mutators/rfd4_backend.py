@@ -159,6 +159,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                 raise FileNotFoundError(path)
         self._client = None
         self._client_identity = None
+        self._release_client = None
         self._digests = {}
         self._mutex = threading.RLock()
 
@@ -400,6 +401,26 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         except Exception as error:
             raise RuntimeError(f"Invalid RFD4 cache entry preserved at {root}: {error}") from error
 
+    def _open_client(self, identity_digest):
+        from astrolabe.runtime.model_execution import NativeModelClient, acquire_repeat_client, register_model_owner
+
+        settings = {"source_dir": str(self.source_dir), "model_dir": str(self.model_dir),
+                    "generation": self.generation, "asset_identity": identity_digest}
+        env = self._env()
+        key = (identity_digest, self.python_bin, tuple(sorted(env.items())),
+               self.request_timeout, os.environ.get("ASTROLABE_RESOURCE_SOCKET"),
+               os.environ.get("ASTROLABE_RESIDENT_MODEL_REGISTRY"))
+
+        def create():
+            return NativeModelClient(
+                "rfd4", "astrolabe.mutators.wrappers.rfd4_worker:create_handler", settings,
+                python_bin=self.python_bin, cwd=str(self.source_dir), env=env,
+                request_timeout=self.request_timeout, startup_timeout=self.request_timeout)
+
+        self._client, self._release_client = acquire_repeat_client("rfd4", key, create)
+        self._client_identity = identity_digest
+        register_model_owner(self)
+
     def _generate_native(self, request: GenerationRequest) -> GeneratedStructure:
         record, source = self._request(request)
         with self._mutex:
@@ -415,30 +436,15 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                 staging = Path(tempfile.mkdtemp(prefix=f".{digest}.", dir=self.cache_dir))
                 (staging / record["source_file"]).write_bytes(source)
                 (staging / "request.json").write_bytes(_json(record))
-                prepared = self._cpu("prepare", {"root": str(staging), "request": record})
                 identity_digest = hashlib.sha256(_json(identity)).hexdigest()
                 if self._client is not None and self._client_identity != identity_digest:
                     raise RuntimeError("RFD4 assets changed under a resident model; shut it down before reuse")
                 if self._client is None:
-                    from astrolabe.runtime.model_execution import NativeModelClient, register_model_owner
-                    self._client = NativeModelClient(
-                        "rfd4", "astrolabe.mutators.wrappers.rfd4_worker:create_handler",
-                        {"source_dir": str(self.source_dir), "model_dir": str(self.model_dir),
-                         "generation": self.generation}, python_bin=self.python_bin,
-                        cwd=str(self.source_dir), env=self._env(), request_timeout=self.request_timeout,
-                        startup_timeout=self.request_timeout)
-                    self._client_identity = identity_digest
-                    register_model_owner(self)
-                result = self._client.request({"root": str(staging), "request": record})
-                _check_inverse_run(record, identity, result.get("provenance", {}))
-                generated = Path(result["structure_path"])
-                if not generated.is_relative_to(staging) or not generated.is_file():
-                    raise RuntimeError("Native output is outside its private request directory")
-                (staging / "generated.cif").write_bytes(generated.read_bytes())
-                validation = self._cpu("validate", {"root": str(staging), "request": record,
-                                                    "max_fixed_atom_rmsd": self.max_fixed_atom_rmsd})
-                if prepared["mapping"] != validation["mapping"]:
-                    raise RuntimeError("Input mapping changed during generation")
+                    self._open_client(identity_digest)
+                result = self._client.request({"root": str(staging), "request": record,
+                                               "max_fixed_atom_rmsd": self.max_fixed_atom_rmsd})
+                _check_inverse_run(record, identity, result["provenance"])
+                validation = result["validation"]
                 if self.fingerprint() != identity:
                     raise RuntimeError("Scientific assets changed during native generation")
                 checksums = {name: _sha(staging / name) for name in
@@ -487,6 +493,10 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
     def shutdown(self):
         with self._mutex:
             if self._client is not None:
-                self._client.shutdown()
+                if self._release_client is None:
+                    self._client.shutdown()
+                else:
+                    self._release_client()
+                    self._release_client = None
                 self._client = None
                 self._client_identity = None

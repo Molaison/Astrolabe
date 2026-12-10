@@ -604,6 +604,63 @@ def register_model_owner(owner) -> None:
         owners.add(owner, source=scope)
 
 
+@dataclass
+class _RepeatClient:
+    key: tuple
+    client: NativeModelClient
+    in_use: bool = True
+
+
+_REPEAT_CLIENTS = ContextVar("astrolabe_repeat_clients", default=None)
+
+
+@contextmanager
+def repeat_client_scope():
+    """Own explicitly shared native clients until this serial repeat plan ends."""
+    with model_run_scope() as owners:
+        token = _REPEAT_CLIENTS.set((owners, {}, threading.RLock()))
+        try:
+            yield
+        finally:
+            _REPEAT_CLIENTS.reset(token)
+
+
+def acquire_repeat_client(backend, key, factory):
+    """Lend one idle, compatible client per backend to a repeat-local owner."""
+    scope = _REPEAT_CLIENTS.get()
+    if scope is None:
+        return factory(), None
+    owners, clients, lock = scope
+    with lock:
+        entry = clients.get(backend)
+        if entry is not None and entry.in_use:
+            # A second live alias needs its own request receipts and lifecycle.
+            return factory(), None
+        if entry is None or entry.key != key:
+            if entry is not None:
+                entry.client.shutdown()
+                del clients[backend]
+            # Both the transport and client must close before the batch broker.
+            # Keep placement, RNG and profiling bound to the actual caller.
+            run_token = _RUN_OWNERS.set(owners)
+            startup_token = _STARTUP_SCOPE.set(None)
+            try:
+                client = factory()
+                owners.add(client)
+                entry = clients[backend] = _RepeatClient(key, client)
+            finally:
+                _STARTUP_SCOPE.reset(startup_token)
+                _RUN_OWNERS.reset(run_token)
+        else:
+            entry.in_use = True
+
+    def release():
+        with lock:
+            entry.in_use = False
+
+    return entry.client, release
+
+
 @contextmanager
 def model_run_scope():
     owners = StartupScope(parent=_RUN_OWNERS.get())

@@ -61,7 +61,13 @@ seqs:
 不要把共同方法设置复制进各个输入 overlay。
 关闭 `mutator.mutator_terms.rfd4.feedback.enabled` 可单独使用第一阶段的联合生成，
 仍然遵守固定序列、释放位点与完整结构缓存约束。
-若要按接口选择位置，可设置现有 `position_selector` 表达式。
+若要按接口选择位置，可设置现有 ### 模型常驻与计时
+
+同一次 `astrolabe run` 的串行 repeat 默认共用一个兼容的 RFD4 模型进程。标准单卡推理在第一次采样后将权重留在 GPU 上，直到该批 repeat 结束。每次提案仍按当前母本准备输入、解析 selector、使用本次 seed 运行完整采样，并校验生成结构。模型或执行环境发生变化时会重新检查兼容性。独立启动的 CLI 进程各自管理模型。
+
+每个实际生成样本的 `rfd4.backend.json` 在 `native_run.resident` 中保存 `pid`、`model_instance`、`request_number` 及采样前后的权重设备。`sampling_seconds` 计量原生 `run_generation`，mutator 完整耗时取 `logs/info.log` 中 `component=mutator alias=rfd4` 的 `duration_ms`。命中磁盘缓存时，manifest 中保留的是首次生成的信息。
+
+`position_selector` 表达式。
 
 ### 固定骨架反向折叠
 

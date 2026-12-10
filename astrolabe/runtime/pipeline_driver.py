@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import json
 import logging
 import pathlib
@@ -626,8 +626,10 @@ def _run_repeats_owned(
     hooks=None,
 ) -> None:
     """Preserve configured repeats, seeds and graceful-stop boundaries."""
+    from astrolabe.runtime.model_execution import repeat_client_scope
+
     active_hooks = _resolve_hooks(hooks)
-    with _context_scope(runtime_context), _hooks_scope(active_hooks):
+    with _context_scope(runtime_context), _hooks_scope(active_hooks), ExitStack() as resources:
         search = base_cfg.get("search") if hasattr(base_cfg, "get") else None
         if search is not None:
             resume = search.get("resume", False)
@@ -677,6 +679,8 @@ def _run_repeats_owned(
             runtime_context is None and _ACTIVE_RUNTIME_CONTEXT.get() is not None
         )
 
+        if len(repeats) > 1:
+            resources.enter_context(repeat_client_scope())
         for repeat in repeats:
             run_cfg = materialize_fn(base_cfg, repeat)
             if (

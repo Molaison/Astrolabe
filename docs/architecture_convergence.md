@@ -5777,3 +5777,18 @@ Integrated verification on clean detached `HEAD` (`8e5ba306`) inside Apptainer S
   **全生产 preflight 在本基线 BLOCKED**：原始评分量 legacy_native_token_ipsae_min
   需要另一个已存在的 971fa6a4。没有更换评分量或纳入该提交。
   三个生产 trial 的 RFD4 / LigandMPNN / AF3 数值结果及 TY3 资源准入均未验证。
+
+## RFD4 串行 repeat 的单卡常驻（2026-12-10）
+
+`RFD4Backend` 通过 `NativeModelClient` 借用批次拥有的进程。模型、环境和设备身份相同才能复用。并行持有的另一个 alias 使用独立客户端。磁盘命中沿用原有 CPU 校验。新生成的提案在同一 worker 内完成准备、采样与校验。[运行说明](rfd4_codesign.md#模型常驻与计时)
+
+实测使用 f102 同一张 RTX 3090、同一容器、原生权重 `a06e2509`、两个独立空结果缓存。`TMP15-RF3Pocket.v1` 固定 ZBV，动态释放 40 个口袋位点，保留原始配体原子氢键角色、Cys13–ZBV 共价键、bf16-mixed 与 60 步。两版各完成 2/2 个样本。基线为 `a7147dd7`。Uplift 基线运行 `305f81611ba4451fa16b69d381404772`，常驻运行 `3cbf4278c99640739b6e9745fdbdfdce`。证据根目录为 f102 的 `/tmp/zpzeng/r4res-n8hsqety`。
+
+| 提案 seed | 基线 mutator 秒 | 常驻 mutator 秒 | 常驻原生采样秒 | 新旧蛋白序列 |
+| --- | ---: | ---: | ---: | --- |
+| 40549987 | 176.92 | 133.05 | 70.15 | 相同 |
+| 40549988 | 133.73 | 58.95 | 23.23 | A 链第 20 位从 G 变为 A |
+
+- **B1/C1/C2/C3/D3/D6/D7/G1/G2/G4 — PASS**。真实入口 `uplift run astrolabe` 以 `--backend local --jobs 1 --devices 0 --gpu-admission shared --gpu-admission-wait no-wait --task-memory-mib 23500 --model-lifetime batch` 运行。证据目录中的 `final.yaml`、`hosts.json`、`runtime.json` 和 `final-uplift` 分别对应 `--input`、`--config`、`--astrolabe-runtime-config` 和 `--output`。基线改用 `baseline.yaml`、`baseline-hosts.json`、`baseline-uplift`。最终两次提案记录同一进程 4023071、同一实例 `9457ddd497a94fdc9a146bf456a007ab`、请求序号 1 和 2，第二次采样前后所有权重均在 `cuda:0`。批次结束时确认该 PID 已退出。
+- **A3/C5/E1/E2/E3/E5/E8/G6 — PASS**（限表中两个提案）。`python3 01_compare.py` 按 seed 配对，核对请求、设备和生成坐标。全 mutator 时间取两组 `info.log` 的 `duration_ms`。原生时间只覆盖 `run_generation`。两个常驻样本均保留共价单键，43 个固定配体重原子的 RMSD 均为 0.00048 Å。与基线按原子名匹配的坐标未拟合 RMSD 分别为 0.01391 Å（2032 个原子）、0.01382 Å（2020 个原子）。该配置的 `torch_deterministic` 为 false。第二个 seed 在一个允许设计的位点得到不同序列。
+- **F1/F2/F3/F4/F5/F6/G3 — PASS**。既有架构检查的 evaluator journal 路径重复声明改为取 `PersistenceLayout.trajectory_root`；结果路径沿用原值。`python3.11 scripts/validation/architecture_ratchet.py` 与 `git diff --check` 通过。测试范围为同一 CLI 的串行单卡 repeat；独立作业间共享、多 GPU 和 TY3 耗时未测。
