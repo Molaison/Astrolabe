@@ -10,7 +10,8 @@ E1 和 E2 的原生样本分别属于自己的 alias，不合成一个样本或�
 默认每个成员都是必需的。`stages.default.optional_evaluators: [E2]` 表示
 **仅此阶段**的 E2 可以在确认执行失败且无必需下游依赖时缺席，不是禁用 E2。
 至少保留一个必需成员。活动的整体 Loss、引用 E2 的表达式和不能证明独立的
-阶段转换均不能跳过其失败。单个可选成员的已确认失败在日志和来源归约记录中保留；
+阶段转换均不能跳过其失败。本次可对账的执行故障仅限同步 Dummy 要求创建输出目录、
+操作系统返回该路径的 FileExistsError、且该路径实际是普通文件。单个可选成员的已确认失败在日志和来源归约记录中保留；
 不是一次候选拒绝。构造失败、取消、失联、未分类异常或完整原生捕获请求不降级。
 ESMFold2、隔离式精化 worker、proposal-batch slot、需要选区/样本 Loss、
 结构后处理和冻结置信度不在这次放行范围内。
@@ -87,12 +88,65 @@ rtk git -C "$W" diff --check
 | B1/B3/F1/G1/G2 | PASS，审查旧分支 1cccbe39、fbc109f5 及 4o9.1/.5/.6。StageManager、既有 lazy factory、EvaluatorGroup、Scores 和 LossEngine 共用原入口；未复制 search loop。 |
 | C3/G4/E7 | PASS，限此卡即时准入及非坐标批次登记。attempt.json、status.json、catalog.json、library-ingest.json。 |
 | F3/F4/G6 | PASS，按独立工作树验收，未改共享台账；命令、失败和边界如上。ratchet311.log。 |
-| F5/G3 | PASS：原生根评估、冷读、来源缺失和独立可选失败。FAIL：普通搜索外层 Runtime 对已确认、不可继续的成员错误仍写 unknown；见 final-required.log、final-dependent.log、final-mean.log。 |
-| F6 | BLOCKED：prediction operation 的 terminal_errors 由 native_flow.py 及 native_refinement.py 拥有，需要 owner 将 ConfirmedMemberFailure 加入限定的预测异常合同。不得把一般 Exception 声明为终态或解除 outcome_is_unknown。 |
-| G5 | 保留原 unknown，不领取/重试；真实断连恢复未验证。 |
+| F5/G3 | PASS：原生根评估、冷读、来源缺失、独立可选失败及下述 CPU 外层终态。1bb91f9d 的 FAIL 证据仍在 final-required.log、final-dependent.log、final-mean.log。 |
+| F6 | PASS：两个 prediction operation 仅新增 ConfirmedMemberFailure 这一种终态异常，未改 Runtime、registry、预算或 proposal supply。 |
+| G5 | PASS：串行精化的 failed/unknown 冷开均不重新派发；普通进程内模式只支持冷读摘要，对多来源 resume 派发前拒绝。真实断连、GPU 故障及历史 unknown 的恢复未验证。 |
 | 其余 | N/A：未修改其他后端、模型、权重、种子、优化、并发/性能或安装；未执行分子优化、单位测试或哈希测试。 |
 
 宿主 CPU 环境缺 torch，直接使用它的 Beam 调用未通过（final-03_refinement.log）；
 CPU Beam 实际通过的是同一代码和输入的受支持 SIF（sif.rc）。本次没有在 GPU
 上执行 Beam、缺成员故障注入或第二个候选。GPU 证据属于 canary 时的生产者；
 之后的失败策略与绑定收紧用同一份真实原件和 CPU 正反对照验收，不是第二次原生前向。
+
+## F5/G3：成员失败不等于结果回执写入失败
+
+增量基线 `1bb91f9d`，证据目录是上文 P 下的 `08_terminal`。沿用同一
+A=ACDE、seed 71、一个根、无提案。普通 CLI 用上述宿主 Python 3.11 与 donor，
+串行 Beam 用同一 SIF 里的 CPU（CUDA_VISIBLE_DEVICES 为空）；没有 GPU 调用。
+没有把 ESMFold 或 daemon 的文件异常猜成已完成的失败；也没有放开集体恢复、
+修改模型、断连判定或未知尝试的重发规则。
+
+| 实际 CLI 输入 | 原故障、外层状态、是否提交候选 | 冷重开 |
+|---|---|---|
+| ordinary-required / ordinary-mean | E2 试图把现有 02_control.yaml 当目录；必需 E2 或整体 P 依赖 E2。两者 execution.json 中 prediction 和 initial 均 failed，保留原请求、alias 和 FileExistsError；0 assessment、0 advances，无 scores.csv。 | 新进程冷读原 execution.json。ordinary-required 显式请求在原 OUT 以 recovery.resume 打开：exit 2，原多来源恢复门禁拒绝，0 Core 调用。process_lifetime 不是 durable，不能用重新启动一个新 run 冒充续跑。 |
+| serial-required / serial-dependent | 同一文件冲突；后者把 E2 标为可选，但目标直接读 A.E2.plddt。两个独立 run 的 prediction attempt 均 failed、无 result，也无评分或候选提交。 | search.resume=true，两者均抛 RecordedFailure，错误带原 E2 请求。各自 prediction slot 和状态不变，evaluation_started 原来 1、冷开后仍为 1。 |
+| serial-receipt | 两个成员各完成一次真实 CPU Core 调用。只有在写 **RawPredictionReceipt** 时，目标 codec 目录是普通文件，触发 NotADirectoryError。外层 prediction 为 unknown、无 result、无评分。 | 同一目录再次 resume 仍为 OutcomeUnknown；evaluation_started 仍为 1，无新 Core 调用。这里不是一次 E2 失败。 |
+| optional | 同一 E2 文件冲突，但只有独立的 A.E1.plddt 被消费。 | 一次运行成功，1 个 assessment，实际 weighted_score 为 0.65。没有把缺席的 E2 变成成功样本。 |
+
+attempt 身份以 **输出根 + slot** 区分；不同根的同名轮次不互作重试。
+`before-cold.txt`、`receipt-before.txt`、`after-cold.txt` 来自公开
+`Runtime.inspect_attempts`、execution.json 和 01_evaluations.jsonl；对应
+`cold-*.log` 保留原生异常。`native-cold.log` 用前一轮真实原件读取成员、均值
+及缺 E2 对照，不是本次新推理。
+
+复现命令如下（W、P、PY、AP、D 同上；只在新的工程输出根运行首次调用）。
+普通与串行负例首次退出码 1，冷开串行退出码 1 为原 failed/unknown fence，
+独立 optional 正例退出码 0。故障设置和每个有效 YAML 均保留在 E 中。
+
+```bash
+E="$P/08_terminal"
+export TMPDIR="$E" CUDA_VISIBLE_DEVICES= PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$W:$D" PATH="$AP:$PATH"
+for t in ordinary-required ordinary-mean; do
+  rtk proxy env ASTROLABE_RUNTIME_CONFIG="$P/cpu-runtime.json" "$W/scripts/astrolabe" run --standalone "$E/$t.yaml" --no-chdir out_dir="$E/out" raw_model_results_dir="$E/raw-$t"
+done
+for t in serial-required serial-dependent; do
+  rtk proxy env ASTROLABE_RUNTIME_CONFIG="$P/runtime.json" "$W/scripts/astrolabe" run --standalone "$E/$t.yaml" --no-chdir out_dir="$E/out" raw_model_results_dir="$E/raw-$t"
+done
+# Sets the native documented directory storage mode for this fresh run only.
+# After CLI allocates its run directory, create a regular file at the raw-reply
+# codec directory before Scores are returned. Never edit existing records.
+rtk proxy "$PY" "$E/02_block_raw_receipt.py"
+rtk proxy "$PY" "$E/01_inspect.py" ordinary-required ordinary-mean serial-required serial-dependent serial-receipt
+t=ordinary-required
+rtk proxy env ASTROLABE_RUNTIME_CONFIG="$P/cpu-runtime.json" "$W/scripts/astrolabe" run --standalone "$E/$t.yaml" --no-chdir out_dir="$E/out/$t/001_run" raw_model_results_dir="$E/raw-$t" ++recovery.mode=durable ++recovery.resume=true
+for t in serial-required serial-dependent serial-receipt; do
+  profile="$P/runtime.json"
+  if [ "$t" = serial-receipt ]; then profile="$E/directory-runtime.json"; fi
+  rtk proxy env ASTROLABE_RUNTIME_CONFIG="$profile" "$W/scripts/astrolabe" run --standalone "$E/$t.yaml" --no-chdir out_dir="$E/out/$t/001_run" raw_model_results_dir="$E/raw-$t" ++search.resume=true
+done
+rtk proxy "$PY" "$E/01_inspect.py" ordinary-required ordinary-mean serial-required serial-dependent serial-receipt
+rtk proxy "$PY" "$P/04_read.py"
+rtk proxy env ASTROLABE_RUNTIME_CONFIG="$P/cpu-runtime.json" "$W/scripts/astrolabe" run --standalone "$P/optional.yaml" --no-chdir out_dir="$E/out" raw_model_results_dir="$E/raw-optional"
+rtk proxy "$PY" "$W/scripts/validation/architecture_ratchet.py"
+rtk git -C "$W" diff --check
+```
