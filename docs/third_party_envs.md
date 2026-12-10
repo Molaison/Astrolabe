@@ -518,6 +518,17 @@ curated exact snapshot under `HF_HOME/gh-snapshots/<software>/`; hardlinks reuse
 the Hub blob inodes without duplicating model bytes and remain valid if Hub paths
 are cleaned, while unrelated files remain outside the runtime view.
 
+For a site-provided read-only Hub, the host asset prefetcher also accepts
+`--hf-source-cache READ_ONLY_HF_HOME` alongside a separate writable
+`--hf-cache PRIVATE_HF_HOME`. It requires the catalog revision and selected
+files in that source, validates the content, and publishes a locked runtime
+view with links to the verified blobs. It never downloads a missing file to
+an explicit external source. Keep the external cache mounted; unlike internal
+hardlinks these references cannot survive source cleanup. The source path
+is recorded in the snapshot manifest. Reuse does not grant model access or
+accept any license.
+
+
 Use `--setup-host-envs` in the same command for selected subprocess backends. DPLM runs its
 repo-owned `vendor/dplm/scripts/install.sh`; ESMFold2, OpenDDE, RAPiDock, and
 RPXDock use the corresponding isolated entries in `config/third_party_envs.yaml`.
