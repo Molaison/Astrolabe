@@ -10,28 +10,25 @@ from pathlib import Path
 from types import MappingProxyType
 
 
+# These built-ins dereference Scores.artifacts.poses; a coordinate path alone
+# is not the live Pose view they consume. Other PyRosetta losses can open files.
+LIVE_POSE_LOSS_TYPES = frozenset({
+    "buried_contribution_diff", "buried_fraction_allala", "chain_buried_fraction",
+    "chain_holes_diff", "com_distance", "hotspot_buried_ratio", "hotspot_dsasa",
+    "ligand_buried_unsat_hbonds", "ligand_delta_sasa_fraction", "ligand_local_holes",
+    "ligand_protein_hbond", "ligand_shape_complementarity", "protomer_shape_complementarity",
+})
+
+
 # A loss belongs here if it invokes PyRosetta (possibly through a helper or
 # scoring mode) or requires a Rosetta Pose. A coordinate-based loss that can
 # also read an already available Pose does not require PyRosetta. Keep this an
 # audited per-loss list: interaction.py also implements PAE and file geometry.
-PYROSETTA_LOSS_TYPES = frozenset({
+PYROSETTA_LOSS_TYPES = LIVE_POSE_LOSS_TYPES | frozenset({
     # interaction.py: native interface filters, SASA, Holes and Pose geometry.
-    "buried_contribution_diff",
-    "buried_fraction_allala",
-    "chain_buried_fraction",
-    "chain_holes_diff",
-    "com_distance",
     "contact_molecular_surface",
     "contact_molecular_surface_norm",
-    "hotspot_buried_ratio",
-    "hotspot_dsasa",
     "interface_buried_unsatisfied_hbonds",
-    "ligand_buried_unsat_hbonds",
-    "ligand_delta_sasa_fraction",
-    "ligand_local_holes",
-    "ligand_protein_hbond",
-    "ligand_shape_complementarity",
-    "protomer_shape_complementarity",
     # design_screening.py: native RMSD, InterfaceAnalyzer, BUNS and SAP;
     # the BindCraft DSSP and interface composition metrics are separate.
     "bindcraft_binder_rmsd",
@@ -63,6 +60,14 @@ PYROSETTA_LOSS_TYPES = frozenset({
     "ph_positive_charge_count",
     "ph_score",
 })
+
+
+def loss_requires_pyrosetta(kind, options):
+    # These two endpoint workers read the original coordinates directly.
+    # Neither uses the sibling rosetta/fa_elec worker or an eager parent Pose.
+    if kind == "ph_binding_endpoint" and options.get("metric") in {"wyman", "proton"}:
+        return False
+    return kind in PYROSETTA_LOSS_TYPES
 
 
 def pyrosetta_loss_types() -> frozenset[str]:

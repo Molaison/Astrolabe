@@ -14,6 +14,7 @@ from copy import deepcopy
 
 from omegaconf import OmegaConf
 from omegaconf.errors import InterpolationResolutionError, MissingMandatoryValue, OmegaConfBaseException
+from astrolabe.post_eval_hooks import configured_rosetta_hook
 from astrolabe.evaluators.backend_catalog import normalize_initializer_mode
 from astrolabe.config.backend_startup import validate_backend_settings
 from astrolabe.config.scoring_startup import validate_scoring_settings
@@ -65,6 +66,16 @@ def _check_evaluator_aggregation(cfg, errors):
         try:
             aliases = evaluator_aliases(selection)
             optional = optional_members(stage.get("optional_evaluators"), aliases, stage=name)
+            if configured_rosetta_hook(cfg.get("post_eval_hooks")) is not None:
+                for alias in aliases or (None,):
+                    term = terms.get(alias) or {}
+                    kind = str(term.get("_type", "")).lower()
+                    if alias is None or kind == "sequence" or (kind == "dummy" and not term.get("write_structure")):
+                        errors.append(f"stages.{name}: enabled Rosetta post-evaluation hook requires "
+                                      "structure coordinates; the selected source does not supply them")
+                    elif kind == "generated_structure":
+                        errors.append(f"stages.{name}: {alias!r} preserves its original coordinates "
+                                      "and cannot apply an enabled Rosetta post-evaluation hook")
             if not aliases:
                 # Match StageManager._resolve_stage_state: explicit [] and None
                 # differ; active_loss_terms does not inherit; expression flags
@@ -131,7 +142,8 @@ def _check_evaluator_aggregation(cfg, errors):
                                   "mutator, count=dispatch_count=1 and prefetch=false")
             if stage.get("transition_consistency_gate") is not None:
                 errors.append(f"stages.{name}: multi-Evaluator transition consistency gate correspondence is unverified")
-            if cfg.get("post_eval_hooks"):
+            hooks = cfg.get("post_eval_hooks") or {}
+            if configured_rosetta_hook(hooks) or set(hooks) - {"rosetta_repack", "rosetta_minimize"}:
                 errors.append(f"stages.{name}: multi-Evaluator post-evaluation structure hooks require an explicit source and are unverified")
             if cfg.get("explicit_core") is not None:
                 errors.append(f"stages.{name}.evaluator: multi-Evaluator explicit_core execution is unsupported")
@@ -1369,18 +1381,32 @@ def validate_startup_config(
         selector_backends = selected_selector_backends(cfg, selector_usage)
     except ValueError as exc:
         raise StartupValidationError(f"Startup configuration errors:\n- {exc}") from exc
+    from astrolabe.runtime.runtime_usage import RuntimeUsage, live_pose_consumers, pyrosetta_consumers, selected_losses
+
+    loss_usage = {
+        **selector_usage,
+        "loss": {**loss_section, "loss_terms": active_losses, "expression_terms": expression_values},
+    }
+    _, implicit_losses = selected_losses(loss_usage)
+    usage = RuntimeUsage(
+        evaluator_terms={alias: options for alias, _, _, options in active_evaluators},
+        mutator_terms={alias: options for alias, _, options in active_mutators},
+        loss_terms=active_losses, implicit_loss_names=implicit_losses,
+    )
+    if cfg.get("skip_complex_poses") is True:
+        consumers = live_pose_consumers(cfg, usage)
+        if consumers:
+            raise StartupValidationError(
+                "skip_complex_poses=true suppresses the live Pose required by "
+                + ", ".join(consumers) + "; set skip_complex_poses=false for this definition."
+            )
     if check_dependencies:
         from astrolabe.structure_processors.hole_assets import direct_hole_requirements, require_hole_assets
-        from astrolabe.runtime.runtime_usage import selected_losses
         from astrolabe.config.startup_dependencies import (
-            check_core_runtime_dependencies, check_selector_dependencies,
+            check_core_runtime_dependencies, check_selector_dependencies, check_pyrosetta_dependency,
             check_startup_dependencies,
         )
-        loss_usage = {
-            **selector_usage,
-            "loss": {**loss_section, "loss_terms": active_losses, "expression_terms": expression_values},
-        }
-        _, implicit_losses = selected_losses(loss_usage)
+        check_pyrosetta_dependency(pyrosetta_consumers(cfg, usage))
         for requirement in direct_hole_requirements(cfg, active_losses, implicit_losses):
             require_hole_assets(requirement["consumer"], requirement["assets"])
         check_selector_dependencies(selector_backends)

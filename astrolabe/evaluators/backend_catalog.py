@@ -137,8 +137,8 @@ BACKENDS = (
             "Direct pore scans use a HOLE executable and a radius file."),
     Backend("dalphaball", "loss", tuple(sorted(DALPHABALL_LOSSES)), ("pyrosetta", "dalphaball"), "tool",
             "Rosetta packing measurements use the selected DAlphaBall executable."),
-    Backend("ph_binding_endpoint", "loss", ("ph_binding_endpoint",), ("pyrosetta",), "custom",
-            "Only metric: wyman requires an isolated PROPKA interpreter."),
+    Backend("ph_binding_endpoint", "loss", ("ph_binding_endpoint",), (), "custom",
+            "Metric-specific worker: rosetta/fa_elec use PyRosetta, wyman uses PROPKA, proton uses Proton."),
     Backend("ph_core_network", "loss", ("ph_core_network",), ("pyrosetta",), "custom",
             "Only metric: release can request the shared Proton scorer."),
 )

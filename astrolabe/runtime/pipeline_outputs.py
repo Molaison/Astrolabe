@@ -9,13 +9,14 @@ from typing import Any, Callable, Dict
 import numpy as np
 from omegaconf import OmegaConf
 
+from astrolabe.post_eval_hooks import configured_rosetta_hook
 from astrolabe.core.runtime_context import (
     bind_runtime_context,
     resolve_runtime_context,
 )
 from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.utils import ComplexPoses
-from astrolabe.config.loss_metadata import PYROSETTA_LOSS_TYPES
+from astrolabe.config.loss_metadata import loss_requires_pyrosetta
 from astrolabe.losses.base import LossEngine
 from astrolabe.evaluators.per_residue_scores import (
     attach_per_residue_scores,
@@ -113,7 +114,7 @@ def _loss_computer_needs_complex_poses(loss_computer: LossEngine | None) -> bool
         if not spec_tuple:
             continue
         spec_name = spec_tuple[0]
-        if spec_name in PYROSETTA_LOSS_TYPES:
+        if loss_requires_pyrosetta(spec_name, spec_tuple[2] if len(spec_tuple) > 2 else {}):
             return True
         loss_func = spec_tuple[1] if len(spec_tuple) > 1 else None
         code = getattr(loss_func, "__code__", None)
@@ -296,16 +297,8 @@ def _post_eval_hook_config(args, loss_computer: LossEngine | None = None):
         raw = None
     if raw is None and _loss_computer_needs_post_eval_hook(loss_computer):
         return {"rosetta_minimize": {"enabled": True, "mode": "repack"}}
-    if not isinstance(raw, dict):
-        return None
-    hook = raw.get("rosetta_minimize") or raw.get("rosetta_repack")
-    if hook in (None, {}, "null", "None"):
-        return None
-    if not isinstance(hook, dict):
-        raise ValueError("post_eval_hooks.rosetta_minimize must be a mapping.")
-    if not bool(hook.get("enabled", False)):
-        return None
-    return {"rosetta_minimize": hook}
+    hook = configured_rosetta_hook(raw)
+    return {"rosetta_minimize": hook} if hook is not None else None
 
 
 def apply_post_eval_hooks(
