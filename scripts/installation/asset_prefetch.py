@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import hashlib
 import json
 import os
@@ -124,6 +125,9 @@ HF_SNAPSHOT_FILE_SPECS = {
         "data/weights/esm3_structure_encoder_v0.pth": (62_349_276, "467acbaee703ba3ccde6e75241a912a316952e5ff071355f85c1d33c68704f40"),
     },
     "esmfold2": {
+        # Full release git blobs 57fdee6a (config) and 8dbe0f5c (index).
+        "config.json": (8_214, "0235e742949fd70bef51ea398a1db4df07e7e45294f45a3f0b0e79d7eb226df2"),
+        "model.safetensors.index.json": (245_594, "5e1f94eb5cd4b0ff0bfdeae3dbf64be564ba34352fe6ef3a6ee9830f584134b2"),
         "model-00001-of-00006.safetensors": (4_955_672_788, "14f888b5bce1e52b44865e46344116e11493fecf2ee4d3497d6588b1f80dfebb"),
         "model-00002-of-00006.safetensors": (4_971_194_264, "1af1615f6f6d1b3c0a24a63d9052a0ecad5b3831d1513c1a5fea73870c1bec73"),
         "model-00003-of-00006.safetensors": (4_997_460_576, "357b55ec56192fd01a1cfc39a5260caf2242503ac7c554f614e43c7a469f0ced"),
@@ -318,6 +322,7 @@ def _runtime_snapshot_is_exact(
     runtime_snapshot: Path,
     source_snapshot: Path,
     required_files: tuple[str, ...],
+    external: bool = False,
 ) -> bool:
     if not runtime_snapshot.is_dir():
         return False
@@ -334,7 +339,7 @@ def _runtime_snapshot_is_exact(
         return False
     return all(
         (runtime_snapshot / rel_path).is_file()
-        and not (runtime_snapshot / rel_path).is_symlink()
+        and (external or not (runtime_snapshot / rel_path).is_symlink())
         and os.path.samefile(
             runtime_snapshot / rel_path,
             (source_snapshot / rel_path).resolve(),
@@ -349,16 +354,18 @@ def _materialize_hf_runtime_snapshot(
     software: str,
     source_snapshot: Path,
     required_files: tuple[str, ...],
+    source_cache: Path | None = None,
 ) -> Path:
+    source_cache = source_cache or cache
     runtime_snapshot = hf_runtime_snapshot_path(cache, software)
-    hub_root = (cache / "hub").resolve()
+    hub_root = (source_cache / "hub").resolve()
     try:
         source_snapshot.resolve().relative_to(hub_root)
     except ValueError as exc:
         raise SystemExit(
             f"Hugging Face source snapshot escapes managed Hub cache: {source_snapshot}"
         ) from exc
-    if _runtime_snapshot_is_exact(runtime_snapshot, source_snapshot, required_files):
+    if _runtime_snapshot_is_exact(runtime_snapshot, source_snapshot, required_files, external=source_cache != cache):
         return runtime_snapshot
 
     runtime_snapshot.parent.mkdir(parents=True, exist_ok=True)
@@ -380,7 +387,11 @@ def _materialize_hf_runtime_snapshot(
                 ) from exc
             target = temp / rel_path
             target.parent.mkdir(parents=True, exist_ok=True)
-            os.link(source, target)
+            if source_cache == cache:
+                os.link(source, target)
+            else:
+                # The external cache is read-only, including inode metadata.
+                target.symlink_to(source)
         if runtime_snapshot.exists() or runtime_snapshot.is_symlink():
             invalid = runtime_snapshot.with_name(
                 f"{runtime_snapshot.name}.invalid.{time.time_ns()}"
@@ -402,7 +413,9 @@ def _record_hf_snapshot(
     revision: str,
     cache: Path,
     snapshot: Path,
+    source_cache: Path | None = None,
 ) -> None:
+    source_cache = source_cache or cache
     expected_repo_id, expected_revision = HF_SNAPSHOT_REPOS[software]
     if repo_id != expected_repo_id or revision != expected_revision:
         raise SystemExit(
@@ -420,6 +433,12 @@ def _record_hf_snapshot(
         raise SystemExit(
             f"Incomplete Hugging Face snapshot for {software}: " + ", ".join(missing)
         )
+    expected_snapshot = source_cache / "hub" / ("models--" + repo_id.replace("/", "--")) / "snapshots" / revision
+    if snapshot != expected_snapshot:
+        raise SystemExit(f"Expected pinned source snapshot {expected_snapshot}, received {snapshot}")
+    for rel_path in required_files:
+        if not (snapshot / rel_path).resolve().is_relative_to((source_cache / "hub").resolve()):
+            raise SystemExit(f"Source file outside the declared Hub: {snapshot / rel_path}")
     static_specs = HF_SNAPSHOT_FILE_SPECS.get(software, {})
     files = []
     for rel_path in required_files:
@@ -458,6 +477,7 @@ def _record_hf_snapshot(
         software=software,
         source_snapshot=snapshot,
         required_files=required_files,
+        source_cache=source_cache,
     )
     _write_json_atomic(
         hf_snapshot_manifest_path(cache, software),
@@ -466,7 +486,8 @@ def _record_hf_snapshot(
             "software": software,
             "repo_id": repo_id,
             "revision": revision,
-            "source_snapshot_relative": str(snapshot.relative_to(cache)),
+            "source_cache": str(source_cache),
+            "source_snapshot_relative": str(snapshot.relative_to(source_cache)),
             "runtime_snapshot_relative": str(runtime_snapshot.relative_to(cache)),
             "allow_patterns": list(required_files),
             "required_files": list(required_files),
@@ -483,6 +504,7 @@ def _prefetch_hf_repo(
     *,
     software: str,
     dry_run: bool,
+    source_cache: Path | None = None,
 ) -> None:
     required_files = HF_SNAPSHOT_REQUIRED_FILES[software]
     if dry_run:
@@ -491,33 +513,33 @@ def _prefetch_hf_repo(
             f"[{','.join(required_files)}]"
         )
         return
-    from huggingface_hub import snapshot_download
+    cache = cache.absolute()
+    source_cache = (source_cache or cache).absolute()
+    lock_dir = cache / HF_SNAPSHOT_MANIFEST_DIR
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with (lock_dir / f".{software}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        snapshot = source_cache / "hub" / ("models--" + repo_id.replace("/", "--")) / "snapshots" / revision
+        missing = [name for name in required_files if not (snapshot / name).is_file()]
+        if missing:
+            if source_cache != cache:
+                raise SystemExit(f"Incomplete read-only source {snapshot}: {', '.join(missing)}")
+            from huggingface_hub import snapshot_download
 
-    snapshot = Path(
-        snapshot_download(
-            repo_id=repo_id,
-            revision=revision,
-            cache_dir=str(cache / "hub"),
-            allow_patterns=list(required_files),
-        )
-    )
-    _record_hf_snapshot(
-        software=software,
-        repo_id=repo_id,
-        revision=revision,
-        cache=cache,
-        snapshot=snapshot,
-    )
+            snapshot = Path(snapshot_download(repo_id=repo_id, revision=revision, cache_dir=str(cache / "hub"),
+                                              allow_patterns=list(required_files)))
+        _record_hf_snapshot(software=software, repo_id=repo_id, revision=revision, cache=cache,
+                            snapshot=snapshot, source_cache=source_cache)
 
 
-def _prefetch_esm3(cache: Path, *, dry_run: bool) -> None:
+def _prefetch_esm3(cache: Path, *, dry_run: bool, source_cache: Path | None = None) -> None:
     os.environ["HF_HOME"] = str(cache)
     os.environ["HUGGINGFACE_HUB_CACHE"] = str(cache / "hub")
     _prefetch_hf_repo(
         ESM3_REPO,
         ESM3_REVISION,
         cache,
-        software="esm3",
+        software="esm3", source_cache=source_cache,
         dry_run=dry_run,
     )
 
@@ -529,6 +551,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--chai-cache", type=Path)
     parser.add_argument("--torch-cache", type=Path)
     parser.add_argument("--hf-cache", type=Path)
+    parser.add_argument("--hf-source-cache", type=Path, help="Read-only, pinned Hub source; never download missing files.")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--dry-run", action="store_true")
     return parser
@@ -536,6 +559,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.hf_source_cache and (not args.hf_cache or args.hf_cache.resolve().is_relative_to(args.hf_source_cache.resolve())):
+        raise SystemExit("--hf-source-cache must be separate from the writable --hf-cache")
+    if args.hf_source_cache:
+        os.environ.setdefault("GH_ASSET_VALIDATION_CACHE", str(args.hf_cache / ".asset-validation"))
     if args.jobs < 1:
         raise SystemExit("--jobs must be >= 1")
     try:
@@ -566,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
             "esm3",
             "--hf-cache",
             args.hf_cache,
-            lambda path: _prefetch_esm3(path, dry_run=args.dry_run),
+            lambda path: _prefetch_esm3(path, dry_run=args.dry_run, source_cache=args.hf_source_cache),
         ),
         (
             "esmif",
@@ -603,7 +630,7 @@ def main(argv: list[str] | None = None) -> int:
                     repo_id,
                     revision,
                     args.hf_cache,
-                    software=name,
+                    software=name, source_cache=args.hf_source_cache,
                     dry_run=args.dry_run,
                 )
                 if name == "esmfold2":
@@ -611,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
                         ESMFOLD2_CCD_REPO,
                         ESMFOLD2_CCD_REVISION,
                         args.hf_cache,
-                        software="esmfold2-ccd",
+                        software="esmfold2-ccd", source_cache=args.hf_source_cache,
                         dry_run=args.dry_run,
                     )
     return 0
