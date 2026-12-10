@@ -13,7 +13,7 @@ from astrolabe.core.chain_resolution import (
     resolve_selector_chain_ids,
 )
 from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
-from astrolabe.evaluators.scores import ScoreOrigin, confidence_scale, same_score_publication
+from astrolabe.evaluators.scores import CONFIDENCE_ALIASES, ScoreOrigin, confidence_scale, same_score_publication
 from astrolabe.config.loss_config import resolve_confidence_selectors
 from astrolabe.losses.base import (
     loss_registry,
@@ -991,10 +991,10 @@ def ipsae(eval_result, chain_a, chain_b, pae_cutoff: float = 10.0):
 
 def _native_token_ipsae_min(sample, state, chain_a, chain_b, cutoff):
     """Score both directions on the original PAE axes, filtering reference rows only."""
-    pae_metrics = [m for m in sample.metrics if m.name == "pae" and len(m.axes) == 2]
+    pae_metrics = [m for m in sample.metrics if m.name in CONFIDENCE_ALIASES["pae"] and len(m.axes) == 2]
     masks = [m for m in sample.metrics if m.name == "reference_frame_mask"]
     if len(pae_metrics) != 1 or len(masks) != 1:
-        raise ValueError("native-token ipSAE requires one native PAE and its reference frame mask")
+        raise ValueError(f"native-token ipSAE needs one PAE and one reference frame mask; found {len(pae_metrics)} and {len(masks)}")
     pae, mask = pae_metrics[0], masks[0]
     axis = pae.axes[0]
     if axis.kind != "token" or not axis.labels or pae.axes[1] != axis or mask.axes != (axis,):
