@@ -32,7 +32,7 @@ def _ligand_placements(bank):
             yield dict(placement=placement, atom_names=names, coordinates=coords)
 
 
-def prepare_repair_graph(pool, features, library_path, *, index_cache=None):
+def prepare_repair_graph(pool, features, library_path, *, index_cache=None, scan_workers=None):
     if pool.repair_graph is not None:
         return pool.repair_graph
     from astrolabe.mutators.pocket_repairs import build_repair_nodes
@@ -47,7 +47,7 @@ def prepare_repair_graph(pool, features, library_path, *, index_cache=None):
         mutable_positions=sorted(features["positions"].values()), diagnosis=diagnosis,
         library_path=library_path, protected_positions=sorted({pos for pos, _ in features["covalent_receptor_atoms"]}),
         ligand_placements=_ligand_placements(pool.placements), max_candidates=None,
-        index_cache=index_cache,
+        index_cache=index_cache, scan_workers=scan_workers,
     )
     nodes = [node for node in inventory["nodes"]
              if node["residue_type"] not in features["excluded_aas"]
@@ -57,6 +57,14 @@ def prepare_repair_graph(pool, features, library_path, *, index_cache=None):
     pool.repair_metadata = {
         "parent_pocket_diagnosis": str(destination), "parent_pocket_targets": diagnosis["targets"],
         "repair_inventory": inventory["statistics"],
+        "repair_phase_times": inventory["phase_times_cumulative_seconds"],
+        "repair_pair_timings": [
+            {"first_position": entry["first_site"]["position"],
+             "options": entry["returned_options"], "index_load_seconds": entry["static_index_load_seconds"],
+             "cache_origin": entry["index_cache_origin"],
+             "statistics": entry["statistics"]}
+            for entry in inventory["pair_searches"]
+        ],
         "repair_inventory_exhausted": inventory["search_exhausted"],
         "excluded_identity_nodes": len(inventory["nodes"]) - len(nodes),
         "repair_preparation_seconds": time.perf_counter() - started,
@@ -65,8 +73,8 @@ def prepare_repair_graph(pool, features, library_path, *, index_cache=None):
     return pool.repair_graph
 
 
-def repair_draw_factory(pool, features, library_path, budget, *, reused, index_cache=None):
-    graph = prepare_repair_graph(pool, features, library_path, index_cache=index_cache)
+def repair_draw_factory(pool, features, library_path, budget, *, reused, index_cache=None, scan_workers=None):
+    graph = prepare_repair_graph(pool, features, library_path, index_cache=index_cache, scan_workers=scan_workers)
     # Speculative reservations stay on this worker until controller dispatch.
     seen = set(pool.seen) | set(features.get("batch_reservations") or ())
 

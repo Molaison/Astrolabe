@@ -537,7 +537,8 @@ class VdmLigandMutator(Mutator):
             if self.pocket_repairs:
                 from astrolabe.mutators.vdm_ligand_repairs import repair_draw_factory
                 return repair_draw_factory(pool, features, self.pair_library_path, budget,
-                                           reused=reused, index_cache=self.index_cache / "pairs")
+                                           reused=reused, index_cache=self.index_cache / "pairs",
+                                           scan_workers=self.scan_workers)
             sampler = WeightedSites(pool.placements, features["positions"].keys(), features["excluded_aas"])
             resources.callback(sampler.close)
             cap = min(budget, len(sampler.sites))

@@ -12,7 +12,7 @@ import json
 import time
 
 import numpy as np
-from scipy.spatial import cKDTree
+from astrolabe.mutators.pocket_polar_support import PolarSupportIndex
 from Bio.SeqUtils import seq1
 
 from astrolabe.mutators import vdm_geometry as geometry
@@ -61,7 +61,7 @@ def _as_placement(record):
 
 
 def build_repair_nodes(*,structure_path,binder_chain,mutable_positions,diagnosis,library_path=None,
-                       protected_positions=(),max_candidates=None,ligand_placements=(),index_cache=None,progress=None):
+                       protected_positions=(),max_candidates=None,ligand_placements=(),index_cache=None,scan_workers=None,progress=None):
     """Return nodes, statistics and truthful finite-search status.
 
     Positions are polymer-order zero based. max_candidates is an explicit work
@@ -280,7 +280,7 @@ def build_repair_nodes(*,structure_path,binder_chain,mutable_positions,diagnosis
                 mutable_positions=sorted(mutable),library_path=library_path,
                 sites=[first,dict(chain=binder_chain,position=None,sequence='mutable',sidechain='template',residue_type=None)],
                 max_candidates=remaining,clash_checker=clash_checker,placement_filter=placement_filter,
-                index_cache=index_cache,
+                index_cache=index_cache,scan_workers=scan_workers,
                 target_atoms=target_atoms,removal_targets=[(binder_chain,first['position']-1)] if first['position'] is not None and first['sequence']=='mutable' else ())
             tick('pair_search_finished_'+str(first['position']))
             exhausted &= pairs['search_exhausted']
@@ -338,22 +338,13 @@ def build_repair_nodes(*,structure_path,binder_chain,mutable_positions,diagnosis
                         demands[identity].add(atom_id)
                         if atom_id in environment.target_ids:
                             nodes[identity]['target_ids']=sorted(set(nodes[identity]['target_ids'])|{atom_id})
-    atom_bank=[(identity,atom) for identity,atoms in polar_by_node.items() for atom in atoms.values()]
-    polar_tree=cKDTree([atom['coordinates'] for _,atom in atom_bank]) if atom_bank else None
+    index = PolarSupportIndex(nodes, polar_by_node)
     for identity,node in nodes.items():
         if node['action']=='keep':
             continue
         for atom_id in sorted(demands[identity]-fixed_support[identity]):
             atom=polar_by_node[identity][atom_id]
-            support=set()
-            for index in polar_tree.query_ball_point(atom['coordinates'],3.5):
-                other_id,other_atom=atom_bank[index]
-                if nodes[other_id]['position']==node['position']:
-                    continue
-                contacts,_=geometric_hbonds([atom,other_atom])
-                if contacts:
-                    support.add(other_id)
-            node['required_partner_sets'].append(sorted(support))
+            node['required_partner_sets'].append(index.partners(atom, node['position']))
         if node['action'] in ('pair_partner','repack') and not node['target_ids'] and not node['required_partner_sets']:
             node['required_partner_sets'].append([])
     tick('partner_support_graph')
