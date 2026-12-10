@@ -48,8 +48,12 @@ def surface_backend(backend):
     return BIOTITE
 
 
-def bfactor_backend(backend):
+def bfactor_backend(backend, sequence_flank=None):
+    if sequence_flank is not None and (type(sequence_flank) is not int or sequence_flank not in (0, 1)):
+        raise ValueError("bfactor sequence_flank must be 0 or 1 residue per side")
     if backend == "rosetta":
+        if sequence_flank == 0:
+            raise ValueError("Historical Rosetta BFactorSelector always includes one flanking residue per side")
         return ROSETTA
     if backend != "native":
         raise ValueError(f"Unknown bfactor backend {backend!r}")

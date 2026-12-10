@@ -81,15 +81,6 @@ def _pose_total_residue(pose) -> int:
     return int(pose.size())
 
 
-def _map_get(mapping, key, default=0.0):
-    if hasattr(mapping, "get"):
-        return mapping.get(key, default)
-    try:
-        return mapping[key]
-    except Exception:
-        return default
-
-
 def _vector1_to_float_array(values, total_residue: int) -> np.ndarray:
     return np.asarray([float(values[idx]) for idx in range(1, total_residue + 1)])
 
@@ -139,27 +130,6 @@ def _residue_name1(residue) -> str:
     return ""
 
 
-def _surface_hydrophobic_proxy_scores(pose, total_residue: int) -> dict[int, float]:
-    weights = {
-        "F": 3.0,
-        "W": 3.0,
-        "Y": 2.7,
-        "I": 2.7,
-        "L": 2.7,
-        "V": 2.4,
-        "M": 2.4,
-        "C": 2.0,
-        "P": 1.6,
-        "A": 1.4,
-    }
-    scores = {}
-    for idx in range(1, total_residue + 1):
-        residue = pose.residue(idx)
-        if residue.is_protein():
-            scores[idx] = weights.get(_residue_name1(residue), 0.0)
-    return scores
-
-
 def _per_residue_sap_scores(pose):
     from pyrosetta.rosetta.core.pack.guidance_scoreterms.sap import (  # type: ignore
         PerResidueSapScoreMetric,
@@ -197,22 +167,13 @@ class SurfaceHighSAPPositionSelector(PositionSelector):
             chain2proto = _chain2proto_for_oligo(oligo_name, protomers=protomers)
             surface_subset = np.asarray(layer_selector.apply(pose), dtype=bool)
             total_residue = _pose_total_residue(pose)
-            try:
-                per_res_sap = _per_residue_sap_scores(pose)
-            except RuntimeError as exc:
-                if not _is_dalphaball_runtime_error(exc):
-                    raise
-                logger.warning(
-                    "surface_high_sap SAP metric failed for %s (%s); using surface hydrophobic proxy.",
-                    oligo_name,
-                    exc,
-                )
-                per_res_sap = _surface_hydrophobic_proxy_scores(pose, total_residue)
+            per_res_sap = _per_residue_sap_scores(pose)
             full_mask = np.zeros(total_residue, dtype=bool)
             for idx in range(1, total_residue + 1):
-                full_mask[idx - 1] = bool(surface_subset[idx - 1]) and (
-                    float(_map_get(per_res_sap, idx, 0.0)) >= self.threshold
-                )
+                if surface_subset[idx - 1]:
+                    if idx not in per_res_sap or not np.isfinite(per_res_sap[idx]):
+                        raise ValueError(f"{oligo_name}: missing or nonfinite native SAP at residue {idx}")
+                    full_mask[idx - 1] = float(per_res_sap[idx]) >= self.threshold
             for proto, mask in _residue_subset_to_chain_masks(
                 pose,
                 full_mask,
@@ -310,7 +271,7 @@ class BuriedUnsatPositionSelector(PositionSelector):
                             self._residue_unsat_score(pose, idx) >= self.threshold
                         )
                 except RuntimeError as exc:
-                    if not _is_rosetta_filter_backend_error(exc):
+                    if self.method != "auto" or not _is_rosetta_filter_backend_error(exc):
                         raise
                     logger.warning(
                         "buried_unsat filter backend failed for %s (%s); using buried_polar_proxy.",

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 
 import numpy as np
+from astrolabe.core.chain_resolution import chain_ids_for_oligo, resolve_single_chain_id
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 from astrolabe.config.loss_config import parse_tmscore_selector
@@ -208,25 +209,13 @@ def _dssp_list_for_chain_subset(path: pathlib.Path, chain_ids: list[str]) -> lis
             pass
 
 
-def _dssp_list_from_biotite_geometry(file):
-    """Estimate coarse SSE from CA geometry when external DSSP is unavailable."""
-    import biotite.structure as struc
+def _external_dssp_assignments(path, executable):
     import biotite.structure.io as strucio
+    from biotite.application.dssp import DsspApp
 
-    atoms = strucio.load_structure(file)
-    if hasattr(atoms, "stack_depth"):
-        atoms = atoms[0]
-    sse = struc.annotate_sse(atoms)
-    dssp_list = []
-    for sym in np.asarray(sse).tolist():
-        sym = str(sym or "").lower()
-        if sym == "a":
-            dssp_list.append("H")
-        elif sym == "b":
-            dssp_list.append("E")
-        else:
-            dssp_list.append("L")
-    return dssp_list
+    atoms = strucio.load_structure(path)
+    sse = DsspApp.annotate_sse(atoms, bin_path=str(executable))
+    return [str(symbol) for symbol in np.asarray(sse).tolist()]
 
 
 def dssp_wrapper(file):
@@ -243,12 +232,7 @@ def dssp_wrapper(file):
             logging.warning("Failed to create protein-only DSSP input for %s: %s", file, exc)
         if dssp_exec and str(file).endswith((".pdb", ".cif")):
             try:
-                import biotite.structure.io as strucio
-                from biotite.application.dssp import DsspApp
-
-                atoms = strucio.load_structure(dssp_input)
-                sse = DsspApp.annotate_sse(atoms, bin_path=str(dssp_exec))
-                return [str(x) for x in np.asarray(sse).tolist()]
+                return _external_dssp_assignments(dssp_input, dssp_exec)
             except Exception as exc:
                 logging.warning(
                     "Biotite DSSP path failed for %s via %s: %s; falling back to legacy DSSP wrapper",
@@ -355,19 +339,17 @@ def dssp_wrapper(file):
                 if err and err.strip():
                     warnings.warn(err)
 
-                try:
-                    with open(out_path, "r", encoding="utf-8") as f:
-                        out = f.read()
-                except Exception:
-                    out = ""
-
-                if not out.strip():
-                    logging.warning(
-                        "DSSP failed to produce output for %s via %s; using Biotite geometry SSE fallback",
-                        file,
-                        dssp_bin,
+                if (completed.returncode and dssp_exec is None
+                        and "unknown option" in err.lower()):
+                    # Discovered mkdssp 4 rejects the legacy -i/-o CLI. Use the
+                    # same binary through its adapter; never substitute P-SEA.
+                    return _external_dssp_assignments(dssp_input, dssp_bin)
+                out = pathlib.Path(out_path).read_text(encoding="utf-8")
+                if completed.returncode or not out.strip():
+                    raise RuntimeError(
+                        f"DSSP failed for {file} via {dssp_bin} (exit {completed.returncode}): "
+                        f"{err.strip() or 'no assignments produced'}; no geometric SSE substituted"
                     )
-                    return _dssp_list_from_biotite_geometry(dssp_input)
 
                 dssp_tuple = dssp_mod._make_dssp_dict(StringIO(out))[0]
             finally:
@@ -494,6 +476,10 @@ def calculate_dssp_fractions(dssp_list):
         "C": "loop",
         "-": "loop",
     }
+    unassigned = set(dssp_list) - sym2full.keys()
+    if unassigned:
+        raise ValueError(f"min_dssp_fractions has no historical E/H/other mapping for "
+                         f"DSSP symbols {sorted(unassigned)!r}; no fraction was computed")
     dssp_list = [sym2full[sym] for sym in dssp_list]
 
     N_residues = len(dssp_list)
@@ -910,6 +896,50 @@ def _chain_coords_from_structure_file(path: str, chain_id: str, *, ca_only: bool
                     p = atom.pos
                     coords.append([p.x, p.y, p.z])
     return np.asarray(coords, dtype=np.float64)
+
+
+@loss_registry.register(
+    result_scope="object", unit="angstrom", required_params=["buried_protomer"],
+    supports_oligomer_specific=True,
+    description="Distance between the residue-weighted C-alpha centroids of one chain "
+                "and all other chains; single-model, unambiguous standard proteins only.",
+)
+def protein_ca_centroid_distance(eval_result, buried_protomer: str):
+    """Coordinate-only domain of com_distance; never fill atoms or request a Pose."""
+    import gemmi
+
+    result = {}
+    for name in eval_result.names:
+        target = resolve_single_chain_id(name, buried_protomer, context="protein_ca_centroid_distance")
+        expected = chain_ids_for_oligo(name)
+        if target is None or len(expected) < 2:
+            raise ValueError(f"{name}: need one identified protein chain and at least one partner")
+        path = eval_result.artifacts.structures[name]
+        structure = get_or_compute(path, "gemmi_structure", _read_gemmi_structure, freeze=False)
+        if len(structure) != 1 or sorted(chain.name for chain in structure[0]) != sorted(expected):
+            raise ValueError(f"{name}: expected one coordinate model with physical chains {expected}")
+        groups = ([], [])
+        for chain in structure[0]:
+            points = groups[0 if chain.name == target else 1]
+            residues = set()
+            for residue in chain:
+                info = gemmi.find_tabulated_residue(residue.name)
+                ca = [atom for atom in residue if atom.name == "CA"]
+                if (not info.is_amino_acid() or not info.is_standard() or residue.het_flag != "A"
+                        or residue.seqid in residues or len(ca) != 1 or ca[0].element.name != "C"
+                        or ca[0].has_altloc() or not ca[0].occ > 0):
+                    raise ValueError(f"{name}.{chain.name}:{residue.seqid} {residue.name}: "
+                                     "expected an unambiguous standard protein C-alpha")
+                residues.add(residue.seqid)
+                points.append(tuple(ca[0].pos))
+            if not residues:
+                raise ValueError(f"{name}.{chain.name}: empty protein chain")
+        centers = [np.mean(points, axis=0, dtype=np.float64) for points in groups]
+        distance = float(np.linalg.norm(centers[0] - centers[1]))
+        if not np.isfinite(distance):
+            raise ValueError(f"{name}: nonfinite C-alpha centroid distance")
+        result[name] = distance
+    return result
 
 
 def compute_single_chain_rog(eval_result, included_protomers):

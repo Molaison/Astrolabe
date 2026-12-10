@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import os
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
@@ -18,10 +19,6 @@ from pathlib import PurePath
 from typing import TYPE_CHECKING, Dict, List, Any, Literal
 
 import numpy as np
-try:
-    import torch  # type: ignore
-except Exception:  # pragma: no cover - optional dependency
-    torch = None
 from omegaconf import DictConfig, OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 
@@ -807,6 +804,9 @@ class LossEngine:
         if isinstance(result, (bool, np.bool_)):
             return bool(result)
 
+        # A Tensor cannot exist before its provider has loaded. Geometry-only
+        # scoring must not import a model runtime just to recognize booleans.
+        torch = sys.modules.get("torch")
         if torch is not None:
             tensor_type = getattr(torch, "Tensor", None)
             if tensor_type is not None and isinstance(result, tensor_type):

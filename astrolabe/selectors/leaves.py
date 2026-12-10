@@ -234,15 +234,16 @@ def interface_energy(evaluator, *, term, source, partner, min_energy, side="sour
     return {site for site, value in values.items() if value > min_energy}
 
 
-def bfactor(evaluator, lower_bound=0.0, upper_bound=100.0, *, backend="native"):
+def bfactor(evaluator, lower_bound=0.0, upper_bound=100.0, *, backend="native", sequence_flank=None):
     from astrolabe.selectors.structure import require_bfactor_measurement
 
+    provider = bfactor_backend(backend, sequence_flank)
     for assembly, path in evaluator.context.structures.items():
         require_bfactor_measurement(
             path, evaluation=evaluator.context.evaluation_result, assembly=assembly,
             coordinate_source=evaluator.context._coordinate_source(assembly),
         )
-    if bfactor_backend(backend) == ROSETTA:
+    if provider == ROSETTA:
         return evaluator.local_sites("legacy_bfactor", lower_bound, upper_bound)
     lower_bound = 0.0 if lower_bound is None else lower_bound
     upper_bound = 100.0 if upper_bound is None else upper_bound
@@ -259,6 +260,11 @@ def bfactor(evaluator, lower_bound=0.0, upper_bound=100.0, *, backend="native"):
         for site, name, value in zip(atoms.sites, atoms.names, atoms.b_factors):
             if name == representative and lower_bound <= value <= upper_bound:
                 sites.add(site)
+                if sequence_flank == 1:
+                    if site.position > 1:
+                        sites.add(chain.site(site.position - 1))
+                    if site.position < len(chain.sequence):
+                        sites.add(chain.site(site.position + 1))
     return sites
 
 
