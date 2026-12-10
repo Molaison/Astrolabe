@@ -241,6 +241,13 @@ class RFD4Mutator(Mutator):
             raise ValueError("RFD4 mutation_weight must be finite and nonnegative")
         self.seed = int(seed)
         settings = validate_generation(generation)
+        self.batch_size = settings.get("batch_size", 1)
+        self.excluded_chains = tuple(settings.get("exclude_chains", ()))
+        if not set(self.excluded_chains) <= set(self.target_chains):
+            raise ValueError("RFD4 can only exclude target chains")
+        if (self.batch_size > 1 or self.excluded_chains) and (
+                self.feedback.get("enabled") or proposal_feedback or movable_ligand_selector is not None):
+            raise ValueError("RFD4 batched/cropped proposals require a fixed ligand and no feedback")
         self.mode = settings["mode"]
         self.output_kind = settings.get("output_kind", "structure")
         self.sequence_release = sequence_release_sites(
@@ -426,6 +433,15 @@ class RFD4Mutator(Mutator):
         topology = self._covalent_link(ctx, chains)
         if structure_sequences(path, chains, topology=topology) != {chain.chain: chain.sequence for chain in chains}:
             raise ValueError("RFD4 accepted structure does not match current source sequences")
+        if self.excluded_chains:
+            excluded = set(self.excluded_chains)
+            # Preserve physical IDs across native normalization and sequence handoff.
+            if (topology or {c.chain for c in chains[-len(excluded):]} != excluded
+                    or any(c.kind != "protein" or any(all_protomers[c.protomer].mutable_mask)
+                           for c in chains if c.chain in excluded)):
+                raise ValueError("Only trailing fixed protein partner chains may be omitted by RFD4")
+            chains = tuple(c for c in chains if c.chain not in excluded)
+
 
         uses = Counter(id(all_segments[component])
                        for proto in all_protomers.values() for component in proto.components)
@@ -517,7 +533,8 @@ class RFD4Mutator(Mutator):
         if set(excluded_aa) - AMINO_ACIDS:
             raise ValueError("RFD4 exclude_AA must contain canonical amino acids")
         policy = dict(self.feedback.get("retention") or {})
-        for key, group in (("binder_chains", self.binder_chains), ("target_chains", self.target_chains)):
+        target_context = tuple(c for c in self.target_chains if c not in self.excluded_chains)
+        for key, group in (("binder_chains", self.binder_chains), ("target_chains", target_context)):
             if key in policy and set(policy[key]) != set(group):
                 raise ValueError("RFD4 retention policy cannot override physical chain groups")
             policy[key] = list(group)
@@ -895,6 +912,27 @@ class RFD4Mutator(Mutator):
     def mutate(self, protomer, evaluation_scores=None, runtime_config=None):
         # A synchronous proposal already owns the current parent and plan. Only
         # the durable path needs to serialize and later restore a frozen request.
+        if self.batch_size > 1:
+            sibling = runtime_config.get("sibling_proposal")
+            if not sibling:
+                raise ValueError("RFD4 batching requires a per-parent beam proposal cycle")
+            first = sibling["ordinal"] // self.batch_size * self.batch_size
+            stop = min(first + self.batch_size, sibling["count"])
+            run_seed = resolve_runtime_context().current_run_state.seed
+            requests = []
+            for ordinal in range(first, stop):
+                # Stable if another parent is serviced between this parent's siblings.
+                identity = (run_seed, self.seed, sibling["generation"], sibling["parent_id"],
+                            runtime_config["current_mutator_alias"], ordinal)
+                seed = int.from_bytes(hashlib.sha256(json.dumps(identity).encode()).digest()[:4], "big")
+                child = self.prepare_generation(protomer, evaluation_scores, runtime_config, proposal_seed=seed)
+                if child is None:
+                    return None
+                requests.append(child)
+            index = sibling["ordinal"] - first
+            generated = self.backend.generate_sibling(requests, index)
+            return self.apply_prepared_generation((requests[index], generated),
+                                                  resolve_runtime_context().design_state.segment_manager)
         request = self.prepare_generation(protomer, evaluation_scores, runtime_config)
         if request is None:
             return None

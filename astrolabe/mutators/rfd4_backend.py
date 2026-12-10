@@ -85,7 +85,7 @@ def validate_generation(generation=None):
     if generation is not None and not isinstance(generation, Mapping):
         raise ValueError("generation must be a mapping")
     supplied = dict(generation or {})
-    allowed = {"mode", "output_kind", "nsteps", "partial_t_backbone", "partial_t_latent",
+    allowed = {"mode", "output_kind", "batch_size", "exclude_chains", "nsteps", "partial_t_backbone", "partial_t_latent",
                "partial_trajectory_fraction_steps", "couple_partial_t", "recycle_strategy", "precision"}
     unknown = set(supplied) - allowed
     if unknown:
@@ -95,6 +95,15 @@ def validate_generation(generation=None):
     output_kind = supplied.get("output_kind", "structure")
     if output_kind not in ("structure", "sequence_only") or (output_kind == "sequence_only" and mode != "inverse_folding"):
         raise ValueError("generation.output_kind must be structure, or sequence_only for inverse_folding")
+    size = supplied.get("batch_size", 1)
+    excluded = supplied.get("exclude_chains", [])
+    if type(size) is not int or not 1 <= size <= 64:
+        raise ValueError("RFD4 generation.batch_size must be an integer in [1, 64]")
+    if (not isinstance(excluded, (tuple, list)) or
+            any(not isinstance(c, str) or not c for c in excluded) or len(set(excluded)) != len(excluded)):
+        raise ValueError("RFD4 generation.exclude_chains must list unique physical chain IDs")
+    if (excluded or size > 1) and output_kind != "sequence_only":
+        raise ValueError("RFD4 chain exclusion and batching require sequence_only inverse folding")
     if mode not in ("partial", "inpaint", "inverse_folding"):
         raise ValueError("generation mode must be partial, inpaint or inverse_folding")
     if mode != "partial" and (partial_keys | {"couple_partial_t"}) & supplied.keys():
@@ -139,9 +148,13 @@ def _check_inverse_run(record, identity, native_run):
         raise ValueError("RFD4 did not attest a sequence-only native run")
     config = native_run.get("effective_config", {})
     args = config.get("generation", {}).get("args", {})
+    batch = record.get("native_batch")
+    if batch and (config.get("batch_size") != batch["size"] or
+                  native_run.get("resident", {}).get("batch_widths") != [batch["size"]]):
+        raise ValueError("RFD4 native batch width differs from the prepared request")
     if (record.get("model_assets") != identity["model"]
             or native_run.get("mode") != record["mode"]
-            or config.get("seed") != record["seed"]
+            or config.get("seed") != record.get("native_batch", {}).get("seed", record["seed"])
             or config.get("hf_ckpt_path") != identity["model_dir"]
             or args.get("inverse_folding") is not True
             or args.get("inverse_folding_method") != "resampled_forward_marginal"
@@ -406,6 +419,8 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         data = path.read_bytes()
         record = asdict(request)
         record.pop("structure_path")
+        if self.generation.get("exclude_chains"):
+            record["excluded_chains"] = list(self.generation["exclude_chains"])
         if request.plan.conformer_ccd is None:
             record["plan"].pop("conformer_ccd")
         if not request.plan.movable_ligand_atoms:
@@ -476,7 +491,17 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
 
     def generate_bound(self, request: GenerationRequest, expected_digest: str | None) -> GeneratedStructure:
         """Compare a frozen proposal against the same live preflight used for dispatch."""
-        record, source = self._request(request)
+        return self.generate_sibling((request,), 0, expected_digest)
+
+    def generate_sibling(self, requests, selected, expected_digest=None):
+        """Single publication boundary for all children sampled by one model call."""
+        size = len(requests)
+        if not 0 <= selected < size <= self.generation.get("batch_size", 1):
+            raise ValueError("Invalid RFD4 sibling request")
+        if size > 1 and any(r.mode != "inverse_folding" or r.output_kind != "sequence_only"
+                             or r.topology or r.plan.movable_ligand_atoms for r in requests):
+            raise ValueError("RFD4 batching requires noncovalent fixed-ligand sequence proposals")
+        members = [self._request(r) for r in requests]
         with self._mutex:
             check_start = time.monotonic()
             identity = self.fingerprint()
@@ -484,37 +509,64 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
             if expected_digest is not None and identity_digest != expected_digest:
                 raise ValueError("RFD4 assets changed after proposal preparation")
             before_seconds = time.monotonic() - check_start
-            record["model_assets"] = identity["model"]
-            digest = hashlib.sha256(_json({"request": record, "fingerprint": identity})).hexdigest()
+            digests = []
+            for record, _ in members:
+                record["model_assets"] = identity["model"]
+                digests.append(hashlib.sha256(_json({"request": record, "fingerprint": identity})).hexdigest())
+            group = digests[0] if size == 1 else fingerprint_digest(digests)
+            if size > 1:
+                if len({record["source_sha256"] for record, _ in members}) != 1:
+                    raise ValueError("RFD4 sibling batch mixes parent coordinates")
+                for i, (record, _) in enumerate(members):
+                    record["native_batch"] = dict(group=group, size=size, index=i, seed=requests[0].seed)
+                    digests[i] = fingerprint_digest({"request": record, "fingerprint": identity})
+            locations = [Path(".") if size == 1 else Path(f"member_{i:03}") for i in range(size)]
             self.cache_dir.mkdir(parents=True, exist_ok=True)
-            root = self.cache_dir / digest
-            with (self.cache_dir / (digest + ".lock")).open("a+b") as lock:
+            root = self.cache_dir / group
+            with (self.cache_dir / (group + ".lock")).open("a+b") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 if root.exists():
-                    return self._read(root, record, identity, digest, cache_hit=True)
-                staging = Path(tempfile.mkdtemp(prefix=f".{digest}.", dir=self.cache_dir))
-                (staging / record["source_file"]).write_bytes(source)
-                (staging / "request.json").write_bytes(_json(record))
+                    return self._read(root / locations[selected], members[selected][0], identity,
+                                      digests[selected], cache_hit=True)
+                staging = Path(tempfile.mkdtemp(prefix=f".{group}.", dir=self.cache_dir))
+                payloads = []
+                for location, (record, source) in zip(locations, members):
+                    child = staging / location
+                    child.mkdir(exist_ok=True)
+                    (child / record["source_file"]).write_bytes(source)
+                    (child / "request.json").write_bytes(_json(record))
+                    payloads.append(dict(root=str(child), request=record, max_fixed_atom_rmsd=self.max_fixed_atom_rmsd))
                 if self._client is not None and self._client_identity != identity_digest:
                     raise RuntimeError("RFD4 assets changed under a resident model; shut it down before reuse")
                 if self._client is None:
                     self._open_client(identity_digest)
-                result = self._client.request({"root": str(staging), "request": record,
-                                               "max_fixed_atom_rmsd": self.max_fixed_atom_rmsd})
-                _check_inverse_run(record, identity, result["provenance"])
-                validation = result["validation"]
+                payload = dict(payloads[0], root=str(staging))
+                if size > 1:
+                    payload["members"] = payloads
+                result = self._client.request(payload)
+                validations = result["member_validations"]
+                if len(validations) != size:
+                    raise RuntimeError("Incomplete RFD4 batch validation receipt")
                 check_start = time.monotonic()
                 if self.fingerprint() != identity:
                     raise RuntimeError("Scientific assets changed during native generation")
                 result["provenance"]["identity_check_seconds"] = {
                     "before": before_seconds, "after": time.monotonic() - check_start,
                 }
-                checksums = {name: _sha(staging / name) for name in
-                             (record["source_file"], "request.json", "annotated_input.cif", "generated.cif")}
-                manifest = {"request_digest": digest, "request": record, "fingerprint": identity,
-                            "structure_status": self.structure_status, "validation": validation,
-                            "checksums": checksums, "native_run": result.get("provenance", {})}
-                (staging / "manifest.json").write_bytes(_json(manifest))
+                outputs = []
+                for i, (record, _) in enumerate(members):
+                    child = staging / locations[i]
+                    _check_inverse_run(record, identity, result["provenance"])
+                    checksums = {name: _sha(child / name) for name in
+                                 (record["source_file"], "request.json", "annotated_input.cif", "generated.cif")}
+                    manifest = {"request_digest": digests[i], "request": record, "fingerprint": identity,
+                                "structure_status": self.structure_status, "validation": validations[i],
+                                "checksums": checksums, "native_run": result["provenance"]}
+                    (child / "manifest.json").write_bytes(_json(manifest))
+                    final = root / locations[i]
+                    outputs.append(GeneratedStructure(str(final / "generated.cif"), str(final / "annotated_input.cif"),
+                                       str(final / "manifest.json"), tuple(tuple(x) for x in validations[i]["sequences"]),
+                                       digests[i], checksums["generated.cif"], False))
                 for path in staging.rglob("*"):
                     if path.is_file():
                         with path.open("rb") as stream:
@@ -531,10 +583,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                     os.fsync(fd)
                 finally:
                     os.close(fd)
-                return GeneratedStructure(str(root / "generated.cif"), str(root / "annotated_input.cif"),
-                                          str(root / "manifest.json"),
-                                          tuple(tuple(x) for x in validation["sequences"]), digest,
-                                          checksums["generated.cif"], False)
+                return outputs[selected]
 
     def generate_proposal(self, request):
         """Return the accepted native transport receipt, or an explicit cache replay."""

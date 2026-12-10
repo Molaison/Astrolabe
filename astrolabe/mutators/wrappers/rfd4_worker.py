@@ -40,6 +40,8 @@ def _compose(settings, *, inputs="<ANNOTATED_INPUT>", out_dir="<REQUEST_OUTPUT>"
         cfg = compose(config_name="inference", overrides=overrides)
     with open_dict(cfg):
         cfg.inputs, cfg.out_dir, cfg.seed = inputs, out_dir, seed
+        if isinstance(inputs, list):
+            cfg.batch_size, cfg.num_replicates = len(inputs), 1
         cfg.hf_ckpt_path = settings["model_dir"]
         # Astrolabe owns evaluation. This call produces only a mutator proposal.
         cfg.metrics, cfg.metrics_tags = None, []
@@ -404,15 +406,30 @@ def _normalize(root, request):
     physical = arr.label_asym_id if "label_asym_id" in fields else arr.chain_id
     physical_ids = list(dict.fromkeys(map(str, physical)))
     author_ids = list(dict.fromkeys(map(str, original_author_chain)))
-    if expected == set(physical_ids):
+    excluded = set(request.get("excluded_chains", ()))
+    source_ids = expected | excluded
+    if expected & excluded:
+        raise ValueError("RFD4 cropped and retained chain sets overlap")
+    if source_ids == set(physical_ids):
         requested = np.array(physical, dtype=str)
-    elif expected == set(author_ids) and len(author_ids) == len(physical_ids):
+    elif source_ids == set(author_ids) and len(author_ids) == len(physical_ids):
         requested = np.array(original_author_chain, dtype=str)
     else:
         raise ValueError(f"Requested physical chains do not bijectively cover input chains: {expected}")
     # The alias must be bijective per atom, not merely equal in number of unique IDs.
     if any(len(set(requested[physical == label])) != 1 for label in physical_ids):
         raise ValueError("Author chain names do not bijectively identify physical chains")
+    if excluded:
+        keep = np.isin(requested, list(expected))
+        if arr.bonds is not None:
+            edges = arr.bonds.as_array()
+            if np.any(keep[edges[:, 0]] != keep[edges[:, 1]]):
+                raise ValueError("RFD4 chain exclusion would sever a chemical bond")
+        registry = getattr(arr, "_custom_ccd_registry", {})
+        arr = arr[keep]
+        arr._custom_ccd_registry = registry
+        requested, physical = requested[keep], physical[keep]
+        original_author_chain = original_author_chain[keep]
     arr.set_annotation("chain_id", requested.copy())
     blocks = _inventory(arr, specs, _topology(request))
     chain_index = {chain["chain"]: i for i, chain in enumerate(request["chains"])}
@@ -883,6 +900,7 @@ def _inverse_model_class(base):
         mobile_request = None
 
         def validation_step(self, batch, batch_idx, dataloader_idx=0):
+            self.batch_widths.append(len(batch["example_id_batch"]))
             if self.covalent_request is not None:
                 self.covalent_features = _check_covalent_batch(batch, self.covalent_request)
             if self.mobile_request is None:
@@ -970,11 +988,22 @@ def _load(settings):
         if payload["request"].get("mode", "partial") != mode:
             raise ValueError("RFD4 resident generation mode differs from request")
         root = Path(payload["root"])
-        prepared = prepare(payload)
+        members = payload.get("members") or [payload]
+        prepared = [prepare(member) for member in members]
+        if len(members) > 1:
+            # Unique stems are Proteina dataset IDs. Never infer sample order from a glob.
+            inputs = []
+            for index, member in enumerate(members):
+                directory = Path(member["root"])
+                path = directory / f"member_{index:03}.cif"
+                os.link(directory / "annotated_input.cif", path)
+                inputs.append(str(path))
+        else:
+            inputs = str(root / "annotated_input.cif")
         # A unique parent also isolates native results_<run>_<job>.csv skip checks.
         run_root = root / "native"
         run_root.mkdir(exist_ok=False)
-        cfg = _compose(settings, inputs=str(root / "annotated_input.cif"),
+        cfg = _compose(settings, inputs=inputs,
                        out_dir=str(run_root / "outputs"), seed=payload["request"]["seed"])
         resolved = OmegaConf.to_container(cfg, resolve=True)
         (root / "native_config.json").write_text(json.dumps(resolved, sort_keys=True, indent=2))
@@ -993,6 +1022,8 @@ def _load(settings):
         if use_resident_strategy:
             os.environ["PL_TRAINER_STRATEGY"] = strategy
         devices_before = sorted({str(parameter.device) for parameter in model.parameters()})
+        if mode == "inverse_folding":
+            model.batch_widths = []
         sampling_start = time.monotonic()
         try:
             run_generation(cfg, model=model)
@@ -1009,19 +1040,28 @@ def _load(settings):
             raise RuntimeError(f"RFD4 resident weights left CUDA after inference: {devices_after}")
         if covalent and model.covalent_features is None:
             raise ValueError("No native covalent model batch was consumed")
-        outputs = sorted((run_root / "outputs/inference_samples").rglob("*_generated.cif"))
-        if len(outputs) != 1:
-            raise RuntimeError(f"Native RFD4 must emit exactly one full generated CIF, got {len(outputs)}")
-        if not outputs[0].resolve().is_relative_to(run_root.resolve()):
-            raise RuntimeError("Native output is outside its private request directory")
-        shutil.copyfile(outputs[0], root / "generated.cif")
-        validation = validate(payload)
-        if validation["mapping"] != prepared["mapping"]:
-            raise RuntimeError("Input mapping changed during generation")
-        return {"validation": validation, "provenance": {"mode": mode, "effective_config": resolved,
+        output_dir = run_root / "outputs/inference_samples"
+        outputs = sorted(output_dir.rglob("*_generated.cif"))
+        if len(outputs) != len(members):
+            raise RuntimeError(f"Expected {len(members)} native RFD4 samples, got {len(outputs)}")
+        if len(members) > 1 and model.batch_widths != [len(members)]:
+            raise RuntimeError(f"RFD4 did not consume one model batch: {model.batch_widths}")
+        validations = []
+        for index, (member, expected) in enumerate(zip(members, prepared)):
+            name = f"member_{index:03}" if len(members) > 1 else "annotated_input"
+            path = output_dir / name / f"{name}_generated.cif" if len(members) > 1 else outputs[0]
+            if not path.is_file() or not path.resolve().is_relative_to(run_root.resolve()):
+                raise RuntimeError(f"Missing or misplaced RFD4 output: {name}")
+            shutil.copyfile(path, Path(member["root"]) / "generated.cif")
+            validation = validate(member)
+            if validation["mapping"] != expected["mapping"]:
+                raise RuntimeError(f"Input mapping changed during generation: {name}")
+            validations.append(validation)
+        return {"validation": validations[0], "member_validations": validations, "provenance": {"mode": mode, "effective_config": resolved,
                 "resident": {"model_instance": instance, "pid": os.getpid(), "request_number": requests,
                              "weight_load_seconds": load_seconds, "devices_before": devices_before,
                              "devices_after": devices_after, "sampling_seconds": sampling_seconds,
+                             "batch_widths": getattr(model, "batch_widths", []),
                              "worker_seconds": time.monotonic() - started},
                 **({"covalent_features": model.covalent_features} if covalent else {}),
                 **({"sampled_ligand_atoms": len(mobile)} if mobile else {}),

@@ -1213,6 +1213,23 @@ def validate_startup_config(
             if raw.get("cyclization") or (raw.get("covalent_bonds") and not inverse):
                 errors.append(f"{path}: RFD4 requires inverse_folding for covalent_bonds and cannot represent cyclization")
             sequence_only = (options.get("generation") or {}).get("output_kind") == "sequence_only"
+            generation_options = options.get("generation") or {}
+            size = generation_options.get("batch_size", 1)
+            if type(size) is int and size > 1:
+                search = raw.get("search") or {}
+                if alias not in (search.get("proposal_mutator_cycle") or ()):
+                    errors.append(f"{path}: generation.batch_size > 1 requires a serial beam proposal_mutator_cycle")
+                if raw.get("covalent_bonds") or options.get("movable_ligand_selector"):
+                    errors.append(f"{path}: batched proposals require a noncovalent, fixed ligand")
+            excluded = generation_options.get("exclude_chains") or []
+            if isinstance(excluded, (list, tuple)) and excluded:
+                from astrolabe.utils.mmcif_ids import int_id_to_str_id
+                assembly = options.get("assembly") or ""
+                ids = [int_id_to_str_id(i + 1) for i in range(len(assembly))]
+                if (not all(isinstance(c, str) for c in excluded) or raw.get("covalent_bonds")
+                        or set(excluded) != set(ids[-len(excluded):])
+                        or not set(excluded) <= set(options.get("target_chains") or [])):
+                    errors.append(f"{path}: exclude_chains must name trailing fixed protein target chains")
             if sequence_only:
                 if (raw.get("search") or {}).get("proposal_mutator_cycle") and options.get("bootstrap_structures") is not None:
                     errors.append(f"{path}: proposal_mutator_cycle requires the evaluated parent, not bootstrap_structures")

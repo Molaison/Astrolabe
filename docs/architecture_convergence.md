@@ -5821,3 +5821,26 @@ python3 03_compare.py /tmp/zpzeng/r4res-n8hsqety/final-uplift layout-uplift
 ```
 
 已完成批次的计时可直接执行后两条读取。重新测量新生成的耗时时，选用新的输出目录和空的 `cache_dir`。
+
+## GPCR RFD4：去除固定伙伴链、同父本原生批采样（2026-12-10）
+
+基线 c3374b29。局部验证目录 /tmp/zpzeng/rfd4-gpcr-batch.RAyLWI，三臂 rev37
+的 CHRM1–NVP / seed 70501，372 aa 受体、NVP、27 aa G11 α5。预算缩为 4 次
+AF3；RFD4 权重 a06e2509、bf16-mixed、60 步。只在 f102 的单张 RTX 3090 验收，
+不部署 TY3，不修改生产批次。使用该目录的 case.yaml、hosts.json、runtime-qualified.json：
+`uplift run astrolabe --hosts local --backend local --jobs 1 --devices 0 --gpu-admission shared --gpu-admission-wait no-wait --task-memory-mib 23500 --input case.yaml --output out-env2 --config hosts.json --astrolabe-runtime-config runtime-qualified.json --model-lifetime batch --keep-worker-attempts --results all`。
+
+- A/B/D/E/G (PASS，本例)：运行 faf08caef75c476eb4243fe04922e6e7 交付一条轨迹。
+  缓存组 c074624f037c 的两个 manifest 记录同一原生请求 1、同一模型实例、
+  实际 validation_step batch_widths=[2]，有序成员 0 和 1。RFD4 均只收到
+  A/B，两个独立释放掩码分别为 82/89/172/340 和 169/314/318/343。
+  AF3 catalog 四份坐标均有 A/B/C，C 序列相同；两个 RFD4 输出的 A 序列
+  分别与不同的 AF3 产物逐位相同。其余两份对应起点与 LigandMPNN。
+- C (PASS，物理批宽而非加速倍数)：一次 run_generation 采两个候选，冷请求
+  原生 sampling_seconds=121.69。没有同卡、同条件的单样本计时对照，不推算吞吐比。
+- F (PASS)：python3.11 scripts/validation/architecture_ratchet.py，git diff --check。
+- 失败保留在 failure1/2/3.json：共享源码树中的私有旧结果不可读，改为只读挂载
+  实际源码/config；首次裁剪后目标分区仍含 C，修正在条件规划入口；为原生 AE
+  补齐只读源码快照的空目录 runs/pretrained/autoencoder/val_stuff 后成功。
+  这些都是同一验收样本的技术尝试，不算独立设计。多 GPU、DRD1、TY3、
+  大于 2 的实际批宽和长期吞吐：本次未测。
