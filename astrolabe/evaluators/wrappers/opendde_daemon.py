@@ -505,7 +505,7 @@ def _verify_v2_checkpoint(checkpoint):
     return manifest["source"]["revision"]
 
 
-def _v2_stages(batch, inference, runner, options, samples):
+def _v2_stages(batch, inference, runner, options, samples, ccd_reader):
     from astrolabe.runtime.model_execution import EvaluatorStages
 
     device = runner.device
@@ -524,6 +524,7 @@ def _v2_stages(batch, inference, runner, options, samples):
 
     def execute(prepared):
         path, out, jobs = prepared
+        source_version = ccd_reader.check_sources() if ccd_reader is not None else None
         # run_jobs owns reseeding before featurization and mutable model
         # configuration. Do not move either outside the kernel RNG scope.
         runner.configs.dump_dir = runner.dumper.base_dir = out
@@ -532,6 +533,8 @@ def _v2_stages(batch, inference, runner, options, samples):
         _, profile = _run_with_deep_profile("opendde.infer", lambda: runner.run_jobs(jobs))
         if device.type == "cuda":
             inference.torch.cuda.synchronize(device)
+        if ccd_reader is not None:
+            ccd_reader.check_sources(source_version)
         return prepared, profile
 
     def finalize(completed):
@@ -570,6 +573,7 @@ def create_served_handler(settings: Mapping[str, Any]):
 
     initial_dump = tempfile.TemporaryDirectory(prefix="astrolabe-opendde-served-")
     runner = None
+    ccd_reader = None
 
     def close():
         nonlocal runner
@@ -577,12 +581,14 @@ def create_served_handler(settings: Mapping[str, Any]):
             if not v2 and runner is not None:
                 runner.close()
         finally:
+            if ccd_reader is not None:
+                ccd_reader.close()
             if v2:
                 runner = None  # InferenceRunner 2.0.0 has no native close method.
             initial_dump.cleanup()
 
     def load(options):
-        nonlocal runner
+        nonlocal runner, ccd_reader
         batch = importlib.import_module("runner.batch_inference")
         inference = importlib.import_module("runner.inference")
         opendde = importlib.import_module("opendde")
@@ -610,6 +616,14 @@ def create_served_handler(settings: Mapping[str, Any]):
                 checkpoint_manifest_revision=_verify_v2_checkpoint(checkpoint),
             )
             runner = inference.InferenceRunner(configs)
+            # Other Biotite versions may use a different text block grammar.
+            if distribution("biotite").version == "1.6.0":
+                from astrolabe.evaluators.wrappers.opendde_ccd import WorkerCCDReader
+                ccd_reader = WorkerCCDReader()
+                metadata["ccd_reader"] = "native_blocks_byte_index"
+            else:
+                metadata["ccd_reader"] = "stock_unqualified_biotite_version"
+                inference.logger.warning("Using stock CCD reader: unqualified Biotite version")
         else:
             flags = _runner_kwargs(options, dump_dir=initial_dump.name)
             flags["foldcp_metrics_jsonl"] = options["foldcp_metrics_jsonl"]
@@ -666,7 +680,7 @@ def create_served_handler(settings: Mapping[str, Any]):
                 result["deep_profile"] = deep_profile
             return result
 
-        handler = _v2_stages(batch, inference, runner, options, flags["n_sample"]) if v2 else infer
+        handler = _v2_stages(batch, inference, runner, options, flags["n_sample"], ccd_reader) if v2 else infer
         return handler, {
             **metadata,
             "backend": "opendde",
