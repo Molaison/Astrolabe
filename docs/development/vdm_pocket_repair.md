@@ -124,3 +124,9 @@ vacated sidechain volume. Report enclosed and boundary-connected volumes
 separately. For a covalent ligand, verify both the recorded bond and its
 coordinate geometry per sample. A retained connection record does not
 guarantee that the predicted coordinates have a plausible bond length.
+
+In `proposal_steps/readiness.json`, `starvation_wait_ns` includes producer
+waits on rejected draws. `rejected_wait_ns` is the subset for those draws.
+`rejected_draws` and `rejected_empty_draws` count them separately from
+`evaluator_request_slots`. A run can end with no dispatchable proposal. Its
+final waiting time is persisted even when every remaining draw is rejected.

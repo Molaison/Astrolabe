@@ -68,7 +68,7 @@ def main():
     from astrolabe.design import native_core_prediction
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--mode", choices=("live", "cut", "resume", "exhaust"), default="live")
+    parser.add_argument("--mode", choices=("live", "cut", "resume", "exhaust", "blocked"), default="live")
     args = parser.parse_args()
     root = args.root.absolute()
     resume = args.mode == "resume"
@@ -119,10 +119,13 @@ def main():
     import yaml
     options = yaml.safe_load(overlay.read_text())
     options["mutator"]["mutator_terms"]["VDMLigand"]["position_selector"] = "hotspot('A_1:5-14')"
-    if args.mode == "exhaust":
+    if args.mode in {"exhaust", "blocked"}:
         task["steps"] = 5
         task_path.write_text(json.dumps(task))
         options["mutator"]["mutator_terms"]["VDMLigand"]["position_selector"] = "hotspot('A_1:6;A_1:13')"
+        if args.mode == "blocked":
+            # Only site 5 can change. It clashes with the retained CB of site 6.
+            options["mutator"]["mutator_terms"]["VDMLigand"]["position_selector"] = "hotspot('A_1:5;A_1:13')"
     overlay = root/"short-chain.overlay.yaml"
     overlay.write_text(yaml.safe_dump(options))
     original = native_core_prediction.evaluate_candidate_source
@@ -138,7 +141,18 @@ def main():
         scores.artifacts.structures = {"AB": path}
         return scores
     native_core_prediction.evaluate_candidate_source = intake
-    return cli(["run", "--standalone", str(task_path), "--overlay", str(overlay), "--no-chdir"])
+    result = cli(["run", "--standalone", str(task_path), "--overlay", str(overlay), "--no-chdir"])
+    if args.mode in {"exhaust", "blocked"}:
+        report = root / "out/ligand-vdm-intake/001_run/proposal_steps/readiness.json"
+        metric = json.loads(report.read_text())["metric"]
+        expected = 1 if args.mode == "exhaust" else 0
+        assert metric["evaluator_request_slots"] == expected
+        assert metric["rejected_draws"] == 4 - expected
+        assert 0 <= metric["rejected_empty_draws"] <= metric["rejected_draws"]
+        assert 0 <= metric["rejected_wait_ns"] <= metric["starvation_wait_ns"]
+        if not expected:
+            assert metric["rejected_wait_ns"] == metric["starvation_wait_ns"]
+    return result
 
 
 if __name__ == "__main__":

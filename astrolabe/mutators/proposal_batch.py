@@ -1756,6 +1756,8 @@ class TrajectoryProposalSupply:
         self.slot_records = {}
         self._slot_lock = threading.RLock()
         self.readiness = {"requests": 0, "queue_empty_requests": 0,
+                          "rejected_draws": 0, "rejected_empty_draws": 0,
+                          "rejected_wait_ns": 0,
                           "proposal_request_latency_ns": 0,
                           "starvation_wait_ns": 0,
                           "ready_hits": 0,
@@ -2110,6 +2112,9 @@ class TrajectoryProposalSupply:
             metric = {
                 "queue_empty_ratio": self.readiness["queue_empty_requests"] / requests if requests else 0.0,
                 "evaluator_request_slots": requests,
+                "rejected_draws": self.readiness["rejected_draws"],
+                "rejected_empty_draws": self.readiness["rejected_empty_draws"],
+                "rejected_wait_ns": self.readiness["rejected_wait_ns"],
                 "queue_empty_slots": self.readiness["queue_empty_requests"],
                 "proposal_request_latency_total_ns": self.readiness["proposal_request_latency_ns"],
                 "starvation_wait_ns": self.readiness["starvation_wait_ns"],
@@ -2301,6 +2306,7 @@ class TrajectoryProposalSupply:
             reusable and self.parent == parent and self.scores is scores and self.receipt is not None
             and self.inputs_current() and self.ready_draws > 0
         )
+        draw_wait_ns = 0
         queue_empty = not same_pool
         refilled = False
         prefetch_claimed = False
@@ -2369,10 +2375,11 @@ class TrajectoryProposalSupply:
                     # Journal replay has no local draw or producer wait.
                     queue_empty = bool(live_refill and claim and claim["step"] == step and not claim["ready"])
                     if live_refill and claim and claim["step"] == step:
-                        self.readiness["starvation_wait_ns"] += claim["wait_ns"]
+                        draw_wait_ns = claim["wait_ns"]
                         self.readiness["ready_hits"] += int(claim["ready"])
                 else:
-                    self.readiness["starvation_wait_ns"] += refill_wait_ns
+                    draw_wait_ns = refill_wait_ns
+                self.readiness["starvation_wait_ns"] += draw_wait_ns
             self.input_files = (*parent_files, *input_files.values())
             if not self.inputs_current():
                 raise RuntimeError("An external proposal input changed while preparing the batch")
@@ -2408,6 +2415,13 @@ class TrajectoryProposalSupply:
             mutators[0].record_proposal_activation(step)
         if rejection is not None:
             runtime.pop("proposal_supply_slot", None)
+            # The final attempts can all be rejections. Flush their producer
+            # waits even if no subsequent evaluator handoff will publish them.
+            with self._slot_lock:
+                self.readiness["rejected_draws"] += 1
+                self.readiness["rejected_empty_draws"] += int(queue_empty)
+                self.readiness["rejected_wait_ns"] += draw_wait_ns
+                self._write_readiness()
             return rejection
         request_latency_ns = time.monotonic_ns() - request_started_ns
         with self._slot_lock:
