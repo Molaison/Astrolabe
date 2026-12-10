@@ -36,6 +36,7 @@ from .types import (
 )
 
 from astrolabe.evaluators.scores import Scores
+from astrolabe.config.mutator_config import requested_proposal_buffer_size, trajectory_buffer_capacity, ProposalBatchConfig
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.decision_maker import Decisions
 from astrolabe.evaluators.async_io import flush_default_writer
@@ -69,7 +70,6 @@ _BOUNDARIES = {
 # a buffer that a live trajectory is still consuming.
 _PROPOSAL_BUFFER = None
 _PROPOSAL_BUFFER_LOCK = threading.RLock()
-_PROPOSAL_BUFFER_TRUE = frozenset({"1", "true", "yes", "on"})
 
 
 class _ProposalBufferState:
@@ -111,7 +111,7 @@ def _capture_proposal_buffer() -> _ProposalBufferState | None:
     """Acquire the configured default for one trajectory, if any."""
     with _PROPOSAL_BUFFER_LOCK:
         state = _PROPOSAL_BUFFER
-    return None if state is None else state.acquire()
+        return None if state is None else state.acquire()
 
 
 def _release_proposal_buffer(state: _ProposalBufferState | None) -> None:
@@ -204,59 +204,40 @@ def _flush_exit_barrier() -> None:
 
 
 
-def _validate_proposal_buffer_request(
-    *,
-    buffer_state: _ProposalBufferState | None,
-    batch_configured: bool,
-) -> None:
-    """Fail closed when ASTROLABE_PROPOSAL_BUFFER_SIZE requests an unwired buffer."""
-    raw = os.environ.get("ASTROLABE_PROPOSAL_BUFFER_SIZE", "").strip()
-    if not raw:
-        return
-    try:
-        size = int(raw)
-    except ValueError as exc:
-        raise ValueError(
-            f"ASTROLABE_PROPOSAL_BUFFER_SIZE must be a positive integer, got {raw!r}"
-        ) from exc
-    if size < 1:
-        raise ValueError(
-            f"ASTROLABE_PROPOSAL_BUFFER_SIZE must be a positive integer, got {raw!r}"
-        )
-    if size == 1:
-        return
-    if batch_configured:
-        raise ValueError(
-            "ASTROLABE_PROPOSAL_BUFFER_SIZE > 1 cannot be combined with "
-            "mutator.proposal_batch; configure mutator.proposal_batch.prefetch instead"
-        )
-    if buffer_state is None:
-        raise ValueError(
-            "ASTROLABE_PROPOSAL_BUFFER_SIZE > 1 requested same-parent proposal "
-            "buffering without an active configured proposal buffer owner "
-            "(call configure_proposal_buffer(...) before running, or unset "
-            "ASTROLABE_PROPOSAL_BUFFER_SIZE)"
-        )
+def _validate_proposal_buffer_request(*, buffer_state, batch_configured, batch=None, recoverable=False):
+    if buffer_state is not None:
+        if batch_configured or recoverable:
+            raise ValueError("A process-local proposal buffer callback cannot be combined "
+                             "with proposal_batch or trajectory recovery")
+        capacity = requested_proposal_buffer_size()
+        if capacity is not None and capacity != buffer_state.buffer.max_buffer_size:
+            raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE differs from the callback capacity")
+    elif requested_proposal_buffer_size() is not None:
+        settings = None if batch is None else ProposalBatchConfig.parse(batch)
+        capacity = trajectory_buffer_capacity({}, settings)
+        if capacity is not None:
+            owner = resolve_runtime_context().components.proposal_supply
+            if getattr(owner, "buffer_capacity", None) != capacity:
+                raise ValueError("Requested proposal buffer capacity has no matching trajectory supply")
+
+
+def _trajectory_callback_buffer(args, *, recoverable=False):
+    """Bind a process-only callback or verify the canonical same-parent supply."""
+    batch = getattr(getattr(args, "mutator", None), "proposal_batch", None)
+    with _PROPOSAL_BUFFER_LOCK:
+        _validate_proposal_buffer_request(buffer_state=_PROPOSAL_BUFFER, batch_configured=batch is not None,
+                                          batch=batch, recoverable=recoverable)
+        return _capture_proposal_buffer()
 
 
 def proposal_buffer_requested(args=None) -> bool:
-    """True when the ordinary trajectory asks for same-parent proposal buffering.
-
-    ``proposal_batch.prefetch``, ``ASTROLABE_PROPOSAL_PREFETCH_ALL=1`` and
-    ``ASTROLABE_PROPOSAL_BUFFER_SIZE > 1`` are the documented opt-ins.
-    """
+    """Scheduling intent only; prefetch compatibility is not an isolation proof."""
     batch = getattr(getattr(args, "mutator", None), "proposal_batch", None)
-    if isinstance(batch, dict) and bool(batch.get("prefetch")):
+    if batch is not None and (batch.get("prefetch") or batch.get("dispatch_count", 1) > 1):
         return True
-    if os.environ.get("ASTROLABE_PROPOSAL_PREFETCH_ALL", "").strip().lower() in _PROPOSAL_BUFFER_TRUE:
+    if os.environ.get("ASTROLABE_PROPOSAL_PREFETCH_ALL", "").strip().lower() in {"1", "true", "yes", "on"}:
         return True
-    raw = os.environ.get("ASTROLABE_PROPOSAL_BUFFER_SIZE", "").strip()
-    if raw:
-        try:
-            return int(raw) > 1
-        except ValueError:
-            return True
-    return False
+    return (requested_proposal_buffer_size() or 1) > 1
 
 
 def configure_proposal_buffer(
@@ -284,6 +265,12 @@ def configure_proposal_buffer(
     def profiled_producer(parent_key, seed):
         with stage_span("mutator", "propose", alias="proposal_buffer"):
             return producer(parent_key, seed)
+
+    capacity = requested_proposal_buffer_size()
+    if capacity is not None:
+        if max_buffer_size is not None and max_buffer_size != capacity:
+            raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE conflicts with callback max_buffer_size")
+        max_buffer_size = capacity
 
     buffer = AsyncProposalPrefetcher(
         producer=profiled_producer,
@@ -577,18 +564,7 @@ class NativeFlow(NativeDecisionBindings):
                 raise ValueError("variable length does not support recovery")
         # Acquire trajectory ownership last so a construction error cannot leak
         # the reference-counted proposal buffer.
-        batch_configured = (
-            getattr(getattr(args, "mutator", None), "proposal_batch", None) is not None
-        )
-        proposal_buffer = _capture_proposal_buffer()
-        try:
-            _validate_proposal_buffer_request(
-                buffer_state=proposal_buffer,
-                batch_configured=batch_configured,
-            )
-        except BaseException:
-            _release_proposal_buffer(proposal_buffer)
-            raise
+        proposal_buffer = _trajectory_callback_buffer(args)
         self.scientific_context = NativeScientificContext(
             args, loss_computer, stage_manager, runtime_config,
             self._owned_evaluation(evaluate), self._owned_evaluation(evaluate_proposal),
@@ -815,7 +791,6 @@ class NativeScientificContext:
     evaluate: Callable[..., Scores]
     evaluate_proposal: Callable[..., Scores]
     # Per-trajectory owned proposal buffer state (``_ProposalBufferState``).
-    # Contexts built outside a trajectory fall back to the process default.
     proposal_buffer: Any = None
 
 
@@ -1064,6 +1039,15 @@ def decide_evaluated(request: NativeStepRequest) -> NativeStepResult:
 
 def advance_optimization(request: NativeStepRequest) -> NativeStepResult:
     """One controller step, timed as a single shallow ``controller.step`` span."""
+    if _ACTIVE.get() is None and request.context.proposal_buffer is None:
+        # Direct bridge calls have no enclosing trajectory lifetime.
+        state = _trajectory_callback_buffer(request.context.args)
+        try:
+            return _advance_optimization_impl(replace(
+                request, context=replace(request.context, proposal_buffer=state),
+            ))
+        finally:
+            _release_proposal_buffer(state)
     return _advance_optimization_impl(request)
 
 
@@ -1089,14 +1073,6 @@ def _advance_optimization_body(
     evaluation_result, decisions, step = request.scores, request.decisions, request.step
     batch_configured = getattr(getattr(args, "mutator", None), "proposal_batch", None) is not None
     buffer_state = context.proposal_buffer
-    if buffer_state is None:
-        # Contexts built by legacy bridge callers do not own a trajectory.
-        with _PROPOSAL_BUFFER_LOCK:
-            buffer_state = _PROPOSAL_BUFFER
-    _validate_proposal_buffer_request(
-        buffer_state=buffer_state,
-        batch_configured=batch_configured,
-    )
     clear_transition_gate_runtime(runtime_config)
     runtime_config.pop("reference_gate_result", None)
     logging.info(

@@ -888,6 +888,66 @@ def _evaluate_trajectory_proposal(
 
         preparation_intervals = []
 
+        def build_sibling(offset, sibling_step):
+            preparation_started_ns = time.monotonic_ns()
+            sibling_slot = None
+            try:
+                sibling_runtime = dict(runtime_config)
+                sibling_draw = supply.next_draw + offset
+                rejected, candidate, sibling_slot = supply._prepare_draw(
+                    stage_manager, sibling_runtime, sibling_step, sibling_draw,
+                )
+                if rejected is not None:
+                    return None
+                sibling_items = build_fn(
+                    args,
+                    evaluator,
+                    sibling_runtime,
+                    sibling_step,
+                    oligos,
+                    loss_computer,
+                    sequence_overrides=candidate["sequences"],
+                    stage_override=stage_manager.current_stage,
+                )
+                sibling_identity = _proposal_work_item_identity(sibling_items)
+                sibling_input_identities = _proposal_work_item_identities(sibling_items)
+                supply.bind_evaluator_input(
+                    sibling_slot["slot_id"],
+                    input_identity=sibling_identity,
+                    input_identities=sibling_input_identities,
+                    stage=stage_manager.current_stage,
+                    evaluator=stage_manager.execution_setting.evaluator,
+                    step=sibling_step,
+                )
+                return {
+                    "slot_id": sibling_slot["slot_id"],
+                    "input_identity": sibling_identity,
+                    "work_items": sibling_items,
+                }
+            except Exception as exc:
+                if sibling_slot is not None:
+                    try:
+                        supply.record_evaluation(
+                            sibling_slot["slot_id"], status="failed", error=exc,
+                        )
+                    except BaseException as record_error:
+                        exc.add_note(
+                            f"Could not record failed proposal slot: {record_error!r}"
+                        )
+                try:
+                    supply.record_preparation_failure(
+                        step=sibling_step,
+                        slot_id=None if sibling_slot is None else sibling_slot["slot_id"],
+                        error=exc,
+                    )
+                except BaseException as record_error:
+                    exc.add_note(
+                        f"Could not record proposal preparation failure: {record_error!r}"
+                    )
+                raise
+            finally:
+                preparation_intervals.append((preparation_started_ns, time.monotonic_ns()))
+
         def prepare_siblings():
             for offset in range(pending):
                 if not supply.inputs_current():
@@ -895,64 +955,8 @@ def _evaluate_trajectory_proposal(
                 sibling_step = step + offset + 1
                 if sibling_step in supply.evaluations:
                     continue
-                preparation_started_ns = time.monotonic_ns()
-                sibling_slot = None
-                try:
-                    sibling_runtime = dict(runtime_config)
-                    sibling_draw = supply.next_draw + offset
-                    rejected, candidate, sibling_slot = supply._prepare_draw(
-                        stage_manager, sibling_runtime, sibling_step, sibling_draw,
-                    )
-                    if rejected is not None:
-                        continue
-                    sibling_items = build_fn(
-                        args,
-                        evaluator,
-                        sibling_runtime,
-                        sibling_step,
-                        oligos,
-                        loss_computer,
-                        sequence_overrides=candidate["sequences"],
-                        stage_override=stage_manager.current_stage,
-                    )
-                    sibling_identity = _proposal_work_item_identity(sibling_items)
-                    sibling_input_identities = _proposal_work_item_identities(sibling_items)
-                    supply.bind_evaluator_input(
-                        sibling_slot["slot_id"],
-                        input_identity=sibling_identity,
-                        input_identities=sibling_input_identities,
-                        stage=stage_manager.current_stage,
-                        evaluator=stage_manager.execution_setting.evaluator,
-                        step=sibling_step,
-                    )
-                    supply.evaluations[sibling_step] = {
-                        "slot_id": sibling_slot["slot_id"],
-                        "input_identity": sibling_identity,
-                        "work_items": sibling_items,
-                    }
-                except Exception as exc:
-                    if sibling_slot is not None:
-                        try:
-                            supply.record_evaluation(
-                                sibling_slot["slot_id"], status="failed", error=exc,
-                            )
-                        except BaseException as record_error:
-                            exc.add_note(
-                                f"Could not record failed proposal slot: {record_error!r}"
-                            )
-                    try:
-                        supply.record_preparation_failure(
-                            step=sibling_step,
-                            slot_id=None if sibling_slot is None else sibling_slot["slot_id"],
-                            error=exc,
-                        )
-                    except BaseException as record_error:
-                        exc.add_note(
-                            f"Could not record proposal preparation failure: {record_error!r}"
-                        )
-                    raise
-                finally:
-                    preparation_intervals.append((preparation_started_ns, time.monotonic_ns()))
+                if not supply.prepare_sibling_if_space(sibling_step, lambda: build_sibling(offset, sibling_step)):
+                    break  # The live step prepares this input on demand; no draw is replaced.
 
         started_ns = time.monotonic_ns()
         preparation_future = None

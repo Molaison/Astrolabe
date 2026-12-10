@@ -31,7 +31,7 @@ from astrolabe.evaluators.scores import (
     OverallScores, PerResidueScores, ResiduePairScores, ScoreArtifacts, Scores,
 )
 from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
-from astrolabe.runtime.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
+from astrolabe.runtime.model_execution import KernelStages, NativeModelClient, capture_native_proposal_requests, kernel_handler
 from astrolabe.core.mutation_budget import (
     current_mutation_count, exceeded_stack_reference_budget, proposal_allocation, stack_reference_constraints,
 )
@@ -113,15 +113,11 @@ def _evaluation_invocation_ids(scores):
     ))
 
 
-def _propose_batch_cpu(request):
+def _prepare_cpu_batch(request):
     if request["protocol"] != _PROTOCOL:
         raise ValueError("unsupported MCMC proposal protocol")
-    if request.get("policy") == "xmix":
-        samples = _sample_xmix(request)
-        return {"request_id": request["request_id"], "alias": request["alias"], "samples": samples}
-    if request.get("policy") == "motifbreaker":
-        return {"request_id": request["request_id"], "alias": request["alias"],
-                "samples": (_place_motifs(request),)}
+    if request.get("policy") in {"xmix", "motifbreaker"}:
+        return request, None
     segments = {}
     for name, kind, sequence, probabilities, scores in request["segments"]:
         segment = Segment(sequence, {}, False, kind)
@@ -130,6 +126,15 @@ def _propose_batch_cpu(request):
             for values in scores:
                 segment.add_scores(values)
         segments[name] = segment
+    return request, segments
+
+
+def _sample_cpu_batch(prepared):
+    request, segments = prepared
+    if request.get("policy") == "xmix":
+        return request, _sample_xmix(request)
+    if request.get("policy") == "motifbreaker":
+        return request, (_place_motifs(request),)
     rng = np.random.default_rng(request["seed"])
     samples = []
     for _ in range(request["count"]):
@@ -139,12 +144,18 @@ def _propose_batch_cpu(request):
             (name, int(position)): str(after)
             for name, (position, _, after, _, _) in mutations[:request["budget"]]
         })
+    return request, samples
+
+
+def _cpu_batch_reply(sampled):
+    request, samples = sampled
     return {"request_id": request["request_id"], "alias": request["alias"], "samples": samples}
 
 
 def mcmc_daemon_factory(settings):
     """Sample with the existing Segment algorithm; consume no coordinator state."""
-    return _cpu_proposal_daemon_handler(settings, _propose_batch_cpu, _PROTOCOL)
+    stages = KernelStages(_prepare_cpu_batch, _sample_cpu_batch, _cpu_batch_reply, resource="cpu")
+    return _cpu_proposal_daemon_handler(settings, stages, _PROTOCOL)
 
 
 def sample_trajectory_proposal(request):
@@ -1743,7 +1754,11 @@ class TrajectoryProposalSupply:
     its calls and Decisions remain serial and within the configured run budget.
     """
 
-    def __init__(self, *, prefetch=False, daemons=None, supply_id=None):
+    def __init__(self, *, prefetch=False, daemons=None, supply_id=None, buffer_capacity=None):
+        if buffer_capacity is not None and (type(buffer_capacity) is not int or buffer_capacity < 1 or prefetch):
+            raise ValueError("buffer_capacity requires a positive capacity and synchronous batch supply")
+        self.buffer_capacity = buffer_capacity
+        self._in_flight_slots = 0
         if supply_id is not None and (not isinstance(supply_id, str) or not supply_id
                                       or supply_id in {".", ".."}
                                       or Path(supply_id).name != supply_id):
@@ -1791,6 +1806,55 @@ class TrajectoryProposalSupply:
     def ready_draws(self):
         return 0 if self.receipt is None else len(self.receipt["draw_attempts"]) - self.next_draw
 
+    @property
+    def _retained_slots(self):
+        # Even consumed draw positions remain in the immutable native receipt
+        # until refill/invalidation. Prepared sibling inputs are separate copies.
+        draws = 0 if self.receipt is None else len(self.receipt["draw_attempts"])
+        return draws + len(self.evaluations)
+
+    @contextmanager
+    def _reserve_slots(self, count, *, optional=False):
+        if self.buffer_capacity is None:
+            yield True
+            return
+        with self._slot_lock:
+            occupied = self._retained_slots + self._in_flight_slots
+            admitted = occupied + count <= self.buffer_capacity
+            if admitted:
+                self._in_flight_slots += count
+                if occupied + count > self.readiness.get("slot_high_water", 0):
+                    self.readiness["slot_high_water"] = occupied + count
+                    self.readiness["slot_peak"] = {
+                        "batch_draws": self._retained_slots - len(self.evaluations),
+                        "prepared_siblings": len(self.evaluations), "in_flight": self._in_flight_slots,
+                    }
+            elif optional:
+                self.readiness["preparation_deferrals"] = self.readiness.get("preparation_deferrals", 0) + 1
+            else:
+                raise ValueError(f"Cannot admit indivisible refill of {count} draws: "
+                                 f"{occupied}/{self.buffer_capacity} supply slots occupied")
+        try:
+            yield admitted
+        finally:
+            if admitted:
+                with self._slot_lock:
+                    self._in_flight_slots -= count
+                    self.readiness["retained_high_water"] = max(
+                        self.readiness.get("retained_high_water", 0), self._retained_slots,
+                    )
+
+    def prepare_sibling_if_space(self, step, build):
+        """One preparation lane; transfer its reservation to a retained input."""
+        with self._reserve_slots(1, optional=True) as admitted:
+            if admitted:
+                prepared = build()
+                if prepared is not None:
+                    self.evaluations[step] = prepared
+                    if self.buffer_capacity is not None:
+                        self.readiness["siblings_prepared"] = self.readiness.get("siblings_prepared", 0) + 1
+            return admitted
+
     def starvation_telemetry(self):
         """Snapshot anti-starvation counters and wait timings for this supply."""
         with self._slot_lock:
@@ -1815,7 +1879,7 @@ class TrajectoryProposalSupply:
             "parent_identity": self.parent_identity,
         }
         if self.prefetch is None:
-            return {**(pool or {}), "slot_records": self.slot_records,
+            return {**(pool or {}), "buffer_capacity": self.buffer_capacity, "slot_records": self.slot_records,
                     "readiness": self.readiness}
         serializable_requests = (
             tuple(asdict(request) for request in self.cpu_requests)
@@ -1828,6 +1892,8 @@ class TrajectoryProposalSupply:
                 "readiness": self.readiness}
 
     def restore_checkpoint(self, state, current_scores, *, final=False):
+        if state is not None and state.get("buffer_capacity") != self.buffer_capacity:
+            raise ContractConflict("Trajectory supply buffer_capacity changed on resume")
         if self.draw_window is not None:
             self.draw_window.invalidate("restore")
             self.draw_window.generation = (state or {}).get("draw_generation", 0)
@@ -1842,9 +1908,9 @@ class TrajectoryProposalSupply:
                 **self.readiness,
                 **restored_readiness,
                 **{name: list(restored_readiness.get(name, ()))[:_READINESS_EVENT_LIMIT]
-                   for name in ("evaluator_windows", "handoffs", "preparation_failures")},
+                   for name in ("evaluator_windows", "handoffs", "preparation_failures", "invalidations")},
                 **{f"{name}_omitted": max(0, int(restored_readiness.get(f"{name}_omitted", 0)))
-                   for name in ("evaluator_windows", "handoffs", "preparation_failures")},
+                   for name in ("evaluator_windows", "handoffs", "preparation_failures", "invalidations")},
             }
         if self.prefetch is not None and state is not None:
             if state["pending"] is not None:
@@ -1863,6 +1929,8 @@ class TrajectoryProposalSupply:
         if pool is None:
             return
         self.parent = pool["parent"]
+        if self.buffer_capacity is not None and len(pool["receipt"]["draw_attempts"]) > self.buffer_capacity:
+            raise ContractConflict("Checkpoint retains more draw slots than the trajectory buffer permits")
         self.receipt = pool["receipt"]
         self.selector_contexts = pool["selector_contexts"]
         self.next_draw = pool["next_draw"]
@@ -1873,16 +1941,28 @@ class TrajectoryProposalSupply:
         self.scores = current_scores
 
     def invalidate(self, reason="run_failed"):
-        if (self.receipt is not None and self.ready_draws > 0
-                and reason not in {"run_ended", "run_failed"}):
-            with self._slot_lock:
-                self.readiness["discarded_on_parent_change"] += self.ready_draws
+        had_suffix = self.ready_draws > 0
+        self._record_unused_suffix(reason)
         if self.draw_window is not None:
             self.draw_window.invalidate(reason)
         self._stale_unconsumed_slots(reason)
         self._clear_pool()
         if self.prefetch is not None:
             self.prefetch.discard(reason)
+        if had_suffix:
+            self._write_readiness()
+
+    def _record_unused_suffix(self, reason):
+        if self.ready_draws <= 0:
+            return
+        with self._slot_lock:
+            if reason not in {"run_ended", "run_failed"}:
+                self.readiness["discarded_on_parent_change"] += self.ready_draws
+            self._record_readiness_event("invalidations", {
+                "reason": reason, "parent_identity": self.parent_identity,
+                "supply_step": self.receipt["step"], "first_unused_draw": self.next_draw,
+                "unused_draws": self.ready_draws, "prepared_slots": len(self.evaluations),
+            })
 
     def _stale_unconsumed_slots(self, reason):
         for record in tuple(self.slot_records.values()):
@@ -2140,13 +2220,23 @@ class TrajectoryProposalSupply:
                 "diagnostic_event_limit": _READINESS_EVENT_LIMIT,
                 "omitted_diagnostic_events": {
                     name: self.readiness.get(f"{name}_omitted", 0)
-                    for name in ("evaluator_windows", "handoffs", "preparation_failures")
+                    for name in ("evaluator_windows", "handoffs", "preparation_failures", "invalidations")
                 },
             }
+            if self.buffer_capacity is not None:
+                metric["supply_slots"] = {
+                    "capacity": self.buffer_capacity,
+                    "high_water_including_in_flight": self.readiness.get("slot_high_water", 0),
+                    "peak": self.readiness.get("slot_peak"),
+                    "siblings_prepared": self.readiness.get("siblings_prepared", 0),
+                    "high_water_retained": self.readiness.get("retained_high_water", 0),
+                    "preparation_deferrals": self.readiness.get("preparation_deferrals", 0),
+                }
             payload = {
                 "metric": metric,
                 "evaluator_windows": self.readiness.get("evaluator_windows", ()),
                 "handoffs": self.readiness.get("handoffs", ()),
+                "invalidations": self.readiness.get("invalidations", ()),
                 "preparation_failures": self.readiness.get("preparation_failures", ()),
             }
             self._publish(self.receipt_dir / "readiness.json", payload)
@@ -2307,9 +2397,8 @@ class TrajectoryProposalSupply:
         if not same_pool:
             refilled = True
             if self.receipt is not None and self.ready_draws:
-                with self._slot_lock:
-                    self.readiness["discarded_on_parent_change"] += self.ready_draws
                 reason = self._pool_invalidation_reason(parent, scores)
+                self._record_unused_suffix(reason)
                 self._stale_unconsumed_slots(reason)
             self._clear_pool()
             contexts = []
@@ -2357,26 +2446,29 @@ class TrajectoryProposalSupply:
 
             from astrolabe.design.native_flow import native_proposal_refill
 
-            with observe_proposal_input_files() as input_files:
-                result = native_proposal_refill(
-                    refill, parent=parent, scores=scores, step=step
-                )
-            refill_wait_ns = time.monotonic_ns() - refill_started_ns
-            with self._slot_lock:
-                self.readiness["refill_count"] += 1
-                if windowed:
-                    claim = self.draw_window.last_claim
-                    # Journal replay has no local draw or producer wait.
-                    queue_empty = bool(live_refill and claim and claim["step"] == step and not claim["ready"])
-                    if live_refill and claim and claim["step"] == step:
-                        self.readiness["starvation_wait_ns"] += claim["wait_ns"]
-                        self.readiness["ready_hits"] += int(claim["ready"])
-                else:
-                    self.readiness["starvation_wait_ns"] += refill_wait_ns
-            self.input_files = (*parent_files, *input_files.values())
-            if not self.inputs_current():
-                raise RuntimeError("An external proposal input changed while preparing the batch")
-            self.receipt, self.selector_contexts = result[:2]
+            with self._reserve_slots(settings.count):
+                with observe_proposal_input_files() as input_files:
+                    result = native_proposal_refill(
+                        refill, parent=parent, scores=scores, step=step
+                    )
+                refill_wait_ns = time.monotonic_ns() - refill_started_ns
+                with self._slot_lock:
+                    self.readiness["refill_count"] += 1
+                    if windowed:
+                        claim = self.draw_window.last_claim
+                        # Journal replay has no local draw or producer wait.
+                        queue_empty = bool(live_refill and claim and claim["step"] == step and not claim["ready"])
+                        if live_refill and claim and claim["step"] == step:
+                            self.readiness["starvation_wait_ns"] += claim["wait_ns"]
+                            self.readiness["ready_hits"] += int(claim["ready"])
+                    else:
+                        self.readiness["starvation_wait_ns"] += refill_wait_ns
+                self.input_files = (*parent_files, *input_files.values())
+                if not self.inputs_current():
+                    raise RuntimeError("An external proposal input changed while preparing the batch")
+                self.receipt, self.selector_contexts = result[:2]
+                if self.buffer_capacity is not None and len(self.receipt["draw_attempts"]) > settings.count:
+                    raise ContractConflict("Refill returned more draws than its declared batch")
             self.last_refilled = True
             if self.prefetch is not None:
                 if not live_refill:
@@ -2392,6 +2484,8 @@ class TrajectoryProposalSupply:
                              if self.prefetch is not None and self.cpu_requests else {})
             self._publish(out / f"supply-{step:06d}.json", {
                 **parent_receipt, **self.receipt, **input_digests, "parent_batch_blockers": blockers,
+                "buffer_capacity": self.buffer_capacity, "draw_capacity": settings.count, "retained_draws": len(self.receipt["draw_attempts"]),
+                "dispatch_count": settings.dispatch_count,
                 **({"external_input_paths": list(input_files)} if input_files else {}),
             })
         else:

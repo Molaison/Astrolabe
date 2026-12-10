@@ -427,18 +427,18 @@ def _run_pipeline(
                     getattr(args.mutator, "proposal_batch", None) is not None
                     and not proposal_only
                 ):
-                    from astrolabe.config.mutator_config import ProposalBatchConfig
+                    from astrolabe.config.mutator_config import ProposalBatchConfig, trajectory_buffer_capacity
                     from astrolabe.mutators.proposal_batch import (
                         TrajectoryProposalSupply,
                     )
 
-                    prefetch = ProposalBatchConfig.parse(
-                        args.mutator.proposal_batch
-                    ).prefetch
-                    supply = TrajectoryProposalSupply(prefetch=prefetch)
+                    settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
+                    supply = TrajectoryProposalSupply(
+                        prefetch=settings.prefetch, buffer_capacity=trajectory_buffer_capacity(cfg, settings),
+                    )
                     ctx = resolve_runtime_context()
                     ctx.components.proposal_supply = supply
-                    if prefetch:
+                    if settings.prefetch:
                         # ResourceOwner closes in registration order. The supply
                         # must join its dispatcher before its lazy CPU client.
                         ctx.components.resource_owner.add(

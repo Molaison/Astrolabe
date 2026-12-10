@@ -2,6 +2,28 @@
 
 本回放记录默认同步供给。后续显式开启的后台补货及仪器化时序对照见[普通 Trial CPU 预取](proposal-prefetch.md)。
 
+**普通及可恢复 Trial 的容量开关。** `ASTROLABE_PROPOSAL_BUFFER_SIZE` 是供给器最多
+允许同时存留或在途的**槽数**，不是 `proposal_batch.count`（一批的科学抽样上限），
+也不是 `dispatch_count`（提前准备的输入槽上限）。开关不写入这两个字段。不指定
+环境变量时保留原有路径；批次未配置时容量 1 保留串行 RNG，更大则拒绝。选择了
+批次策略时须从原任务继承或显式提供 count；环境变量不能补这个必填项。
+
+目前显式容量仅用于同步、unordered、单一 MCMC substitution 的普通或可恢复轨迹。
+供给器在 native refill 或 journal 读取前为完整批次预留 count 个槽，剩余空间不足
+以容纳整批的配置在启动时拒绝。返回后按实际 draw 数计费。批次是不可拆的回执，
+游标前移不释放仍存留的 draw；换批或失效才释放。每份**额外**在建或已缓存的
+兄弟输入再占一个槽，按需派给当前 Trial 的输入不在队列内。槽满只推迟可选准备，
+轮到原 draw 时现场准备，不跳过、不补抽、不延后未知请求的对账。
+例如同为 count=2、dispatch_count=2，容量 2 只容整批，容量 3 还可提前准备
+一份兄弟输入。这个上界按槽而不是按字节计，也不是去重后的序列数。
+跨批 prefetch、分支搜索、proposal-only 不消费该有界路径；不会自动关闭预取后继续。
+Python 安装的自定义回调不能用于恢复。
+
+供给回执分别记录 buffer_capacity、draw_capacity、retained_draws、dispatch_count；
+readiness.json 的 metric.supply_slots 给出包含在途预留的峰值及构成、实际存留峰值、
+成功提前准备数和因满而停止准备的次数。invalidations 记录父标识、原因与失效后缀。
+恢复沿用 journal 的容量与原生 draw 游标；容量不写入科学 count 或随机种子。
+
 **修复对象是阶段试进失败后的分数交接，不是抽样或接受规则。** 普通 Mutation Decision 拒绝时，由 `Decisions` 清除待提交编辑，并返回最后接受修订的评价。直接试进阶段时，事务会复制来源 `StandardScores`，以便独立准备试进；`aa91b35` 即使目标评价未通过 gate，也把这份防御性副本返回给下一步。`TrajectoryProposalSupply` 以评价对象身份区分父证据，因而把同一份已接受评价视为已变，每步清池、从新的 step seed 另抽。现在直接试进回退后仍返回原来源证据；试进成功仍由原 owner 更新最后接受修订的评价。接受突变、提交阶段或实际证据变化时，下一步不会从旧批次派发。
 
 `proposal_steps/supply-*.json` 记录准备好的批次；`step-*.json` 记录实际交给 Trial 的一个 draw，不代表 Evaluator 成功或 Decision 已提交。两种回执现在都记录 `parent_evaluation_invocation_ids`，可与 `execution_audit.json` 中的接受、阶段重评估和实际输入对账。没有已观测的来源调用时，列表为空；不把回执当作续跑授权。另将 ProteinMPNN 检查用的 ProDy 间接导入移到 MPNN 分支，纯 MCMC 不再因未选后端的包缺失，在创建供给器时中止。

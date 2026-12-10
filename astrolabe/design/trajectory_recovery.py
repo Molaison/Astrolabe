@@ -1096,7 +1096,7 @@ class DurableTrajectory(NativeDecisionBindings):
         if self.supply is not None and self.supply.prefetch is not None:
             self.supply.prefetch.journal = self.prefetch_journal
         from .native_flow import (
-            NativeScientificContext, _capture_proposal_buffer, _release_proposal_buffer,
+            NativeScientificContext, _trajectory_callback_buffer,
             _flush_exit_barrier,
         )
         self.initial_loader = initial_loader
@@ -1121,7 +1121,7 @@ class DurableTrajectory(NativeDecisionBindings):
             self.args, loss, stages, runtime_config,
             self._owned_evaluation(self.pipeline.perform_evaluation),
             self._owned_evaluation(self.pipeline._evaluate_trajectory_proposal),
-            proposal_buffer=_capture_proposal_buffer(),
+            proposal_buffer=_trajectory_callback_buffer(self.args, recoverable=True),
         )
         token = _ACTIVE.set(self)
         state = "failed"
@@ -1143,7 +1143,6 @@ class DurableTrajectory(NativeDecisionBindings):
             ) from error
         finally:
             _ACTIVE.reset(token)
-            _release_proposal_buffer(self.scientific_context.proposal_buffer)
             try:
                 if state == "completed" or not self.previously_completed:
                     try:
