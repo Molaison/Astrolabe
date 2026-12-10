@@ -110,6 +110,30 @@ class PocketGeometryControls(unittest.TestCase):
         self.assertFalse(delta['protocol_unchanged'])
         self.assertFalse(delta['cavity_grid_unchanged'])
 
+    def test_json_and_in_memory_metadata_compare_by_value(self):
+        parent=dict(atoms=[],targets=[],hydrogen_bonds=[],protocol={'interpretation':'test'},
+            chemistry={'covalent_bonds':[['A:13:SG','B:1:CAB']]},
+            cavities={'volume_A3':5.,'grid_shape':[5,6,7]})
+        child=dict(parent,chemistry={'covalent_bonds':[('A:13:SG','B:1:CAB')]},
+            cavities={'volume_A3':5.,'grid_shape':(5,6,7)})
+        delta=compare_diagnoses(parent,child)
+        self.assertTrue(delta['protocol_unchanged'])
+        self.assertTrue(delta['cavity_grid_unchanged'])
+
+    def test_reference_membrane_method_survives_coordinate_frame_change(self):
+        frame=dict(origin=[0.,0.,0.],normal=[0.,0.,1.],half_width_A=17.,
+            reference_sha256='reference',protocol='full-chain CA fit',source_sha256='parent')
+        parent=dict(atoms=[],targets=[],hydrogen_bonds=[],protocol={'interpretation':'test'},structure_sha256='parent',
+            cavities={'volume_A3':5.,'membrane':frame})
+        moved=dict(frame,origin=[10.,0.,0.],normal=[1.,0.,0.],source_sha256='candidate')
+        child=dict(parent,structure_sha256='candidate',cavities={'volume_A3':5.,'membrane':moved})
+        delta=compare_diagnoses(parent,child)
+        self.assertTrue(delta['protocol_unchanged'])
+        self.assertFalse(delta['membrane_frame_unchanged'])
+        self.assertEqual(delta['membrane_frame_source_binding'],{'parent':True,'candidate':True})
+        del moved['reference_sha256']
+        self.assertFalse(compare_diagnoses(parent,child)['protocol_unchanged'])
+
 
 if __name__=='__main__':
     unittest.main()

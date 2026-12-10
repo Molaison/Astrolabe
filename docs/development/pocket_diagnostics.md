@@ -159,3 +159,10 @@ Comparison checks include polar and cavity protocols, membrane frame, original
 ligand CCD hash, protonation assignment and declared covalent bonds.
 cavity_grid_unchanged separately identifies whether voxel origins and dimensions
 are identical; a fixed-ligand preview should satisfy this check.
+
+Transferred membrane frames are compared by reference hash, transfer protocol,
+reference chain, range definition and half-width when that provenance is present.
+Their origins/normals may change under a rigid coordinate transformation.
+membrane_frame_unchanged and per-structure source-hash binding are separate
+evidence fields. Manual frames without provenance cannot establish an unchanged
+method when their coordinates differ.

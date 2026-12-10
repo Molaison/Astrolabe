@@ -122,12 +122,15 @@ class FrozenParentRepairReplay(unittest.TestCase):
         command=[sys.executable,'-m','astrolabe','design','pocket-diagnose','--structure',str(preview),
                  '--ligand','B','1','ZBV','--ccd',config['ccd'],'--covalent-bonds',config['covalent_config'],
                  '--compare',config['diagnosis'],'--output',str(output)]
+        if config.get('membrane_frame'):
+            command.extend(['--membrane-frame',config['membrane_frame']])
         completed=subprocess.run(command,text=True,capture_output=True)
         prefix.with_suffix('.log').write_text(completed.stdout+completed.stderr)
         self.assertEqual(completed.returncode,0,completed.stderr[-2000:])
         diagnosed=json.loads(output.read_text())
         delta=diagnosed['comparison']
         self.assertTrue(delta['protocol_unchanged'])
+        self.assertTrue(delta['cavity_grid_unchanged'])
         self.assertEqual(delta['removed_original_targets'],['A:112:OG'])
         self.assertNotIn('A:112:OG',delta['repaired_original_targets'])
         self.assertEqual(delta['new_geometric_buns'],[])
