@@ -211,9 +211,12 @@ def bind_runtime_context(runtime_context: Any = None):
     """Resolve once and bind the active runtime context without redundant churn."""
     resolved = resolve_runtime_context(runtime_context)
     current = _ACTIVE_RUNTIME_CONTEXT.get()
+    current_state = getattr(current, "state", None)
+    resolved_state = getattr(resolved, "state", None)
     if current is resolved or (
         current is not None
-        and getattr(current, "state", None) is getattr(resolved, "state", None)
+        and current_state is not None
+        and current_state is resolved_state
         and type(current) is type(resolved)
     ):
         yield current

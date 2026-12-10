@@ -211,6 +211,12 @@ def _selected_config(
     component_keys.add(type_name.casefold())
 
     selected_bases = {selected_base}
+    if terms_field == "mutator_terms":
+        from astrolabe.config.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
+
+        implementation = mutator_implementation(term)
+        selected_bases.update(key.casefold() for key in MUTATOR_DEFAULTS.get(implementation, ()))
+        component_keys.update(key.casefold() for roots in MUTATOR_DEFAULTS.values() for key in roots)
     if type_name.casefold() == "vdm_pair":
         # The pair factory reads shared Proton scoring and AA-bias constraints.
         selected_bases.update({"protonpottsmpnn", "ligandmpnn"})
@@ -344,6 +350,7 @@ def _asset_identity_record(
         _matching_component_base,
         _merge_component_mapping,
         _model_component_assets,
+        _selected_asset_manifest,
     )
 
     plain = _plain_config(effective_config)
@@ -352,17 +359,24 @@ def _asset_identity_record(
         raise ValueError(
             f"selected operation alias {alias!r} is absent from {terms_field}"
         )
-    selected_mapping = _merge_component_mapping(
-        _matching_component_base(plain, type_name),
-        terms[alias],
-    )
     role = f"{family}:{type_name}"
     try:
-        component, files = _model_component_assets(
-            role,
-            type_name,
-            selected_mapping,
-        )
+        if family == "mutator" and type_name.casefold() == "mpnn":
+            from omegaconf import OmegaConf
+
+            # Do not reconstruct MPNN's effective backend/assets from its public
+            # type name. Ask the same selected manifest owner as portable prepare.
+            selected = _selected_asset_manifest(OmegaConf.create({
+                "stages": {"default": {"mutators": [alias], "evaluator": []}},
+                "mutator": plain,
+            }))
+            component, = (item for item in selected.components if item.role == f"mutator:{alias}")
+            files = selected.files
+        else:
+            selected_mapping = _merge_component_mapping(
+                _matching_component_base(plain, type_name), terms[alias],
+            )
+            component, files = _model_component_assets(role, type_name, selected_mapping)
     except ValueError as exc:
         component = _AssetComponent(
             role,

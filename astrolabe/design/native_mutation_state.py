@@ -623,17 +623,231 @@ def capture_native_mutation_context(
     return drafts[0]
 
 
-def _assignment_sequence(candidate: Candidate, variable: str) -> str:
+def _assignment_sequence(
+    candidate: Candidate,
+    variable: str,
+    *,
+    error_cls: type[Exception] = UnsupportedMutationContext,
+) -> str:
     matches = [
         assignment.value
         for assignment in candidate.assignments
         if assignment.variable == variable
     ]
     if len(matches) != 1 or not isinstance(matches[0], SequenceEntity):
-        raise UnsupportedMutationContext(
+        raise error_cls(
             f"candidate does not contain one polymer variable {variable!r}"
         )
     return "".join(matches[0].tokens)
+
+
+def replay_pending_mutations(
+    sequence_before_pending: str,
+    pending_mutations: tuple[NativePendingMutation, ...],
+    working_sequence: str,
+    *,
+    error_cls: type[Exception] = UnsupportedMutationContext,
+    type_error_cls: type[Exception] = TypeError,
+    variable: str | None = None,
+) -> str:
+    """Validate and deterministically replay ordered 5-tuple pending mutations."""
+
+    label = f" for segment {variable!r}" if variable else ""
+    if not isinstance(sequence_before_pending, str) or not isinstance(
+        working_sequence, str
+    ):
+        raise error_cls("native mutation context sequences must be strings")
+    if len(sequence_before_pending) != len(working_sequence):
+        raise error_cls(f"native mutation context changed sequence length{label}")
+    if not isinstance(pending_mutations, tuple):
+        raise error_cls(
+            f"mutation-context pending mutations must be an ordered tuple{label}"
+        )
+    working = list(sequence_before_pending)
+    seen_positions: set[int] = set()
+    for mutation in pending_mutations:
+        if not isinstance(mutation, NativePendingMutation):
+            raise type_error_cls("pending mutation has an unexpected type")
+        if (
+            type(mutation.position) is not int
+            or mutation.position < 0
+            or mutation.position >= len(working)
+        ):
+            raise error_cls(
+                f"mutation-context pending position is outside the sequence{label}"
+            )
+        if mutation.position in seen_positions:
+            raise error_cls(
+                f"duplicate pending mutation position {mutation.position}{label}"
+            )
+        seen_positions.add(mutation.position)
+        if working[mutation.position] != mutation.from_token:
+            raise error_cls(
+                f"pending mutation source token differs from the base sequence{label}"
+            )
+        if working_sequence[mutation.position] != mutation.to_token:
+            raise error_cls(f"pending mutation target token differs from the working sequence{label}")
+        working[mutation.position] = mutation.to_token
+    replayed = "".join(working)
+    if replayed != working_sequence:
+        raise error_cls(
+            f"mutation-context pending tuple order does not produce its working sequence{label}"
+        )
+    return replayed
+
+
+def validate_native_mutation_topology(
+    *,
+    system: Any | None = None,
+    candidate: Candidate | None = None,
+    unsupported_error: type[Exception] = UnsupportedMutationContext,
+    conflict_error: type[Exception] | None = None,
+) -> tuple[tuple[str, Any], ...]:
+    """Validate exact, shared-alias-deduplicated polymer-segment coverage."""
+
+    conflict_cls = conflict_error or unsupported_error
+    segments = tuple(native_mutation_segments())
+    if not segments:
+        raise unsupported_error(
+            "native mutation topology contains no polymer segments"
+        )
+    names: list[str] = []
+    object_ids: list[int] = []
+    for item in segments:
+        if not isinstance(item, tuple) or len(item) != 2:
+            raise TypeError(
+                "native_mutation_segments must return (primary_name, segment) tuples"
+            )
+        name, segment = item
+        if not isinstance(name, str) or not name:
+            raise conflict_cls(
+                "native mutation topology contains an invalid primary name"
+            )
+        names.append(name)
+        object_ids.append(id(segment))
+    if len(names) != len(set(names)) or len(object_ids) != len(set(object_ids)):
+        raise conflict_cls(
+            "native mutation topology contains duplicate segment coverage"
+        )
+    if system is not None:
+        all_occurrence_names = tuple(
+            dict.fromkeys(
+                occurrence.variable for occurrence in system.occurrences
+            )
+        )
+        if candidate is None:
+            polymer_occurrence_names = all_occurrence_names
+        else:
+            assignment_kinds = {
+                assignment.variable: assignment.value
+                for assignment in candidate.assignments
+            }
+            polymer_occurrence_names = tuple(
+                name
+                for name in all_occurrence_names
+                if isinstance(assignment_kinds.get(name), SequenceEntity)
+            )
+        if not polymer_occurrence_names:
+            raise unsupported_error(
+                "selected molecular System has no polymer occurrences"
+            )
+        segment_names = tuple(name for name, _segment in segments)
+        missing_segments = tuple(
+            name for name in polymer_occurrence_names if name not in segment_names
+        )
+        unmatched_segments = tuple(
+            name for name in segment_names if name not in polymer_occurrence_names
+        )
+        if missing_segments:
+            raise unsupported_error(
+                "selected polymer occurrences lack native mutation contexts: "
+                f"{missing_segments!r}"
+            )
+        if unmatched_segments:
+            raise unsupported_error(
+                "native polymer segments lack selected physical polymer "
+                f"occurrences: {unmatched_segments!r}"
+            )
+    return segments
+
+
+def restore_native_score_contributions(
+    data: DataStore,
+    records: tuple[NativeScoreContribution, ...],
+    *,
+    error_cls: type[Exception] = UnsupportedMutationContext,
+) -> list[ScoreContribution]:
+    """Decode durable ScoreContribution payloads from the shared DataStore."""
+
+    restored: list[ScoreContribution] = []
+    for record in records:
+        if not isinstance(record, NativeScoreContribution):
+            raise TypeError("score contribution has an unexpected type")
+        if record.value.codec == _ARRAYS.identity:
+            value = data.get(record.value, _ARRAYS)
+        elif record.value.codec == _CONTRIBUTION_JSON_CODEC.identity:
+            value = data.get(record.value, _CONTRIBUTION_JSON_CODEC)
+        else:
+            raise error_cls(
+                "mutation-context score contribution uses an unsupported value codec"
+            )
+        restored.append(
+            ScoreContribution(
+                source=record.source,
+                metric_name=record.metric_name,
+                value=value,
+                scope=record.scope,
+                entity=record.entity,
+                shape=record.shape,
+                aggregation=record.aggregation,
+                flatten_as=record.flatten_as,
+                provenance=record.provenance,
+                enabled=record.enabled,
+            )
+        )
+    return restored
+
+
+def restore_native_selector_contexts(
+    data: DataStore,
+    blob: Blob,
+    *,
+    error_cls: type[Exception] = UnsupportedMutationContext,
+) -> Any:
+    """Decode durable mutator selector contexts from the shared DataStore."""
+
+    if blob.codec != _SELECTOR_CONTEXT_CODEC.identity:
+        raise error_cls(
+            "mutation-context selector payload uses an unsupported codec"
+        )
+    return data.get(blob, _SELECTOR_CONTEXT_CODEC)
+
+
+def _validate_nonpolymer_assignments_unchanged(
+    base_candidate: Candidate,
+    proposed_candidate: Candidate,
+    *,
+    error_cls: type[Exception],
+) -> None:
+    base_values = {
+        assignment.variable: assignment.value
+        for assignment in base_candidate.assignments
+    }
+    proposed_values = {
+        assignment.variable: assignment.value
+        for assignment in proposed_candidate.assignments
+    }
+    if set(base_values) != set(proposed_values):
+        raise error_cls(
+            "mutation proposal changed non-polymer assignment coverage"
+        )
+    for variable, value in base_values.items():
+        if isinstance(value, SequenceEntity):
+            continue
+        if proposed_values[variable] != value:
+            raise error_cls(
+                f"mutation proposal changed non-polymer assignment {variable!r}"
+            )
 
 
 def _validate_context_state(state: NativeMutationResultState) -> None:
@@ -643,43 +857,14 @@ def _validate_context_state(state: NativeMutationResultState) -> None:
         raise UnsupportedMutationContext("native mutation context schema is empty")
     if not isinstance(state.variable, str) or not state.variable:
         raise UnsupportedMutationContext("native mutation context variable is empty")
-    if not isinstance(state.sequence_before_pending, str) or not isinstance(
-        state.working_sequence, str
-    ):
-        raise UnsupportedMutationContext(
-            "native mutation context sequences must be strings"
-        )
-    if len(state.sequence_before_pending) != len(state.working_sequence):
-        raise UnsupportedMutationContext(
-            "native mutation context changed sequence length"
-        )
-    seen_positions: set[int] = set()
-    for mutation in state.pending_mutations:
-        if not isinstance(mutation, NativePendingMutation):
-            raise UnsupportedMutationContext(
-                "native mutation context contains an invalid pending mutation"
-            )
-        if (
-            type(mutation.position) is not int
-            or mutation.position < 0
-            or mutation.position >= len(state.sequence_before_pending)
-        ):
-            raise UnsupportedMutationContext(
-                "native mutation context pending position is outside the sequence"
-            )
-        if mutation.position in seen_positions:
-            raise UnsupportedMutationContext(
-                f"duplicate pending mutation position {mutation.position}"
-            )
-        seen_positions.add(mutation.position)
-        if state.sequence_before_pending[mutation.position] != mutation.from_token:
-            raise UnsupportedMutationContext(
-                "pending mutation source token differs from the base sequence"
-            )
-        if state.working_sequence[mutation.position] != mutation.to_token:
-            raise UnsupportedMutationContext(
-                "pending mutation target token differs from the working sequence"
-            )
+    replay_pending_mutations(
+        state.sequence_before_pending,
+        state.pending_mutations,
+        state.working_sequence,
+        error_cls=UnsupportedMutationContext,
+        type_error_cls=UnsupportedMutationContext,
+        variable=state.variable,
+    )
     if state.pre_update_snapshot is not None:
         raise UnsupportedMutationContext(
             "native mutation context cannot omit a non-None pre-update snapshot"
@@ -746,11 +931,18 @@ def bind_native_mutation_context(
         raise UnsupportedMutationContext(
             f"no physical occurrences bind mutation context variable {draft.variable!r}"
         )
+    artifact = _mutation_artifact(
+        draft.policy, state, system, base, proposed, sample, content, occurrences
+    )
+    return content, artifact
+
+
+def _mutation_artifact(policy, state, system, base, proposed, sample, content, occurrences):
     policy_identity = key_for(
         (
             "native-mutation-context-policy/v1",
-            draft.policy.identity,
-            draft.policy.descriptor()["schema"],
+            policy.identity,
+            policy.descriptor()["schema"],
         )
     )
     dependencies = [
@@ -759,15 +951,15 @@ def bind_native_mutation_context(
         Dependency("proposed-candidate", proposed.identity),
         Dependency("sample", key_for(sample)),
         Dependency("context-content", content.identity),
-        Dependency("selector-contexts", draft.selector_contexts.identity),
+        Dependency("selector-contexts", state.selector_contexts.identity),
         Dependency("context-policy", policy_identity),
     ]
     dependencies.extend(
         Dependency("score-contribution-value", item.value.identity)
-        for item in draft.score_contributions
+        for item in state.score_contributions
     )
     inputs = manifest(tuple(dependencies))
-    artifact = Artifact(
+    return Artifact(
         identity=key_for(
             (
                 "artifact/native-mutation-context/v1",
@@ -786,7 +978,7 @@ def bind_native_mutation_context(
         derived_from=(base.identity, proposed.identity),
         inputs=inputs,
     )
-    return content, artifact
+
 
 
 def restore_native_mutation_context(
@@ -835,6 +1027,166 @@ def restore_native_mutation_context(
     return state
 
 
+def validate_native_mutation_receipts(
+    proposal: Any,
+    *,
+    before_candidate: Candidate,
+    sample: Any | None,
+    step: int,
+    policy: MutationContextPolicy | None,
+    data: DataStore,
+    system: Any,
+    contract_seed: int,
+    unsupported_error: type[Exception] = UnsupportedMutationContext,
+    conflict_error: type[Exception] | None = None,
+) -> tuple[NativeMutationResultState, ...]:
+    """Validate complete plural mutation receipts without mutating live Segments."""
+
+    conflict_cls = conflict_error or unsupported_error
+    if proposal.base != before_candidate.identity or proposal.base not in proposal.parents:
+        raise conflict_cls("mutation Proposal does not bind its accepted predecessor")
+    if before_candidate.system != system.identity or proposal.candidate.system != system.identity:
+        raise conflict_cls("mutation Proposal belongs to another System")
+    _validate_nonpolymer_assignments_unchanged(
+        before_candidate,
+        proposal.candidate,
+        error_cls=conflict_cls,
+    )
+    artifacts = tuple(
+        artifact
+        for artifact in proposal.artifacts
+        if artifact.content.codec == NATIVE_MUTATION_CONTEXT_CODEC.identity
+    )
+    if not artifacts:
+        raise unsupported_error(
+            "portable native decisions require typed mutation-context Proposal "
+            "artifacts; sequence differences are not a recovery source"
+        )
+    identities = tuple(artifact.identity.digest for artifact in artifacts)
+    if len(identities) != len(set(identities)):
+        raise conflict_cls(
+            "Proposal contains duplicate mutation-context artifacts"
+        )
+
+    expected_segments = validate_native_mutation_topology(
+        system=system,
+        candidate=before_candidate,
+        unsupported_error=unsupported_error,
+        conflict_error=conflict_cls,
+    )
+    expected_names = tuple(name for name, _segment in expected_segments)
+    states_by_name: dict[str, NativeMutationResultState] = {}
+    actual_names: list[str] = []
+    for artifact in artifacts:
+        state = restore_native_mutation_context(artifact, data)
+        if state.variable in states_by_name:
+            raise conflict_cls(
+                f"duplicate mutation-context coverage for segment {state.variable!r}"
+            )
+        if policy is not None and state.schema != policy.identity:
+            raise conflict_cls(
+                "mutation-context artifact policy differs from the selected mutator"
+            )
+        if state.pre_update_snapshot is not None:
+            raise unsupported_error(
+                "typed mutation decisions reject mutator stack pre-update snapshots"
+            )
+        if state.base_candidate != before_candidate.identity:
+            raise conflict_cls(
+                "mutation-context artifact base differs from the accepted predecessor"
+            )
+        if state.proposed_candidate != proposal.candidate.identity:
+            raise conflict_cls(
+                "mutation-context artifact proposal differs from the typed Proposal"
+            )
+        if artifact.derived_from != (
+            before_candidate.identity,
+            proposal.candidate.identity,
+        ):
+            raise conflict_cls(
+                "mutation-context artifact derived_from does not bind both candidates"
+            )
+        if artifact.candidate != proposal.candidate.identity:
+            raise conflict_cls(
+                "mutation-context artifact belongs to another proposed candidate"
+            )
+        if sample is not None and artifact.sample != sample:
+            raise conflict_cls(
+                "mutation-context artifact sample differs from the proposal Work"
+            )
+        if artifact.sample.seed != contract_seed:
+            raise conflict_cls(
+                "mutation-context artifact sample seed differs from the contract"
+            )
+        if (
+            not artifact.sample.index.isdecimal()
+            or int(artifact.sample.index) != step
+        ):
+            raise conflict_cls(
+                "mutation-context artifact sample index differs from the decision step"
+            )
+        if _assignment_sequence(
+            before_candidate, state.variable, error_cls=conflict_cls
+        ) != state.sequence_before_pending:
+            raise conflict_cls(
+                "accepted predecessor sequence differs from mutation-context input"
+            )
+        if _assignment_sequence(
+            proposal.candidate, state.variable, error_cls=conflict_cls
+        ) != state.working_sequence:
+            raise conflict_cls(
+                "proposed candidate sequence differs from mutation-context working sequence"
+            )
+        expected_occurrences = tuple(
+            occurrence
+            for occurrence in system.occurrences
+            if occurrence.variable == state.variable
+        )
+        if artifact.occurrences != expected_occurrences:
+            raise conflict_cls(
+                "mutation-context artifact occurrences differ from the molecular System"
+            )
+        if policy is not None and artifact != _mutation_artifact(
+            policy, state, system, before_candidate, proposal.candidate,
+            artifact.sample, artifact.content, expected_occurrences,
+        ):
+            raise conflict_cls("mutation receipt does not bind the exact selected policy and inputs")
+        if artifact.sample != artifacts[0].sample:
+            raise conflict_cls("mutation receipts belong to different samples")
+        states_by_name[state.variable] = state
+        actual_names.append(state.variable)
+
+    if tuple(actual_names) != expected_names:
+        raise conflict_cls(
+            "mutation-context artifact order/coverage differs from native polymer "
+            f"segments: expected {expected_names!r}, got {tuple(actual_names)!r}"
+        )
+
+    states = tuple(states_by_name[name] for name in expected_names)
+    if len({state.schema for state in states}) != 1:
+        raise conflict_cls(
+            "mutation-context artifacts use different context policies"
+        )
+    selector_contexts = states[0].selector_contexts
+    score_contributions = states[0].score_contributions
+    if any(
+        state.selector_contexts != selector_contexts for state in states[1:]
+    ):
+        raise conflict_cls(
+            "mutation-context artifacts disagree on global selector records"
+        )
+    if any(
+        state.score_contributions != score_contributions
+        for state in states[1:]
+    ):
+        raise conflict_cls(
+            "mutation-context artifacts disagree on global score contributions"
+        )
+    restore_native_selector_contexts(data, selector_contexts, error_cls=conflict_cls)
+    restore_native_score_contributions(data, score_contributions, error_cls=conflict_cls)
+    return states
+
+
 __all__ = [
     "MutationContextPolicy",
     "NATIVE_MUTATION_CONTEXT_CODEC",
@@ -849,5 +1201,10 @@ __all__ = [
     "capture_native_mutation_context",
     "capture_native_mutation_contexts",
     "native_mutation_segments",
+    "replay_pending_mutations",
     "restore_native_mutation_context",
+    "restore_native_score_contributions",
+    "restore_native_selector_contexts",
+    "validate_native_mutation_receipts",
+    "validate_native_mutation_topology",
 ]

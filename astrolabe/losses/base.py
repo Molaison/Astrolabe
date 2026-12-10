@@ -357,7 +357,6 @@ class LossEngine:
         except Exception:
             pass
         self.registry = loss_registry
-        self._explicit_runtime_context = runtime_context is not None
         self.runtime_context = resolve_runtime_context(runtime_context)
         self.defined_losses = loss_config.get("loss_terms", {}) or {}
         self.expression_terms = (
@@ -1141,12 +1140,8 @@ class LossEngine:
 
     def _extract_scores_with_registry(self, eval_result) -> tuple:
         """Extract scores using registered loss functions."""
-        # Bind explicit isolated contexts before require_current(); for default
-        # process-global contexts check require_current() first so stale runs fail.
-        if (
-            self._explicit_runtime_context
-            and is_isolated_runtime_context(self.runtime_context)
-        ):
+        # Bind the captured isolated store even inside another active run.
+        if is_isolated_runtime_context(self.runtime_context):
             with bind_runtime_context(self.runtime_context):
                 self.runtime_context.require_current()
                 return self._extract_scores_with_registry_bound(eval_result)

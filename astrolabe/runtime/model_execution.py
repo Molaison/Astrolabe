@@ -1156,6 +1156,9 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
             if infer.host_prepare is not None else
             "prepare_complete_model_finalize")
         status["native_outputs_until_finalize"] = True
+        status["cpu_only_stages"] = cpu_only and (
+            infer.prepare_resource == infer.resource == infer.finalize_resource == "cpu"
+        )
     if controller is not None:
         status["pipeline_contract"] = "af3_request_local_jax_rng"
         status["device_execution_slots"] = controller.limit
@@ -1744,6 +1747,9 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
             return {"ok": True, "metadata": describe(), "random_state": initialized_state}
         if request.get("operation") != "infer":
             raise ValueError(f"Unknown kernel operation {request.get('operation')!r}")
+        expected_model = request.get("expected_model_id")
+        if expected_model is not None and expected_model != model_id:
+            raise ValueError("Attached resident model changed; request was not executed")
         if request_local_rng:
             return request_local_handle(request)
         if pipeline_slots > 1:
@@ -1764,7 +1770,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
     return handle
 
 
-def _resident_model_endpoint(spec, identity, socket_path):
+def _resident_model_entry(spec, identity):
     """Resolve an explicit registry entry; never authorize a replacement load."""
     registry_path = os.environ.get("ASTROLABE_RESIDENT_MODEL_REGISTRY")
     if registry_path is None:
@@ -1786,13 +1792,48 @@ def _resident_model_endpoint(spec, identity, socket_path):
     entry = models[identity]
     if not isinstance(entry, dict) or entry.get("backend") != spec.backend:
         raise ValueError("Resident model registry backend does not match selected model")
-    endpoint = entry.get("socket")
+    return entry, broker
+
+
+def _endpoint_path(endpoint):
     if not isinstance(endpoint, str) or not endpoint or not Path(endpoint).is_absolute():
         raise ValueError("Resident model registry socket must be an absolute private socket path")
-    endpoint = Path(endpoint).resolve()
+    return Path(endpoint).resolve()
+
+
+def _resident_model_endpoint(spec, identity, socket_path):
+    selected = _resident_model_entry(spec, identity)
+    if selected is None:
+        return None
+    entry, broker = selected
+    if "endpoints" in entry:
+        raise ValueError("A resident endpoint list requires matching workers_per_gpu > 1")
+    endpoint = _endpoint_path(entry.get("socket"))
     if socket_path is not None and Path(socket_path).expanduser().resolve() != endpoint:
         raise ValueError("Explicit socket_path conflicts with resident model registry socket")
     return endpoint, broker
+
+
+def _resident_pool_endpoints(spec, identity, workers):
+    """A v1 multi-slot entry pins each socket to one live model incarnation."""
+    entry, broker = _resident_model_entry(spec, identity)
+    from astrolabe.runtime.evaluation import require_private_evaluator_owner
+    require_private_evaluator_owner(True, broker=broker)
+    records = entry.get("endpoints")
+    if "socket" in entry or not isinstance(records, list) or len(records) != workers:
+        raise ValueError("Resident registry requires exactly workers_per_gpu distinct endpoints")
+    slots = []
+    for record in records:
+        if not isinstance(record, Mapping):
+            raise ValueError("Resident endpoint must declare socket, pid and model_id")
+        path = _endpoint_path(record.get("socket"))
+        pid, model_id = record.get("pid"), record.get("model_id")
+        if type(pid) is not int or pid <= 0 or not isinstance(model_id, str) or not model_id:
+            raise ValueError("Resident endpoint requires a positive pid and nonempty model_id")
+        slots.append((path, pid, model_id))
+    if any(len(set(column)) != workers for column in zip(*slots)):
+        raise ValueError("Resident pool sockets, PIDs and model IDs must each be distinct")
+    return slots
 
 
 def _shared_model_metadata(metadata, owner, spec, identity, broker):
@@ -2143,6 +2184,11 @@ class NativeModelClient:
                  vram_budget_mb: float | None = None,
                  per_worker_vram_mb: float | None = None):
         self._pool = None
+        self._shutdown_lock = threading.Lock()
+        self._cleanup_complete = False
+        self._resident_model_id = None
+        self._resident_calls = 0
+        self._resident_cv = threading.Condition()
         self._pool_children: tuple[NativeModelClient, ...] = ()
         self.last_pool_telemetry: dict[str, Any] | None = None
         # Call-scoped receipts live in thread-local storage; the plain attribute
@@ -2214,14 +2260,7 @@ class NativeModelClient:
                            startup_timeout, shutdown_timeout, max_pending, provider,
                            resource_profile, direct_payload, poolable,
                            explicit_seed_only, vram_budget_mb, per_worker_vram_mb):
-        """Spin up ``workers`` isolated single-slot owners and route across them.
-
-        Every backing owner keeps its own private daemon, RNG state and
-        quarantine boundary. ``GpuEvaluatorPool`` supplies least-pending slot
-        routing, the VRAM budget guard and per-request ``queue_wait_ms``
-        telemetry. A single resolved worker never enters this path, so the
-        default execution graph is byte-for-byte unchanged.
-        """
+        """Route across distinct private daemons or explicitly registered CPU residents."""
         if socket_path is not None:
             # An attached resident endpoint already has one owning process;
             # multiple slots must not silently duplicate its model.
@@ -2234,26 +2273,21 @@ class NativeModelClient:
             per_worker_vram_mb=per_worker_vram_mb,
         )
 
-        # (b) The resident registry schema maps one identity to one socket and
-        # does not implement multi-endpoint per-slot attachment. Fail closed
-        # before spawning any child rather than silently bypassing the registry
-        # with private poolable=False owners (even if
-        # ASTROLABE_RESIDENT_MODEL_MULTI_ENDPOINT is set).
+        slots = None
         if os.environ.get("ASTROLABE_RESIDENT_MODEL_REGISTRY") is not None:
-            if _resident_registry_multi_endpoint_enabled():
+            if not _resident_registry_multi_endpoint_enabled() or not poolable or direct_payload or explicit_seed_only:
                 raise ValueError(
-                    "workers_per_gpu > 1 is incompatible with "
-                    "ASTROLABE_RESIDENT_MODEL_REGISTRY: multi-endpoint resident "
-                    f"registry attachment ({_MULTI_ENDPOINT_REGISTRY_ENV}) is not "
-                    "implemented; unset ASTROLABE_RESIDENT_MODEL_REGISTRY to use "
-                    "private per-slot owners or set workers_per_gpu=1"
+                    "ASTROLABE_RESIDENT_MODEL_REGISTRY with workers_per_gpu > 1 requires "
+                    "explicit multi-endpoint opt-in and an attachable typed kernel"
                 )
-            raise ValueError(
-                "workers_per_gpu > 1 is incompatible with "
-                "ASTROLABE_RESIDENT_MODEL_REGISTRY; unset "
-                "ASTROLABE_RESIDENT_MODEL_REGISTRY to use private per-slot owners "
-                "or set workers_per_gpu=1"
-            )
+            from astrolabe.runtime.model_daemon import DaemonSpec, _prepare_provider_spec, model_identity
+            spec = _prepare_provider_spec(DaemonSpec(
+                backend=backend, factory=factory, settings=dict(settings),
+                python_bin=python_bin or sys.executable, cwd=cwd, env=env,
+                max_frame_bytes=max_frame_bytes, provider=provider,
+            ))
+            identity = model_identity(spec, max_pending=max_pending)
+            slots = _resident_pool_endpoints(spec, identity, workers)
 
         children: list[NativeModelClient] = []
         try:
@@ -2261,40 +2295,38 @@ class NativeModelClient:
                 child = NativeModelClient(
                     backend, factory, settings, python_bin=python_bin, cwd=cwd, env=env,
                     request_timeout=request_timeout, max_frame_bytes=max_frame_bytes,
-                    socket_path=None, startup_timeout=startup_timeout,
+                    socket_path=slots[index][0] if slots else None, startup_timeout=startup_timeout,
                     shutdown_timeout=shutdown_timeout, max_pending=max_pending,
                     provider=provider, resource_profile=resource_profile,
                     direct_payload=direct_payload,
-                    # Every slot must own a private daemon. A trajectory-local
-                    # pool would hand identical specs the same shared owner,
-                    # which cannot execute two inferences concurrently.
+                    # Never let the trajectory-local pool collapse distinct slots.
                     poolable=False,
-                    explicit_seed_only=explicit_seed_only, workers_per_gpu=1,
+                    explicit_seed_only=bool(slots) or explicit_seed_only, workers_per_gpu=1,
                 )
                 children.append(child)
-                if index == 0:
-                    # (c) Only a backend that declares request-local RNG may
-                    # run multiple slots. Legacy backends transfer the caller
-                    # RNG under _CALLER_RANDOM_LOCK across RPC, so concurrency
-                    # would corrupt scientific draws. Probe the first owner's
-                    # declaration before launching the remaining slots.
-                    lifecycle = (getattr(child, "metadata", None) or {}).get(
-                        "runtime_lifecycle"
-                    ) or {}
-                    if lifecycle.get("request_local_rng") is not True:
-                        raise ValueError(
-                            "workers_per_gpu > 1 requires a backend that declares "
-                            "request_local_rng=True; the selected backend transfers "
-                            "the caller global RNG across RPC and cannot run "
-                            "multiple slots safely"
-                        )
-        except BaseException:
-            for child in children:
+                lifecycle = child.metadata.get("runtime_lifecycle") or {}
+                if lifecycle.get("request_local_rng") is not True:
+                    raise ValueError("workers_per_gpu > 1 requires request_local_rng=True on every owner")
+                if slots:
+                    _, pid, model_id = slots[index]
+                    child.metadata = _shared_model_metadata(child.metadata, child.owner, spec, identity, None)
+                    if child.pid != pid or lifecycle["model_id"] != model_id or lifecycle.get("state") not in {"ready", "busy"}:
+                        raise ValueError("Resident endpoint PID/model_id/state differs from registry or is not ready")
+                    if lifecycle.get("device") != "cpu" or lifecycle.get("cpu_only_stages") is not True:
+                        raise ValueError("Shared GPU endpoints require qualified physical device admission")
+                    if lifecycle.get("resource_profile") != (child._resource_profile or {}):
+                        raise ValueError("Resident resource profile differs from requested profile")
+                    child._resident_model_id = model_id
+            self._finish_pool(children, workers, backend, vram_budget_mb, per_worker_vram_mb)
+        except BaseException as error:
+            for child in reversed(children):
                 try:
                     child.shutdown()
-                except BaseException:
-                    pass
+                except BaseException as cleanup:
+                    error.add_note(f"native pool child cleanup failed: {cleanup!r}")
             raise
+
+    def _finish_pool(self, children, workers, backend, vram_budget_mb, per_worker_vram_mb):
         self._pool_children = tuple(children)
         first = children[0]
         self.metadata = first.metadata
@@ -2449,6 +2481,7 @@ class NativeModelClient:
             if shared_endpoint is not None:
                 self.metadata = _shared_model_metadata(
                     self.metadata, self.owner, spec, identity, shared_broker)
+                self._resident_model_id = lifecycle["model_id"]
             if not direct_payload and self._transfer_rng:
                 if independent_state is None:
                     restore_random_state(description["random_state"])
@@ -2471,7 +2504,45 @@ class NativeModelClient:
                     error.add_note(f"native owner cleanup failed: {cleanup_error!r}")
             raise
 
+    def resident_registry_entry(self):
+        """Publishable v1 model record for an externally supervised, live owner.
+
+        Multi-slot readers require the explicit opt-in, exact slot count and
+        matching live incarnations. A path alone is not a pooled owner lease.
+        Publication neither starts models nor transfers shutdown ownership.
+        """
+        if self._closed:
+            raise RuntimeError("Cannot publish a closed model client")
+        children = self._pool_children or (self,)
+        endpoints = []
+        for child in children:
+            owner = child.owner
+            path = getattr(owner, "socket_path", None)
+            if not path or owner.attached or child._closed:
+                raise ValueError("Registry publication requires owned, live daemon sockets")
+            if owner.identity != self.owner.identity:
+                raise ValueError("Pool members have different model identities")
+            if len(children) == 1:
+                return {"backend": owner.spec.backend, "socket": str(path)}
+            lifecycle = child.metadata["runtime_lifecycle"]
+            endpoints.append({"socket": str(path), "pid": owner.pid, "model_id": lifecycle["model_id"]})
+        return {"backend": self.owner.spec.backend, "endpoints": endpoints}
+
     def request(self, payload):
+        if self._resident_model_id is None:
+            return self._admit_request(payload)
+        with self._resident_cv:
+            if self._closed:
+                raise RuntimeError("Native model client is shut down; no new requests are admitted")
+            self._resident_calls += 1
+        try:
+            return self._admit_request(payload)
+        finally:
+            with self._resident_cv:
+                self._resident_calls -= 1
+                self._resident_cv.notify_all()
+
+    def _admit_request(self, payload):
         if self._closed:
             raise RuntimeError("Native model client is shut down; no new requests are admitted")
         if self._pool is not None:
@@ -2516,9 +2587,15 @@ class NativeModelClient:
                     ),
                     status="queued",
                 )
-            return self.request_queue.call(
-                receipt, lambda: self._request(payload), dispatch=dispatch,
-            )
+            def invoke():
+                self._receipt_local.receipt = None
+                result = self._request(payload)
+                return result, self._receipt_local.receipt
+
+            self._receipt_local.receipt = None
+            result, runtime = self.request_queue.call(receipt, invoke, dispatch=dispatch)
+            self.last_runtime_receipt = runtime
+            return result
         guard = (nullcontext() if getattr(self, "direct_payload", False) or not self._transfer_rng
                  else _CALLER_RANDOM_LOCK)
         with guard:
@@ -2575,6 +2652,8 @@ class NativeModelClient:
                         "concurrency_certified": (
                             os.environ.get("ASTROLABE_REQUEST_CONCURRENCY") != "0"),
                     }
+                    if self._resident_model_id is not None:
+                        owner_request["expected_model_id"] = self._resident_model_id
                     if queue_receipt is not None:
                         owner_request["_queue_receipt"] = {
                             "request_id": request_id, **queue_receipt,
@@ -2584,6 +2663,14 @@ class NativeModelClient:
                 runtime = response.get("runtime")
                 if runtime is not None and runtime["request_id"] != request_id:
                     raise RuntimeError("Kernel result belongs to a different runtime request")
+                if self._resident_model_id is not None and (
+                    runtime is None or runtime.get("model_id") != self._resident_model_id
+                ):
+                    from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
+                    raise RequestOutcomeUnknown(
+                        "Resident result has no matching model identity; not replayed",
+                        request_id=request_id, generation=self.owner.generation,
+                    )
                 if callable(getattr(self.owner, "quarantine", None)):
                     expected_model = self.metadata["runtime_lifecycle"]["model_id"]
                     if runtime is None or runtime.get("model_id") != expected_model:
@@ -2630,28 +2717,38 @@ class NativeModelClient:
             self._request_queue_key = None
 
     def shutdown(self):
-        if self._closed:
-            return
-        self._closed = True
+        # Other closers must observe actual drain/detach, not just the admission fence.
+        with self._shutdown_lock:
+            if self._cleanup_complete:
+                return
+            with self._resident_cv:
+                self._closed = True
+            self._shutdown_owners()
+            self._cleanup_complete = True
+
+    def _shutdown_owners(self):
         if self._pool is not None:
-            try:
-                self._pool.close(wait=True)
-            finally:
-                first_error: BaseException | None = None
-                for child in self._pool_children:
-                    try:
-                        child.shutdown()
-                    except BaseException as error:
-                        if first_error is None:
-                            first_error = error
-                if first_error is not None:
-                    raise first_error
+            self._pool.close(wait=True)
+            errors = []
+            for child in self._pool_children:
+                try:
+                    child.shutdown()
+                except BaseException as error:
+                    errors.append(error)
+            if errors:
+                for other in errors[1:]:
+                    errors[0].add_note(f"additional pool cleanup error: {other!r}")
+                raise errors[0]
             return
         try:
             # Cancel unsent requests and drain the last caller's host queue.
             # Releasing an attached caller cannot close another caller's queue.
             self._release_request_queue()
         finally:
+            # Another client may still own the queue: releasing a reference
+            # alone does not prove this client's issued operations finished.
+            with self._resident_cv:
+                self._resident_cv.wait_for(lambda: not self._resident_calls)
             self.owner.shutdown()
         # An allocator can retain VRAM after del/offload. Only acknowledge
         # resident release after the private worker has actually exited.
