@@ -152,3 +152,8 @@ unknown request nor an unavailable producer authorizes a replacement draw.
 Telemetry records `repair_scope` (local or full) and a reason when the
 local set was exhausted. Only the complete graph is retained in a parent
 pool. Sequence history and the configured policy travel with checkpoints.
+
+A bounded local search that hits its attempt limit without dispatch does not
+consume the local head. The next seeded attempt still starts locally, so a run
+with only such rejections can finish without a full scan. Use the default mode
+when complete pair coverage on the first attempt is required.

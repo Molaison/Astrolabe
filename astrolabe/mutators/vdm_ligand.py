@@ -538,7 +538,7 @@ class VdmLigandMutator(Mutator):
         if self.local_first:
             from astrolabe.mutators.vdm_ligand_repairs import needs_local_head
             local_head = needs_local_head(identity, self.combination_pool, self._retained,
-                                          features.get("batch_reservations"))
+                                          features.get("batch_reservations"), run_id=features["run_id"])
             if binding is not None and local_head:
                 # Do not start a long speculative suffix that must be joined
                 # when this head changes the parent or consumes the last step.

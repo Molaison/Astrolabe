@@ -24,14 +24,15 @@ class LocalHead(unittest.TestCase):
     def test_one_head_per_sequence_history_across_resume_and_parent_change(self):
         pool = Pool()
         parent = pool.identity[1:]
-        self.assertTrue(repairs.needs_local_head(parent, pool, None, set()))
-        self.assertFalse(repairs.needs_local_head(parent, pool, None, {'WA'}))
+        self.assertTrue(repairs.needs_local_head(parent, pool, None, set(), run_id='run'))
+        self.assertFalse(repairs.needs_local_head(parent, pool, None, {'WA'}, run_id='run'))
         pool.seen.add('WA')
+        self.assertTrue(repairs.needs_local_head(parent, pool, None, (), run_id='new'))
         saved = dict(identity=list(parent), seen=['WA'])
         for live, retained in ((pool, None), (None, saved)):
-            self.assertFalse(repairs.needs_local_head(parent, live, retained, ()))
-            self.assertFalse(repairs.needs_local_head(parent[:3]+('other.cif',), live, retained, ()))
-            self.assertTrue(repairs.needs_local_head(('next', 'AB', 'WA'), live, retained, ()))
+            self.assertFalse(repairs.needs_local_head(parent, live, retained, (), run_id='run'))
+            self.assertFalse(repairs.needs_local_head(parent[:3]+('other.cif',), live, retained, (), run_id='run'))
+            self.assertTrue(repairs.needs_local_head(('next', 'AB', 'WA'), live, retained, (), run_id='run'))
 
     def exercise(self, reason=None):
         pool = Pool()

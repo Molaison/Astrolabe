@@ -76,11 +76,11 @@ def prepare_repair_graph(pool, features, library_path, *, index_cache=None, scan
     return pool.repair_graph
 
 
-def needs_local_head(identity, pool, retained, reservations):
+def needs_local_head(identity, pool, retained, reservations, *, run_id):
     """Match _geometry's sequence-history scope, including durable replay."""
     if reservations:
         return False
-    if pool is not None and pool.identity[1:4] == identity[:3] and pool.seen:
+    if pool is not None and pool.identity[:4] == (run_id, *identity[:3]) and pool.seen:
         return False
     return not (retained and tuple(retained["identity"][:3]) == identity[:3] and retained["seen"])
 
