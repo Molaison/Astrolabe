@@ -1,8 +1,11 @@
 """Packed object storage for new native AstroLabe checkpoints."""
 
 from contextlib import closing, contextmanager
+import errno
 import os
+from pathlib import Path
 import sqlite3
+import stat
 
 from .types import Blob
 
@@ -25,28 +28,75 @@ def _logical_root(root):
     return root
 
 
-def validate_not_symlink(root, checkpoint_db=None):
-    """Reject symlinked checkpoint roots, databases, or framework directories."""
+def _validate_path_ancestors(path, *, label, controlled_root=None):
+    target = Path(os.path.abspath(path))
+    if target.is_symlink():
+        raise ValueError(f"cannot compact a symlink {label}: {target}")
+    if _is_checkpoint_root(target):
+        framework_dir = target.parent
+        run_root = framework_dir.parent
+        if framework_dir.is_symlink():
+            raise ValueError(f"cannot compact a symlink framework directory: {framework_dir}")
+        if run_root.is_symlink():
+            raise ValueError(f"cannot compact a symlink run root: {run_root}")
+    if controlled_root is not None:
+        boundary = Path(os.path.abspath(controlled_root))
+        if boundary.is_symlink():
+            raise ValueError(f"cannot compact a symlink controlled root: {boundary}")
+        if boundary.name == ".framework" and boundary.parent.is_symlink():
+            raise ValueError(f"cannot compact a symlink run root: {boundary.parent}")
+        stop_at = boundary.parent if boundary.name == ".framework" else boundary
+        try:
+            target.relative_to(stop_at)
+        except ValueError:
+            return
+        current = target
+        while True:
+            if current.is_symlink():
+                raise ValueError(
+                    f"cannot compact a symlink ancestor of {label}: {current}"
+                )
+            if current == stop_at or current.parent == current:
+                break
+            current = current.parent
+
+
+def validate_runtime_root_ancestors(root):
+    """Reject a symlinked runtime root or symlinked run root owning ``.framework``."""
+    target = Path(os.path.abspath(root))
+    if target.is_symlink():
+        raise ValueError(f"cannot use symlink runtime root: {target}")
+    if target.name in {".framework", ".trajectory", "score-evidence"} and target.parent.is_symlink():
+        raise ValueError(f"cannot use symlink run root: {target.parent}")
+
+
+def validate_not_symlink(root, checkpoint_db=None, *, controlled_root=None):
+    """Reject symlinked checkpoint roots, databases, framework dirs, or controlled ancestors."""
     if root is not None:
         logical = _logical_root(root)
-        if root.is_symlink() or (logical is not None and logical.is_symlink()):
-            raise ValueError(f"cannot compact a symlink object root: {root}")
-        if _is_checkpoint_root(root) and root.parent.is_symlink():
-            raise ValueError(f"cannot compact a symlink framework directory: {root.parent}")
-        if logical is not None and _is_checkpoint_root(logical) and logical.parent.is_symlink():
-            raise ValueError(f"cannot compact a symlink framework directory: {logical.parent}")
+        _validate_path_ancestors(root, label="object root", controlled_root=controlled_root)
+        if logical is not None and logical != root:
+            _validate_path_ancestors(logical, label="object root", controlled_root=controlled_root)
     if checkpoint_db is not None:
-        if checkpoint_db.is_symlink():
-            raise ValueError(f"cannot compact a symlink object store: {checkpoint_db}")
-        if _is_checkpoint_root(checkpoint_db) and checkpoint_db.parent.is_symlink():
-            raise ValueError(
-                f"cannot compact a symlink framework directory: {checkpoint_db.parent}"
-            )
+        _validate_path_ancestors(
+            checkpoint_db, label="object store", controlled_root=controlled_root
+        )
+        # Check before journal checkpoint removal as well as before opening
+        # SQLite: recovery can access its sidecars even for a read operation.
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = checkpoint_db.with_name(checkpoint_db.name + suffix)
+            try:
+                mode = sidecar.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(mode):
+                raise ValueError(f"cannot use symlink or non-regular SQLite sidecar: {sidecar}")
 
 
 def _published_layout(root):
     root = _logical_root(root)
     database = root.with_suffix(".sqlite")
+    validate_not_symlink(root, database)
     directory = root.exists() or root.is_symlink()
     packed = database.exists() or database.is_symlink()
     if directory and packed:
@@ -117,16 +167,28 @@ def publish_layout(root, *, packed):
 
 @contextmanager
 def _connect(path, *, write=False):
+    path = Path(os.path.abspath(path))
+    validate_not_symlink(None, path)
+    flags = os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
     if write:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        flags |= os.O_CREAT | os.O_WRONLY
+    else:
+        flags |= os.O_RDONLY  # never create a missing checkpoint on a read
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(f"cannot open symlink object store: {path}") from error
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"Packed checkpoint storage is not a regular file: {path}")
+    finally:
         os.close(fd)
-    # Do not silently create an empty DB when reading an incomplete checkpoint.
-    if not path.is_file():
-        raise FileNotFoundError(path)
     # Rollback journaling (not WAL) works across Lustre nodes with file locks.
     # Open read operations in rw mode so SQLite can recover a hot journal.
-    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, timeout=60)) as connection:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=60)) as connection:
         yield connection
 
 
@@ -220,9 +282,35 @@ def prune(path, keep_references):
     if path.name == "data":
         path = path.with_suffix(".sqlite")
     validate_not_symlink(None, path)
-    before = path.stat().st_size if path.is_file() else 0
-    if not path.is_file():
-        return {"kept": 0, "removed": 0, "bytes_before": before, "bytes_after": before}
+    if not path.exists():
+        return {"kept": 0, "removed": 0, "bytes_before": 0, "bytes_after": 0}
+    try:
+        parent_fd = os.open(
+            path.parent,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+        )
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(f"cannot compact a symlink framework directory: {path.parent}") from error
+        raise
+    try:
+        db_stat = os.lstat(path.name, dir_fd=parent_fd)
+        if stat.S_ISLNK(db_stat.st_mode):
+            raise ValueError(f"cannot compact a symlink object store: {path}")
+        if not stat.S_ISREG(db_stat.st_mode):
+            raise ValueError(f"Packed checkpoint storage is not a regular file: {path}")
+        try:
+            journal_stat = os.lstat(f"{path.name}-journal", dir_fd=parent_fd)
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISLNK(journal_stat.st_mode) or not stat.S_ISREG(journal_stat.st_mode):
+                raise ValueError(
+                    f"cannot compact a symlink or non-regular SQLite journal: {path}-journal"
+                )
+        before = db_stat.st_size
+    finally:
+        os.close(parent_fd)
 
     kept = removed = 0
     with _connect(path) as connection:

@@ -7,6 +7,7 @@ Legacy prepared/v1 records have no such proof and are not upgraded here.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 
@@ -16,6 +17,9 @@ from astrolabe.design.retention import PersistenceLayout
 from astrolabe.design.runtime import ContractConflict
 from astrolabe.design.store import DataStore, DataclassCodec, design_codec
 from astrolabe.design.types import Blob, Candidate, Key, key_for
+
+_CANONICAL_PROVENANCE_TAG = "astrolabe.rna_prepared.RNAProvenance"
+_TRANSITIONAL_PROVENANCE_TAG = "astrolabe.design.beam.rna_prepared.RNAProvenance"
 
 
 @dataclass(frozen=True)
@@ -31,6 +35,55 @@ class RNAProvenance:
     @property
     def protocol(self) -> Key:
         return key_for(("astrolabe.rna-beam.protocol/v3", self))
+
+    def transitional_protocol(self) -> Key:
+        """Historical protocol ID emitted between ac59d893 and 17260d44.
+
+        During that window ``RNAProvenance`` hashed its post-move module tag
+        instead of the canonical f4266c20 wire tag. New writes always use
+        ``self.protocol``; this encoding is accepted only when validating an
+        already-persisted checkpoint against the exact same provenance.
+        """
+        encoded_provenance = json.loads(RNA_PROVENANCE_CODEC.encode(self).decode("utf-8"))
+        if encoded_provenance.get("$dataclass") != _CANONICAL_PROVENANCE_TAG:
+            raise ValueError(
+                f"unexpected canonical RNAProvenance wire tag: {encoded_provenance.get('$dataclass')!r}"
+            )
+        encoded_provenance["$dataclass"] = _TRANSITIONAL_PROVENANCE_TAG
+        payload = {"$tuple": ["astrolabe.rna-beam.protocol/v3", encoded_provenance]}
+        encoded = json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+        return Key(hashlib.sha256(encoded).hexdigest())
+
+    def accepted_protocols(self) -> tuple[Key, Key]:
+        return (self.protocol, self.transitional_protocol())
+
+
+def resolve_verified_protocol(
+    provenance: RNAProvenance,
+    stored_protocol: Key | None = None,
+) -> Key:
+    """Resolve the verified protocol identity for new writes or resume.
+
+    New runs (``stored_protocol is None``) always emit canonical f4266c20 wire
+    identities. Resumed runs must match ``provenance`` under either the
+    canonical encoding or the explicit ac59d893..17260d44 transitional
+    post-move encoding, preserving that verified protocol consistently.
+    """
+    canonical = provenance.protocol
+    if stored_protocol is None or stored_protocol == canonical:
+        return canonical
+    transitional = provenance.transitional_protocol()
+    if stored_protocol == transitional:
+        return transitional
+    raise ContractConflict(
+        "RNA scientific config, source or model assets changed on resume"
+    )
 
 
 @dataclass(frozen=True)
@@ -124,7 +177,7 @@ def read_rna_prepared(root: Path | str) -> tuple[RNAPreparedCheckpoint, RNAProve
     checkpoint = data.get(Blob(Key(reference["identity"]), reference["codec"]), RNA_PREPARED_CODEC)
     provenance = data.get(checkpoint.provenance, RNA_PROVENANCE_CODEC)
     _validate_provenance(provenance)
-    if checkpoint.protocol != provenance.protocol:
+    if checkpoint.protocol not in provenance.accepted_protocols():
         raise ContractConflict("RNA prepared protocol differs from its original manifests")
     candidate = data.get(checkpoint.candidate, design_codec)
     if not isinstance(candidate, Candidate):

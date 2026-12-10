@@ -1006,6 +1006,7 @@ def _run_rna_scientific_composition(
     from astrolabe.design.beam.rna_prepared import (
         RNAPreparedCheckpoint, RNA_PREPARED_CODEC, RNA_PROVENANCE_CODEC,
         prepared_index, publish_rna_prepared, read_rna_prepared,
+        resolve_verified_protocol,
     )
 
     args = copy.deepcopy(cfg)
@@ -1032,9 +1033,10 @@ def _run_rna_scientific_composition(
             args.seqs.A = _normalize_bivalent_sequence_statement(str(args.seqs.A))
     requested_oligo = selection["requested_oligo"]
     oligo = selection["oligo"]
+    cold_prepared = None
     if resume:
         # V1 has no original manifests; present-day files cannot fill that gap.
-        read_rna_prepared(output)
+        cold_prepared, _, _ = read_rna_prepared(output)
         if not (output / "01_evaluations.jsonl").is_file():
             raise ContractConflict(
                 "RNA preparation-only artifacts support cold provenance reads, "
@@ -1054,7 +1056,10 @@ def _run_rna_scientific_composition(
         oligo=oligo,
         proposal_batch_size=proposal_batch_size,
     )
-    protocol = provenance.protocol
+    protocol = resolve_verified_protocol(
+        provenance,
+        cold_prepared.protocol if cold_prepared is not None else None,
+    )
 
     if resume:
         if not output.is_dir():

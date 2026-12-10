@@ -288,43 +288,77 @@ def delivered_root_raw_receipt_blobs(worker_root: Path | str) -> tuple[Blob, ...
 
     Preserves the Candidate, raw_scores, and prediction_after_rng closures so
     ``root_prediction_receipt`` reuse remains valid after default compaction.
+    Fails closed when any candidate receipt file cannot be read, parsed, or
+    resolved to its required root references so compaction cannot prune live
+    evidence under a transient read or malformed receipt error.
     """
-    receipts_dir = Path(worker_root) / "receipts"
-    if not receipts_dir.is_dir():
+    worker_root = Path(worker_root)
+    if worker_root.is_symlink():
+        raise ContractConflict(f"symlink worker root before compaction: {worker_root}")
+    receipts_dir = worker_root / "receipts"
+    try:
+        receipt_mode = receipts_dir.lstat().st_mode
+    except FileNotFoundError:
         return ()
+    if not stat.S_ISDIR(receipt_mode):
+        raise ContractConflict(
+            f"worker receipts path is not a directory before compaction: {receipts_dir}"
+        )
     blobs: list[Blob] = []
     for path in sorted(receipts_dir.iterdir()):
-        if not path.is_file() or path.suffix != ".json":
+        if path.name.startswith(".") or path.suffix != ".json":
             continue
         if path.name.endswith((".issued.json", ".score.json", ".score.lock")):
             continue
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ContractConflict(
+                f"cannot inspect candidate root raw receipt before compaction: {path}"
+            )
         try:
             receipt = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
+        except (OSError, ValueError) as error:
+            raise ContractConflict(
+                f"cannot read candidate root raw receipt {path} before compaction: {error}"
+            ) from error
         if not isinstance(receipt, dict) or receipt.get("schema") != _SCHEMA:
-            continue
+            raise ContractConflict(
+                f"malformed or unsupported candidate root raw receipt before compaction: {path}"
+            )
         if "score_receipt" in receipt or "root_prediction_import" in receipt:
             continue
         task = receipt.get("request")
-        if not isinstance(task, dict):
-            continue
-        try:
-            _require_root(task)
-        except ContractConflict:
-            continue
+        identity_fields = ("kind", "id", "generation", "parent_id", "step", "_request_hash")
+        if not isinstance(task, dict) or not all(name in task for name in identity_fields):
+            raise ContractConflict(
+                f"candidate root raw receipt {path} is missing its request payload"
+            )
+        if any(key in receipt and receipt[key] != task[key] for key in identity_fields):
+            raise ContractConflict(f"worker receipt and request disagree before compaction: {path}")
         if path.name != f"{task.get('_request_hash')}.json":
-            continue
-        for field_value in (
-            task.get("candidate_blob"),
-            receipt.get("raw_scores"),
-            receipt.get("prediction_after_rng"),
+            raise ContractConflict(
+                f"root raw receipt {path} filename does not match request hash {task.get('_request_hash')!r}"
+            )
+        if task["id"] != 0:
+            continue  # Only a delivered root0 can authorize a later import.
+        _require_root(task)
+        for field_name, field_value, codec in (
+            ("request.candidate_blob", task.get("candidate_blob"), design_codec),
+            ("raw_scores", receipt.get("raw_scores"), NATIVE_SCORES_ENVELOPE_CODEC),
+            ("prediction_after_rng", receipt.get("prediction_after_rng"), design_codec),
         ):
-            if isinstance(field_value, dict):
-                try:
-                    blobs.append(_blob(field_value))
-                except (KeyError, TypeError, ValueError):
-                    continue
+            if not isinstance(field_value, dict):
+                raise ContractConflict(
+                    f"root raw receipt {path} is missing required reference {field_name}"
+                )
+            try:
+                reference = _blob(field_value)
+                if reference.codec != codec.identity or not re.fullmatch(r"[a-f0-9]{64}", reference.identity.digest):
+                    raise ValueError("invalid content address or codec")
+                blobs.append(reference)
+            except (KeyError, TypeError, ValueError) as error:
+                raise ContractConflict(
+                    f"root raw receipt {path} has invalid reference {field_name}: {error}"
+                ) from error
     return tuple(dict.fromkeys(blobs))
 
 

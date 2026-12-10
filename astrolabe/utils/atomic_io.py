@@ -8,7 +8,6 @@ from pathlib import Path
 import secrets
 import stat
 import threading
-import time
 
 
 _HARDLINK_UNSUPPORTED_ERRNOS = frozenset(
@@ -16,6 +15,10 @@ _HARDLINK_UNSUPPORTED_ERRNOS = frozenset(
     for name in ("EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "EMLINK", "ENOSYS")
     if (code := getattr(errno, name, None)) is not None
 )
+
+
+class AtomicPublishUnsupportedError(OSError):
+    """Raised when the filesystem cannot provide atomic no-replace publication."""
 
 
 def fsync_dir(directory: Path | str) -> None:
@@ -31,11 +34,16 @@ def fsync_dir(directory: Path | str) -> None:
 
 
 def _read_regular_file_bytes(target: Path, conflict_message: str | None) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
         fd = os.open(target, flags)
     except OSError as error:
-        if error.errno in (errno.ELOOP, errno.EISDIR):
+        if error.errno in (errno.ELOOP, errno.EISDIR, errno.ENXIO):
             raise FileExistsError(
                 conflict_message or f"destination already exists and is not a regular file: {target}"
             ) from error
@@ -74,65 +82,29 @@ def _verify_existing_target(
     )
 
 
-def _publish_without_hardlink(
-    tmp_path: Path,
-    target: Path,
-    payload: bytes,
-    *,
-    allow_identical: bool,
-    sync_parent: bool,
-    conflict_message: str | None,
-) -> bool:
-    """Fallback when the filesystem rejects ``os.link`` without exposing partial files."""
-    lock_path = target.parent / f".{target.name}.publish.lock"
-    lock_flags = (
+def _create_owned_temp_file(target: Path, mode: int) -> tuple[Path, int]:
+    open_flags = (
         os.O_WRONLY
         | os.O_CREAT
         | os.O_EXCL
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_CLOEXEC", 0)
     )
-    deadline = time.monotonic() + 5.0
-    lock_fd: int | None = None
-    while True:
-        try:
-            lock_fd = os.open(lock_path, lock_flags, 0o600)
-            break
-        except FileExistsError:
-            if time.monotonic() >= deadline:
-                try:
-                    return _verify_existing_target(
-                        target,
-                        payload,
-                        allow_identical=allow_identical,
-                        conflict_message=conflict_message,
-                    )
-                except FileNotFoundError:
-                    raise
-            time.sleep(0.005)
-    try:
-        os.close(lock_fd)
-        lock_fd = None
-        try:
-            os.lstat(target)
-        except FileNotFoundError:
-            os.replace(tmp_path, target)
-            if sync_parent:
-                fsync_dir(target.parent)
-            return True
-        return _verify_existing_target(
-            target,
-            payload,
-            allow_identical=allow_identical,
-            conflict_message=conflict_message,
+    last_error: FileExistsError | None = None
+    for _ in range(8):
+        tmp_name = (
+            f".{target.name}.{os.getpid()}.{threading.get_ident()}"
+            f".{secrets.token_hex(8)}.tmp"
         )
-    finally:
-        if lock_fd is not None:
-            os.close(lock_fd)
+        tmp_path = target.parent / tmp_name
         try:
-            os.unlink(lock_path)
-        except FileNotFoundError:
-            pass
+            fd = os.open(tmp_path, open_flags, mode)
+            return tmp_path, fd
+        except FileExistsError as error:
+            last_error = error
+    raise RuntimeError(
+        f"failed to allocate unique temporary publish file beside {target}"
+    ) from last_error
 
 
 def publish_bytes_exclusive(
@@ -151,6 +123,8 @@ def publish_bytes_exclusive(
     sibling temp file created with ``O_CREAT | O_EXCL | O_NOFOLLOW``, then
     publishes via ``os.link(tmp_path, target)`` so an existing file is never
     overwritten and concurrent readers never observe a 0-byte or partial file.
+    Raises ``AtomicPublishUnsupportedError`` (never ``FileExistsError``) if the
+    filesystem cannot provide atomic no-replace publication via hardlinks.
 
     Returns ``True`` if this call published ``path``, or ``False`` if ``path``
     already existed with identical bytes and ``allow_identical=True``.
@@ -175,19 +149,7 @@ def publish_bytes_exclusive(
         except FileNotFoundError:
             pass
 
-    tmp_name = (
-        f".{target.name}.{os.getpid()}.{threading.get_ident()}"
-        f".{secrets.token_hex(8)}.tmp"
-    )
-    tmp_path = target.parent / tmp_name
-    open_flags = (
-        os.O_WRONLY
-        | os.O_CREAT
-        | os.O_EXCL
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
-    fd = os.open(tmp_path, open_flags, mode)
+    tmp_path, fd = _create_owned_temp_file(target, mode)
     try:
         try:
             view = memoryview(payload)
@@ -213,14 +175,12 @@ def publish_bytes_exclusive(
             )
         except OSError as error:
             if error.errno in _HARDLINK_UNSUPPORTED_ERRNOS:
-                return _publish_without_hardlink(
-                    tmp_path,
-                    target,
-                    payload,
-                    allow_identical=allow_identical,
-                    sync_parent=sync_parent,
-                    conflict_message=conflict_message,
-                )
+                raise AtomicPublishUnsupportedError(
+                    error.errno,
+                    f"filesystem does not support atomic exclusive publication via hardlink "
+                    f"for {target}: {error.strerror or error}",
+                    str(target),
+                ) from error
             raise
         if sync_parent:
             fsync_dir(target.parent)
@@ -232,4 +192,4 @@ def publish_bytes_exclusive(
             pass
 
 
-__all__ = ["fsync_dir", "publish_bytes_exclusive"]
+__all__ = ["AtomicPublishUnsupportedError", "fsync_dir", "publish_bytes_exclusive"]
