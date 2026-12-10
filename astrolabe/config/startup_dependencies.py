@@ -228,6 +228,17 @@ def _diagnostic(value: str | bytes | None) -> str:
     return (value or "").strip()[:2000]
 
 
+def selected_loss_imports(terms):
+    """Yield (Loss alias, software recipe, import name) for selected providers."""
+    from astrolabe.evaluators.rna_secondary_backends import RNA_SECONDARY_MODULES, selected_rna_secondary_backends
+
+    for alias, backend in selected_rna_secondary_backends(terms):
+        yield alias, backend, RNA_SECONDARY_MODULES[backend]
+    for alias, term in terms.items():
+        if term and term.get("_type") == "protein_ca_centroid_distance":
+            yield alias, "gemmi", "gemmi"
+
+
 def check_startup_dependencies(cfg: dict, *, timeout: float = 5.0) -> Path | None:
     """Probe dependencies of selected losses before starting scientific workers.
 
@@ -236,7 +247,6 @@ def check_startup_dependencies(cfg: dict, *, timeout: float = 5.0) -> Path | Non
     """
     from astrolabe.structure_processors.ph_protocol import propka_python_path
     from astrolabe.structure_processors.propka_runtime import probe_propka_python
-    from astrolabe.evaluators.rna_secondary_backends import RNA_SECONDARY_MODULES, selected_rna_secondary_backends
     from astrolabe.config.software_catalog import SOFTWARE
 
     wyman_paths = {}
@@ -253,8 +263,7 @@ def check_startup_dependencies(cfg: dict, *, timeout: float = 5.0) -> Path | Non
             probe_propka_python(path)
         except ValueError as exc:
             raise StartupDependencyError(f"Wyman ({', '.join(aliases)}): {exc}") from exc
-    for alias, backend in selected_rna_secondary_backends(terms):
-        module = RNA_SECONDARY_MODULES[backend]
+    for alias, backend, module in selected_loss_imports(terms):
         try:
             importlib.import_module(module)
         except (ImportError, OSError) as exc:
