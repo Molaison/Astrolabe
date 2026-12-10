@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, replace
 from importlib.metadata import PackageNotFoundError, version
 import logging
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -46,6 +47,7 @@ class TrajectoryRecoveryPolicy:
     mode: str
     resume: bool
     reevaluate_missing: bool = False
+    retry_failed_attempt: str | None = None
 
 
 def _portable_selector(selector):
@@ -126,6 +128,25 @@ def open_trajectory(cfg, pipeline=None):
     return args, DurableTrajectory(args, active_pipeline, recovery)
 
 
+def ordinary_retry_approval(cfg):
+    """Read an explicit one-attempt grant; never infer it from resume alone."""
+    from astrolabe.runtime.model_execution import execution_mode
+
+    raw = cfg.get("recovery") or {}
+    approval = raw.get("retry_failed_attempt")
+    if approval is None:
+        return None
+    mutator = cfg.get("mutator") or {}
+    if (raw.get("owner") != "trajectory" or raw.get("mode") != "durable"
+            or raw.get("resume") is not True or cfg.get("search") is not None
+            or mutator.get("proposal_batch") is not None or mutator.get("trajectory_mode", "auto") != "auto"
+            or execution_mode() != "daemon" or not isinstance(approval, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", approval)):
+        raise ValueError("recovery.retry_failed_attempt requires one original attempt ID, "
+                         "owner=trajectory, mode=durable, resume=true and ordinary auto daemon execution")
+    return approval
+
+
 def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     """Bound the live owners whose complete scientific state can be restored."""
     from astrolabe.evaluators.aggregation import evaluator_aliases
@@ -133,15 +154,16 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
 
     raw = cfg["recovery"]
     owner = raw.get("owner", "trajectory")
-    if (owner != "trajectory" or set(raw) - {"mode", "resume", "owner", "reevaluate_missing"}
+    if (owner != "trajectory" or set(raw) - {"mode", "resume", "owner", "reevaluate_missing", "retry_failed_attempt"}
             or not {"mode", "resume"} <= raw.keys()):
         raise ValueError("ordinary trajectory recovery requires mode and resume with optional "
-                         "owner=trajectory and reevaluate_missing=false")
+                         "owner=trajectory, reevaluate_missing=false and retry_failed_attempt=<original ID>")
     PortableRecoveryPolicy(raw["mode"], raw["resume"])
     reevaluate_missing = raw.get("reevaluate_missing", False)
     if type(reevaluate_missing) is not bool:
         raise ValueError("recovery.reevaluate_missing must be boolean (default false)")
-    recovery = TrajectoryRecoveryPolicy(raw["mode"], raw["resume"], reevaluate_missing)
+    approval = ordinary_retry_approval(cfg)
+    recovery = TrajectoryRecoveryPolicy(raw["mode"], raw["resume"], reevaluate_missing, approval)
     if recovery.resume and (cfg.get("repeats", 1) != 1 or cfg.get("repeat_plan")):
         raise ValueError("ordinary trajectory recovery.resume requires one repeat")
     batch = _batch_settings(cfg["mutator"])
@@ -421,11 +443,14 @@ class DurableTrajectory(NativeDecisionBindings):
             result_codec=design_codec, paid_boundary=name, reference_codecs=reference_codecs,
         ) for name in names}
         if settings is None:
+            from .ordinary_mcmc_recovery import reconcile as reconcile_mcmc
+
             for name in ("native_proposal", "native_predocker"):
                 self.operations[name] = operation(
                     name, PreparedTrajectoryCall, Blob, self._invoke,
                     version="ordinary-trajectory/v1", model_identity=self.identity,
                     result_codec=design_codec, paid_boundary=name, reference_codecs=reference_codecs,
+                    reconciler=reconcile_mcmc if name == "native_proposal" else None,
                 )
         self.prefetch_journal = None
         if settings is not None and settings.prefetch:
@@ -444,6 +469,8 @@ class DurableTrajectory(NativeDecisionBindings):
             self.prefetch_journal.runtime = self.runtime
         self.data = self.runtime.data
         try:
+            if recovery.retry_failed_attempt is not None:
+                self.runtime.approve_failed_retry(recovery.retry_failed_attempt, self.operations["native_proposal"])
             self.previously_completed = self.runtime.load("run/manifest") is not None
         except BaseException:
             self.close()
@@ -497,7 +524,7 @@ class DurableTrajectory(NativeDecisionBindings):
             raise RuntimeError("Ordinary trajectory request has no live producer")
         return self._pending()
 
-    def _record(self, phase, inputs, produce, *, references=None, reevaluate=None, consume=None):
+    def _record(self, phase, inputs, produce, *, references=None, reevaluate=None, consume=None, issue_scope=None):
         from .types import key_for
 
         ordinal = self._ordinals.get(phase, 0)
@@ -514,7 +541,7 @@ class DurableTrajectory(NativeDecisionBindings):
                 return payload if consume is None else consume(payload)
 
             try:
-                reference = self.runtime.call(named_round, self.operations[phase], request)
+                reference = self.runtime.call(named_round, self.operations[phase], request, issue_scope=issue_scope)
                 try:
                     return read(reference)
                 except (BlobUnavailable, FileNotFoundError) as error:
@@ -713,8 +740,15 @@ class DurableTrajectory(NativeDecisionBindings):
             return {"result": self.data.put(result, NUMERIC_TREE_CODEC), "files": files,
                     "generated": generated, "cache_hit": cache_hit, "sequence_evidence": sequence_evidence}
 
+        from astrolabe.mutators.random_substitution import RandomSubstitutionMutator
+        from astrolabe.runtime.model_execution import execution_mode
+        from .ordinary_mcmc_recovery import issue_scope
+
+        private_mcmc = (type(mutator) is RandomSubstitutionMutator and binding.phase == "primary"
+                        and mutator.predocker is None and execution_mode() == "daemon")
         record = self._record("native_proposal", (asdict(binding), budget, projection, evidence, input_files),
-                              compute, references=(projection, evidence))
+                              compute, references=(projection, evidence),
+                              issue_scope=issue_scope if private_mcmc else None)
         for expected in record["files"]:
             if file_stamp(expected[0]) != expected:
                 raise ContractConflict(f"External proposal input changed: {expected[0]}")

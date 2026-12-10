@@ -230,6 +230,10 @@ def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
 
     validate_rejection_penalty(cfg)
     algorithm = selected_search_target(cfg)
+    if (cfg.get("recovery") or {}).get("retry_failed_attempt") is not None:
+        from astrolabe.design.trajectory_recovery import ordinary_retry_approval
+
+        ordinary_retry_approval(cfg)
     proposal_mutator_cycle(cfg)
     if selects_repeat_design(cfg) and (
         algorithm not in (SearchAlgorithm.SEQUENTIAL, SearchAlgorithm.BEAM)

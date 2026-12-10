@@ -12,6 +12,19 @@ from astrolabe.design.retention import PersistenceLayout
 _ACTIVE = ContextVar("evaluator_attempt", default=None)
 
 
+_ISSUE_RECORDER = ContextVar("native_issue_recorder", default=None)
+
+
+@contextmanager
+def bind_daemon_issue(recorder):
+    """Observe the actual private transport identity before its first send."""
+    token = _ISSUE_RECORDER.set(recorder)
+    try:
+        yield
+    finally:
+        _ISSUE_RECORDER.reset(token)
+
+
 def _path(output):
     return PersistenceLayout.for_output(output).trajectory_root / "evaluators.sqlite"
 
@@ -85,8 +98,12 @@ def worker_failure(output, attempt):
     return row[1] if row and row[0] == "failed" else None
 
 
-def daemon_issued(socket_path, generation, request, pid):
+def daemon_issued(socket_path, generation, request, pid, *, owner=None, body=None):
     """Map the actual wire request (not just the client call) before send."""
+    recorder = _ISSUE_RECORDER.get()
+    if recorder is not None and body is not None and body.get("operation") != "describe":
+        recorder(owner, request, body)
+        return True
     active = _ACTIVE.get()
     if active is None:
         return False
@@ -100,6 +117,15 @@ def daemon_issued(socket_path, generation, request, pid):
         db.execute("INSERT INTO daemon_handles VALUES (?,?,?,?,?)",
                    (attempt, request, generation, pid, str(native)))
     return True
+
+
+def read_daemon_terminal(path, generation, request, pid):
+    """Read the server's committed outcome without opening or contacting a daemon."""
+    if not path.is_file() or path.is_symlink() or path.parent.is_symlink():
+        return None
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute("SELECT status,time_ns FROM outcomes WHERE generation=? "
+                          "AND request=? AND pid=?", (generation, request, pid)).fetchone()
 
 
 def daemon_terminal(socket_path, generation, request, status):

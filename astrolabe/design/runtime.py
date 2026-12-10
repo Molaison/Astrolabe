@@ -5,7 +5,7 @@ the existing model owners/PipelineExecutor underneath its invocation boundary.
 """
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from concurrent.futures.process import BrokenProcessPool
 from copy import deepcopy
 from collections.abc import Iterable
@@ -294,6 +294,7 @@ class Runtime:
         self._connection = None
         self._journal_lock = RLock()
         self._active_slots = set()
+        self._approved_failed_attempt = None
         self._lock_file = None
         self._root_identity: tuple[int, int] | None = None
         self._lock_identity: tuple[int, int] | None = None
@@ -724,11 +725,15 @@ class Runtime:
                 # bind() restores this entry RNG independently of its payload.
                 collect_records(record.get("rng"))
             for record in attempts.values():
-                if selected is None or record.get("status") not in ("completed", "failed"):
+                if (selected is None or record.get("status") not in ("completed", "failed")
+                        or (record.get("native_issue") and record.get("terminal_evidence"))
+                        or (record.get("recovery") or {}).get("policy") == "recovery.retry_failed_attempt"):
                     collect_records(record)
                 else:
                     collect_records(record.get("before"))
                     collect_records(record.get("rng"))
+                    collect_records(record.get("native_issue"))
+                    collect_records(record.get("terminal_evidence"))
                     key_record = record.get("key")
                     if (
                         isinstance(key_record, dict)
@@ -944,9 +949,54 @@ class Runtime:
                 with self._journal_lock:
                     self.history, self._work = previous, None
 
-    def call(self, named_round, operation, request, *, work_id=None):
+    def call(self, named_round, operation, request, *, work_id=None, issue_scope=None):
         from .continuation import complete
-        return complete(self.call_continuation(named_round, operation, request, work_id=work_id))
+        return complete(self.call_continuation(named_round, operation, request, work_id=work_id,
+                                              _issue_scope=issue_scope))
+
+    def approve_failed_retry(self, attempt, operation):
+        """Authorize one successor of a specific owner-verified original failure."""
+        row = self._read("attempt", attempt)
+        if (not row or row["component"] != operation.descriptor.alias or row.get("recovery")
+                or operation is not self.operations.get(row["component"])):
+            raise ContractConflict("Retry requires the original attempt of the selected operation")
+        if row["status"] in ("unknown", "issued"):
+            self.reconcile(attempt)
+            row = self._read("attempt", attempt)
+        if row["status"] != "failed" or not row.get("terminal_evidence"):
+            raise ContractConflict(f"Attempt {attempt} has no owner-verified retryable failure")
+        proof = self.data.get(_blob(row["terminal_evidence"]), self._json)
+        if (proof.get("allows_explicit_retry") is not True or proof.get("attempt") != attempt
+                or proof.get("binding") != row["binding"] or proof.get("rng") != row["rng"]
+                or not row.get("native_issue") or proof.get("native_issue") != row["native_issue"]):
+            raise ContractConflict("Terminal evidence does not authorize this failed attempt")
+        # Check the original bytes at open, before any preparation for the
+        # replacement could repopulate a missing object with the same address.
+        roots = [_blob(row[k]) for k in ("key", "request", "inputs", "before", "rng", "terminal_evidence")]
+        roots.extend(_blob(item) for item in row["references"])
+        roots.append(_blob(row["native_issue"]["input"]))
+        self.data.collect_closure(tuple(roots))
+        self._terminal_rng(row)
+        self._approved_failed_attempt = attempt
+
+    def _failed_successor(self, original, row, approved):
+        child = key_for((original, "explicit-failed-retry/v1")).digest
+        saved = self._read("attempt", child)
+        recovery = {"policy": "recovery.retry_failed_attempt", "original_attempt": original,
+                    "original_status": "failed", "new_attempt": child}
+        if saved is None:
+            if not approved:
+                return original, row
+            saved = {**row, "status": "reserved", "result": None, "rng": None,
+                     "recovery": recovery, "budget_charge": 0}
+            for field in ("native_issue", "terminal_evidence", "error"):
+                saved.pop(field, None)
+            self._write("attempt", child, saved)
+        elif saved["binding"] != row["binding"] or saved.get("recovery") != recovery:
+            raise ContractConflict("Linked retry differs from the authorized request")
+        elif saved["status"] == "reserved" and not approved:
+            raise ContractConflict(f"Reserved retry requires approval of original attempt {original}")
+        return child, saved
 
     def recover_completed(self, named_round, operation, request, *, provenance):
         """One explicitly authorized replacement, using the existing call lifecycle."""
@@ -971,7 +1021,7 @@ class Runtime:
         ))
 
     def call_continuation(self, named_round, operation, request, *, work_id=None,
-                          _detached=None, _dispatch=True, _recovery=None):
+                          _detached=None, _dispatch=True, _recovery=None, _issue_scope=None):
         """Same durable begin/finalize lifecycle, suspended only by its live owner."""
         if self._work is None and _detached is None:
             raise RuntimeError("Runtime.call requires a bound work entry")
@@ -986,7 +1036,7 @@ class Runtime:
         with self._claim_slot(slot, f"{call_work_id}/{named_round}"):
             return (yield from self._call_owned_slot(
                 slot, call_work_id, named_round, operation, request, _detached, _dispatch,
-                _recovery,
+                _recovery, _issue_scope,
             ))
 
     @contextmanager
@@ -1004,7 +1054,7 @@ class Runtime:
                 self._active_slots.remove(slot)
 
     def _call_owned_slot(self, slot, call_work_id, named_round, operation, request,
-                         _detached, _dispatch, recovery):
+                         _detached, _dispatch, recovery, issue_scope):
         descriptor = operation.descriptor
         registered = self.operations.get(descriptor.alias)
         if registered is not operation or descriptor.alias not in self._declared:
@@ -1076,6 +1126,11 @@ class Runtime:
             elif replacement["binding"] != binding or replacement["recovery"] != recovery:
                 raise ContractConflict("Recovery attempt differs from its original request")
             slot, previous = recovery_slot, replacement
+        if recovery is None and previous and previous["status"] == "failed" and previous.get("terminal_evidence"):
+            approved = self._approved_failed_attempt == slot
+            if approved and issue_scope is None:
+                raise ContractConflict("This call cannot bind the approved native retry")
+            slot, previous = self._failed_successor(slot, previous, approved)
         if previous is not None:
             if previous["status"] == "completed":
                 try:
@@ -1143,11 +1198,13 @@ class Runtime:
         self._write("attempt", slot, previous)
         returned = False
         try:
-            continuation = getattr(operation, "invoke_continuation", None)
-            if continuation is None:
-                result = operation.invoke(prepared)
-            else:
-                result = yield from continuation(prepared)
+            scope = nullcontext() if issue_scope is None else issue_scope(self, slot, previous)
+            with scope:
+                continuation = getattr(operation, "invoke_continuation", None)
+                if continuation is None:
+                    result = operation.invoke(prepared)
+                else:
+                    result = yield from continuation(prepared)
             returned = True
             reference = self.data.put(result, descriptor.result_codec)
             self._validate_result(operation, prepared, result)
@@ -1185,6 +1242,11 @@ class Runtime:
                 # The durable issued record remains authoritative if terminal
                 # recording itself fails. Never certify the request as failed.
                 raise OutcomeUnknown(slot) from recording_error
+            if unknown and issue_scope is not None and previous.get("native_issue") and not returned:
+                # Only the native owner may turn an observed exception into
+                # a verified failure. A missing/late proof stays fenced.
+                if self._reconcile_owned(slot).status == "failed":
+                    raise RecordedFailure(f"Verified native failure at attempt {slot}: {error}") from error
             if unknown and isinstance(error, Exception):
                 raise OutcomeUnknown(slot) from error
             raise
@@ -1290,6 +1352,12 @@ class Runtime:
             raise KeyError(attempt)
         component = self.operations[row["component"]]
         resolver = getattr(component, "reconcile", None)
+        if row["status"] in ("completed", "failed") and row.get("terminal_evidence"):
+            reference = _blob(row["terminal_evidence"])
+            proof = self.data.get(reference, self._json)
+            if proof.get("binding") != row["binding"]:
+                raise ContractConflict("Stored terminal proof differs from the issued request")
+            return Reconciliation(attempt, row["status"], reference)
         if row["status"] not in ("issued", "unknown") or resolver is None:
             evidence = self.data.put({"attempt": attempt, "status": row["status"]}, self._json)
             status = row["status"] if row["status"] in ("completed", "failed") else "unknown"
@@ -1323,7 +1391,7 @@ class Runtime:
                 if self._is_memory_only():
                     self._track_slot_blobs(("attempt-rng", attempt), (receipt.before, receipt.after))
                 row.update(status=terminal.status, result=_blob_record(result), rng=_blob_record(rng),
-                           error=proof.get("error"))
+                           error=proof.get("error"), terminal_evidence=_blob_record(terminal.evidence))
                 self._write("attempt", attempt, row)
         return terminal
 
