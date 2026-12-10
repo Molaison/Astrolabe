@@ -27,6 +27,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 from installation.layered_runtime import (
     AF3_CORE_OVERRIDE,
+    canonical_layer_software,
     detect_overconstrained_specs,
     ensure_uv,
     load_core_pins,
@@ -529,7 +530,7 @@ def main(argv=None):
         print(str(exc), file=sys.stderr)
         code = 1
     else:
-        names = list(dict.fromkeys(args.tools or catalog["tools"]))
+        names = list(dict.fromkeys(canonical_layer_software(name) for name in (args.tools or catalog["tools"])))
         unknown = [name for name in names if name not in catalog["tools"]]
         if unknown:
             parser.error(f"unknown catalog tool(s): {', '.join(unknown)}; choose from {', '.join(catalog['tools'])}")

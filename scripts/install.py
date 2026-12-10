@@ -4167,23 +4167,21 @@ def _resolve_install_software(values: Iterable[str], *, layered: bool) -> tuple[
     tokens = tuple(token.strip().lower() for value in values for token in value.split(",") if token.strip())
     if not layered and "layered-all" in tokens:
         raise ValueError("layered-all requires --runner-backend layered-host.")
-    if layered and ("layered-all" in tokens or "all" in tokens):
-        from installation.layered_runtime import load_layered_catalog
+    if layered:
+        from installation.layered_runtime import canonical_layer_software, load_layered_catalog
 
-        catalog = load_layered_catalog(REPO_ROOT)
-        compatible = tuple(
-            name for name, spec in catalog.items()
-            if spec["classification"] in {"thin_layer", "base_v1_consolidated", "bundled_tool"}
-            and (name != "pyrosetta" or "all" in tokens)
-        )
-        layered_profiles = {"layered-all": compatible, "all": ("all", "proteinmpnn")}
-        tokens = tuple(name for token in tokens for name in layered_profiles.get(token, (token,)))
+        tokens = tuple(canonical_layer_software(token) for token in tokens)
+        if "layered-all" in tokens:
+            compatible = tuple(
+                name for name, spec in load_layered_catalog(REPO_ROOT).items()
+                if spec["classification"] in {"thin_layer", "base_v1_consolidated", "bundled_tool"}
+                and name != "pyrosetta"
+            )
+            tokens = tuple(name for token in tokens for name in (compatible if token == "layered-all" else (token,)))
     expanded = tuple(
         name for token in tokens for name in
         (SOFTWARE_PROFILES["protein"] if token == "protein" else (token,))
     )
-    if layered and "proteinmpnn" in expanded:
-        return (*resolve_software((*[name for name in expanded if name != "proteinmpnn"], "ligandmpnn")), "proteinmpnn")
     return resolve_software(expanded)
 
 

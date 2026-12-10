@@ -43,9 +43,6 @@ _LAYER_ALIASES = {
     "esm2-runtime": ("esmif", "Shared vendored ESM2 code; the ESM-IF input adds no wheels or weights."),
     "af3-turboab": ("alphafold3", "Use the AlphaFold 3 layer; TurboAb search FASTAs are separate assets."),
 }
-# ProteinMPNN uses the in-tree LigandMPNN runtime; it is an L0 name,
-# not a separate selectable install target in SOFTWARE.
-_L0_ONLY = frozenset({"proteinmpnn"})
 _ISOLATED_HOST = frozenset({"surfpro", "surfdesign", "rapidock"})
 _PLAN_GROUPS = (
     "base_v1_consolidated", "base_v1_thin_layers", "base_v2_thin_layers",
@@ -206,30 +203,33 @@ def _software_catalog():
     return SOFTWARE, resolve_software, selected_submodules
 
 
+def canonical_layer_software(name: str) -> str:
+    """Resolve installation-only synonyms; never rewrite a task's MPNN backend."""
+    return "ligandmpnn" if name == "proteinmpnn" else name
+
+
 def load_layered_catalog(repo_root: str | Path) -> dict[str, dict]:
     """Join install software with the validated L0 declarations and delivery policy."""
     software, resolve_software, selected_submodules = _software_catalog()
     directory, catalog = _repo_catalog(repo_root)
     bases, tools = catalog["bases"], catalog["tools"]
-    unregistered = tools.keys() - software.keys() - _L0_ONLY
+    unregistered = tools.keys() - software.keys()
     if unregistered:
         raise ValueError(f"Layer catalog tools missing from SOFTWARE: {', '.join(sorted(unregistered))}")
 
     entries = {}
-    for software_id in (*software, *(name for name in tools if name not in software)):
-        spec = software.get(software_id)
+    for software_id, spec in software.items():
         tool, alias_note = _LAYER_ALIASES.get(software_id, (software_id, ""))
         source = tools.get(tool)
-        guidance = spec.asset_source if spec else "Use the in-tree LigandMPNN runtime; no separate software install."
+        guidance = spec.asset_source
         entry = {
-            "active": spec is not None, "tool": tool, "assigned_base": None, "requirement_file": None,
+            "active": True, "tool": tool, "assigned_base": None, "requirement_file": None,
             "allowlisted_core_overrides": {}, "extra_index_urls": [], "guidance": guidance,
-            "submodules": list(selected_submodules(resolve_software((software_id,)))) if spec else [],
-            "requires": list(spec.requires) if spec else [],
+            "submodules": list(selected_submodules(resolve_software((software_id,)))),
+            "requires": list(spec.requires),
         }
-        if spec:
-            entry.update(asset_policy=spec.asset_policy, asset_urls=list(spec.asset_urls),
-                         license_id=spec.license_id, revision=spec.revision)
+        entry.update(asset_policy=spec.asset_policy, asset_urls=list(spec.asset_urls),
+                     license_id=spec.license_id, revision=spec.revision)
         if source is not None:
             requirement = source["requirement_file"]
             if alias_note and requirement is None:
@@ -274,9 +274,9 @@ def load_layered_catalog(repo_root: str | Path) -> dict[str, dict]:
                 "Optional in the shared base; include only with the required license acceptance."
                 if spec.license_id else "Provided by the shared base, not a Python thin layer."
             )
-        elif spec and (spec.asset_policy.startswith("manual") or spec.asset_policy in {
+        elif spec.asset_policy.startswith("manual") or spec.asset_policy in {
             "restricted-site", "licensed-build-download", "licensed-build-source",
-        }):
+        }:
             classification = "manual_or_site"
             entry["reason"] = guidance
         else:
@@ -298,8 +298,7 @@ def plan_layered_software(
             software_ids = (software_ids,)
         _, resolve_software, _ = _software_catalog()
         tokens = [token.strip().lower() for value in software_ids for token in value.split(",") if token.strip()]
-        install_ids = resolve_software(token for token in tokens if token not in _L0_ONLY)
-        selected = dict.fromkeys((*install_ids, *(token for token in tokens if token in _L0_ONLY)))
+        selected = resolve_software(canonical_layer_software(token) for token in tokens)
     groups: dict[str, dict[str, dict]] = {group: {} for group in _PLAN_GROUPS}
     for name in selected:
         entry = entries[name]
@@ -840,7 +839,7 @@ def main(argv=None) -> int:
     selection = plan.add_mutually_exclusive_group()
     selection.add_argument("--software", action="extend", nargs="+", metavar="ID",
                            help="software IDs or profiles, separated by spaces or commas")
-    selection.add_argument("--all", action="store_true", help="include every software and L0-only entry")
+    selection.add_argument("--all", action="store_true", help="include every registered software entry")
     plan.add_argument("--json", action="store_true", help="emit the full plan as JSON")
 
     write = commands.add_parser("write-base-manifest", help="record immutable base build inputs")

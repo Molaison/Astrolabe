@@ -264,7 +264,7 @@ astrolabe setup --runner-backend layered-host --profile layered-all \
   --env-default "GH_PROTON_POTTSMPNN_HBPLUS=$HBPLUS"
 ```
 
-`layered-all` selects 16 thin layers and the consolidated `base-v1`
+`layered-all` selects 15 distinct thin layers and the consolidated `base-v1`
 components, excluding PyRosetta. To install dependencies only, replace
 the asset options with `--skip-assets --allow-missing-af3`. This yields a
 partial receipt, not an inference-ready installation; the same explicit
@@ -273,6 +273,14 @@ selects PyRosetta (add `--accept-license pyrosetta-license`). It reports
 isolated/external entries such as `mol1`, `rf3`, `rfd3`, and `rfd4` and
 manual dependencies rather than installing them. An external-only selection
 fails if the required site runtime is missing.
+
+On `layered-host`, `--software proteinmpnn` is an installation alias for
+`--software ligandmpnn`. Either spelling, both together, or `--profile all`
+plans one `base-v1` layer at `ROOT/envs/ligandmpnn`. The plan lists the
+resolved software; its argv retains the original request. This does not change
+the task's `mpnn.backend`, checkpoint, or model type: ProteinMPNN and LigandMPNN
+share installation files, not model identity. Outside layered setup, select
+the registered software ID `ligandmpnn`.
 
 For the full catalog route:
 
