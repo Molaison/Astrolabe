@@ -8,7 +8,9 @@ import shutil
 import subprocess
 
 from astrolabe.utils.asset_download import sha256_file, validate_file
-from installation.asset_prefetch import HF_SNAPSHOT_FILE_SPECS, HF_SNAPSHOT_REPOS, HF_SNAPSHOT_REQUIRED_FILES
+from installation.asset_prefetch import (
+    HF_SNAPSHOT_FILE_SPECS, HF_SNAPSHOT_REPOS, HF_SNAPSHOT_REQUIRED_FILES, _write_json_atomic,
+)
 
 # Original, uncompressed Google parameters (repository qualification record).
 AF3_ORIGINAL = (1_146_811_260, "d5ae64bddf52099e4a855aed24dc83ecf87a7263f60c653faf72cf7fcfb5a372")
@@ -283,7 +285,6 @@ def publish_cached_af3_entry(root, repo, profile_path, image_identity):
 @contextmanager
 def deployment_receipt(root, plan):
     import json
-    from installation.locked_archives import write_json
     path = root / "assets/cached-release-install.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_file():
@@ -291,11 +292,11 @@ def deployment_receipt(root, plan):
         for key in ("software", "image", "model_files"):
             if previous.get(key) != plan.get(key):
                 raise ValueError(f"Different cached deployment already owns {root}; use a new root.")
-    write_json(path, dict(plan, status="installing"))
+    _write_json_atomic(path, dict(plan, status="installing"))
     try:
         yield
     except BaseException as error:
-        write_json(path, dict(plan, status="failed", error_type=type(error).__name__, error=str(error)))
+        _write_json_atomic(path, dict(plan, status="failed", error_type=type(error).__name__, error=str(error)))
         raise
 
 
@@ -305,7 +306,6 @@ def install_cached(args, repo, selected, common_assets):
     import json
     import os
     import sys
-    from installation import locked_archives
     from astrolabe.config.software_catalog import SOFTWARE, MODEL_LICENSE_URLS, af3_install_scope
 
     supported = {"alphafold3", "opendde-v2", "esmfold2"}
@@ -339,6 +339,9 @@ def install_cached(args, repo, selected, common_assets):
             "license_urls": {key: MODEL_LICENSE_URLS[key] for key in sorted(licenses | {"af3-terms"})},
             "source_checkouts": [], "cache": filesystem(cache), "root": filesystem(root), "image": args.sif,
             "model_download_bytes": 0, "inference_executed": False}
+    if models & {"opendde-v2", "esmfold2"}:
+        from installation import locked_archives
+
     plan["release_packages"] = {}
     for name, stage in (("esmfold2", "esmfold2-release-deps"), ("opendde-v2", "opendde-v2-deps")):
         if name in models:
@@ -432,7 +435,7 @@ def install_cached(args, repo, selected, common_assets):
             for command in probes:
                 subprocess.run([site["runner"], "-c", "import subprocess,sys; subprocess.run(sys.argv[1:],check=True)",
                                 *command], check=True, cwd=repo)
-            locked_archives.write_json(root / "assets/cached-release-install.json",
+            _write_json_atomic(root / "assets/cached-release-install.json",
                                        dict(plan, status="installed", release_receipts=release_files,
                                             runtime=str(root / "config/env/runtime_local.json"), entry=str(root / "bin/astrolabe")))
             return 0

@@ -13,18 +13,11 @@ from astrolabe.runtime.runtime_requirements import task_requirements
 from astrolabe.runtime.runtime_usage import (
     _used_evaluator_aliases, analyze_runtime_usage, selected_mutator_aliases,
 )
-from astrolabe.config.software_catalog import SOFTWARE, resolve_software, selected_host_envs, selected_submodules
+from astrolabe.config.software_catalog import (
+    IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE, SOFTWARE, resolve_software,
+    selected_host_envs, selected_submodules,
+)
 
-# Build features with concrete recipes. Names absent here either use a host
-# environment, explicit site resources, or source/checkpoints already in-tree.
-IMAGE_SOFTWARE = frozenset({
-    "alphafold3", "alphafold2", "protenix", "rhofold", "chai1", "boltz",
-    "esm2-runtime", "esm2", "esmif", "esmfold", "esm3", "ligandmpnn", "nampnn",
-    "dssp", "openbabel", "autodock-vina", "meeko", "hmmer", "usalign",
-    "pyrosetta", "ananas", "rosetta", "gemmi", "biotite",
-    "anarcii", "abnumber", "prody", "kalign", "cxx", "viennarna", "openmm",
-})
-LICENSED_IMAGE_SOFTWARE = frozenset({"pyrosetta", "ananas", "rosetta"})
 # Software aliases are case-insensitive just as the owning model factories are.
 _MODEL_SOFTWARE = {
     (backend.component, alias.lower()): backend.software

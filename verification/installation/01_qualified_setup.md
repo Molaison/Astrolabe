@@ -188,3 +188,51 @@ CLI 跑通（8.06 s）。Structset 表适配沿用原输入和 `AB.roi_distance`
   GPU 并发策略、科学评估方法或结构筛选定义。
 - 架构验收：CPython 3.12 `python3 scripts/validation/architecture_ratchet.py`；
   `git diff --check`。未运行/编写单元测试或哈希测试。
+
+## 补验：裸 shell 经父集成的 `--cached-site` 实装 AF3
+
+**结果：installed，exit 0，41.44 s。** 前文的 `ASTROLABE_PY` 是当时的环境记录，
+不是 AF3-only 缓存部署的必需条件。本次从 checkout 外用 `env -i` 清掉
+`ASTROLABE_PY`、`PYTHONPATH`、`CONDA_PREFIX`，禁用用户 site、pip index 和 uv 联网。
+脚本选中原先出错的 `/xcf26/zpzeng/.local/bin/python3.12` symlink（CPython 3.12.12），
+该解释器没有 standalone packaging、PyYAML、OmegaConf 或 Hydra。
+
+**实际命令**（f102；源码快照和新 root 保留，不要覆盖）：
+
+```bash
+R=/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-qualified-setup-1210
+D=$R/f102-bare-af3.T97woZy8
+cd /tmp/zpzeng
+env -i HOME="$HOME" USER="$USER" PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+  LANG=C.UTF-8 TMPDIR=/tmp/zpzeng PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+  PIP_NO_INDEX=1 UV_OFFLINE=1 "$D/checkout/scripts/astrolabe" setup \
+  --cached-site "$R/01_cached_site.json" --software alphafold3 --root "$D/root" \
+  --download-budget-bytes 0 --offline --no-activate-checkout
+```
+
+父方 `f5500912` 的只读 source export 加本次补丁用于验证确切短命令；
+site 参数解析和父方的 `package_metadata.py` 未改。在本包分支上使用等价的
+显式 `--runner-backend cached-host --sif … --apptainer-bin … --af3-weights … --download-cache …`
+也完成了裸 shell 新前缀安装。未写入父集成树、integrated-full 或 f102-short-af3。
+
+- **根因及修复（C6/G2/G3）**：按软件 ID 选择镜像时只需要静态软件集合，不需要执行
+  task planner 或装载 PROPKA 协议。镜像构建器和安装器改为读同一份静态软件目录；
+  任务 planner 保留原来的常量导出，实际选用 PROPKA 时仍走原协议。命名软件选择失败
+  不再转入任务组合的 CPU bootstrap。AF3-only 收据复用现有 stdlib 原子 JSON
+  写入器，不加载用于另外两个后端的 wheel resolver。这不是通过修补一个已损坏的 venv
+  来绕过错误，也没有改动真正的任务组合流程。
+- **行为验收（D1/D5/D7/F5/G1：PASS，仅 AF3 命名安装）**：需要 Bash、可用的
+  Python 3.11+ 标准库、可工作的站点 Apptainer 和宿主挂载工具、已核验的 SIF/
+  构建 sidecar、本地原始授权参数以及可写的 root/cache。镜像内仍必须通过原 import
+  和 `af3_explicit_core` Doctor。实测 Doctor `ok=2 missing=0 unresolved=0`；
+  新根 `bin/astrolabe run --help` 成功，已装 runner 实际导入 AF3 3.0.1/JAX
+  0.4.34，读到 1,146,811,260 B 的原始参数文件。不创建 `ROOT/envs/cpu`；
+  包体计量前后均为 90 次、4,206,036,640 B，本次增量 0 B，模型下载 0 B，
+  `accepted_licenses=[]`。SIF 身份仍为 `cbd77f51…62febd5c`。
+- **证据（B1/F1/F3/F4/G6）**：`$W/.qualify/bootstrap-bare/` 中的
+  `before-nested.log`、`before-outer.log`、`bootstrap-python.txt`、`final.patch`、
+  `final.log`、`final.time`、`installed-help.txt`、`installed-import.txt`、
+  `meter-{before,after}.json`、`ratchet.log`；以及 `$D/root/assets/{cached-af3-install,cached-release-install}.json`。
+  父方原始失败保留在 `/tmp/zpzeng/astrolabe-qualification.RxYrQH6C/short-af3-install.log`。
+  架构棘轮运行于非 ESM 的 CPython 3.12，exit 0，零回退，未修改 ceiling。
+  本次验收不含 GPU 推理、训练、性能比较或 ESMFold/OpenDDE 许可；不将先前的科学结果算作本次运行。

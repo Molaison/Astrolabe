@@ -12,6 +12,18 @@ from astrolabe.evaluators.af3_turboab_assets import RELEASE, RELEASE_URL
 from astrolabe.evaluators.rna_backend_catalog import RNA_BACKENDS
 
 
+# Build features with concrete recipes. Names absent here either use a host
+# environment, explicit site resources, or source/checkpoints already in-tree.
+IMAGE_SOFTWARE = frozenset({
+    "alphafold3", "alphafold2", "protenix", "rhofold", "chai1", "boltz",
+    "esm2-runtime", "esm2", "esmif", "esmfold", "esm3", "ligandmpnn", "nampnn",
+    "dssp", "openbabel", "autodock-vina", "meeko", "hmmer", "usalign",
+    "pyrosetta", "ananas", "rosetta", "gemmi", "biotite",
+    "anarcii", "abnumber", "prody", "kalign", "cxx", "viennarna", "openmm",
+})
+LICENSED_IMAGE_SOFTWARE = frozenset({"pyrosetta", "ananas", "rosetta"})
+
+
 # Each Biohub v3.5.1 checkpoint bundles its own ESMC backbone.
 ESMFOLD2_MODEL_REVISIONS = {
     "biohub/ESMFold2.1": "3d5aa4942daeadab5a45d5485193e59848a62100",
