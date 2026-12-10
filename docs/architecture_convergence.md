@@ -65,6 +65,26 @@ ESMFold2.1 `/tmp/zpzeng/worktrees/astrolabe-qualified-ef21-1210/outputs/ef21/14_
 OpenDDE2 `/tmp/zpzeng/worktrees/astrolabe-qualified-dde2-1210/.dde2/04_acceptance.md`.
 These cases do not address long inputs, multi-GPU scaling or saturation of all three models together.
 
+**OpenDDE v2 follow-up (accepted).** The staged owner in `6af59fee`
+separates CPU request binding, native prediction/device completion and output
+validation; its two-state AB/BA result above is not a speedup claim.
+`e13e6cd2` indexes the offsets of all 48,965 native CCD components rather
+than expanding the entire text dictionary at first use. Query/atom/bond,
+order, duplicate/override, missing-component and modified-source behavior
+were checked. Index size 9.13 MiB; no persistent copy of the dictionary.
+Fresh CPU open through the first chemistry queries: 5.72 → 1.01 s.
+
+For the CCD increment only (control `6af59fee`), same f102 GPU1 and eight-state
+input, native first infer phase fell **13.06 → 8.75 s** in forward order and
+**12.63 → 8.20 s** in reverse order. Eight delivered structures took
+58.79 → 53.47 s and 58.95 → 58.87 s respectively. Neither pair improved warm
+publication rate. Each arm delivered 8/8 with matching atom fields and 40
+scores; max coordinate difference 0 Å. Do not report the CPU CCD ratio as GPU
+throughput. Reproduce from `/tmp/zpzeng/worktrees/astrolabe-qualified-dde2-1210/.dde2/15_ccd_acceptance.md`,
+also `11_gpu1_acceptance.md` for the rejected IPC batching experiment and
+`10_cache_eligibility.md` for why native trunk caching was not enabled (missing
+dependency identity and different RNG consumption).
+
 ## Six-package architecture integration (2026-12-10)
 
 Base: local main `ae871673` (already contains the evaluator journal layout fix
