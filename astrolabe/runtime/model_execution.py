@@ -1814,6 +1814,13 @@ def _resident_model_endpoint(spec, identity, socket_path):
     return endpoint, broker
 
 
+def _require_shareable_pool_slot(lifecycle):
+    if lifecycle.get("request_local_rng") is not True:
+        raise ValueError("Shared resident pools require request_local_rng=True on every owner")
+    if lifecycle.get("device") != "cpu" or lifecycle.get("cpu_only_stages") is not True:
+        raise ValueError("Shared GPU endpoints require qualified physical device admission")
+
+
 def _resident_pool_endpoints(spec, identity, workers):
     """A v1 multi-slot entry pins each socket to one live model incarnation."""
     entry, broker = _resident_model_entry(spec, identity)
@@ -2312,8 +2319,7 @@ class NativeModelClient:
                     child.metadata = _shared_model_metadata(child.metadata, child.owner, spec, identity, None)
                     if child.pid != pid or lifecycle["model_id"] != model_id or lifecycle.get("state") not in {"ready", "busy"}:
                         raise ValueError("Resident endpoint PID/model_id/state differs from registry or is not ready")
-                    if lifecycle.get("device") != "cpu" or lifecycle.get("cpu_only_stages") is not True:
-                        raise ValueError("Shared GPU endpoints require qualified physical device admission")
+                    _require_shareable_pool_slot(lifecycle)
                     if lifecycle.get("resource_profile") != (child._resource_profile or {}):
                         raise ValueError("Resident resource profile differs from requested profile")
                     child._resident_model_id = model_id
@@ -2514,6 +2520,9 @@ class NativeModelClient:
         if self._closed:
             raise RuntimeError("Cannot publish a closed model client")
         children = self._pool_children or (self,)
+        if self._pool_children:
+            from astrolabe.runtime.evaluation import require_private_evaluator_owner
+            require_private_evaluator_owner(True)
         endpoints = []
         for child in children:
             owner = child.owner
@@ -2525,6 +2534,7 @@ class NativeModelClient:
             if len(children) == 1:
                 return {"backend": owner.spec.backend, "socket": str(path)}
             lifecycle = child.metadata["runtime_lifecycle"]
+            _require_shareable_pool_slot(lifecycle)
             endpoints.append({"socket": str(path), "pid": owner.pid, "model_id": lifecycle["model_id"]})
         return {"backend": self.owner.spec.backend, "endpoints": endpoints}
 
