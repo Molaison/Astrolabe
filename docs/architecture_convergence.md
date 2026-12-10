@@ -5710,3 +5710,24 @@ Integrated verification on clean detached `HEAD` (`8e5ba306`) inside Apptainer S
 
 - A/B/D：TMP15–ZBV 实例的 CLI 与 f102 真 GPU 检查覆盖整体配体、默认配置及适用模式。CLI `run --standalone ... --dry-run` 对 `mode=partial` 加此 selector 返回启动错误。既有固定配体请求在当前 worker 的 `validate` 入口得到 43 个固定重原子，最大偏差 0.00072 Å。真实 ZBV 结构的原生 `prepare` 对单独放开 `O2D` 的请求生成 42 个固定原子和一个可动原子。
 - C/E/F：RTX 3090 上从 Stage C step 0 父本调用 `uplift run astrolabe`，seed 40549987 的 60 步原生模型加载 40 个序列位点、43 个采样配体原子和 0 个固定原子。模型输入中 Cys13 SG 与 ZBV CAB 的单键及产物电荷通过检查。候选相对父本的配体 RMSD 在蛋白 Cα 拟合后为 8.27 Å，在单独拟合配体后为 2.69 Å。首次技术失败保留为同一任务下的重试。项目运行 `6f4d390112f647cdbfa88d520ff78780`，配置名 `TMP15-RF3Pocket.v1-rfd4-mobile-20274993`。`scripts/validation/architecture_ratchet.py` 通过。
+
+## 串行 beam 按父本轮换 mutator（2026-12-10）
+
+基线 a531bacc；搜索及父本恢复继续由 configured refinement / native refinement 拥有。
+详细语义见[独立提案](beam_refinement.md#独立提案)。f102 证据目录：
+`/tmp/zpzeng/astrolabe-cycle-cli-1796891092295`（profile 的位置为 GPCR rev37 inputs 下的 profiles/）。
+
+- A3/A6、B1/B3、D1/D2、F1/F3/F4、G1：PASS（CPU）。用 checkout 的
+  `./scripts/astrolabe run -t profiling_cpu_example -o <证据目录>/cpu-overlay.yaml`，
+  无 GPU 的 Astrolabe_a13_schema_runtime_20261118.sif 实际执行两个带不相交位点选择器的 MCMC alias；
+  12 个 slot，各改变两个位置。第二代两个父本交错执行，各自从 Left 重新开始。
+  未设 cycle 的 stack-overlay.yaml 对照中，两 alias 在同一步各改变一个位置。
+  CPU 运行的 01_evaluations.jsonl 记录各 slot，模型调用未被模拟为生产结果。
+- B4/C6/D7：三个原始 profile 各以 `./scripts/astrolabe run --standalone PROFILE --no-chdir --dry-run`
+  通过（GH_WEIGHT_AF3、GH_WEIGHT_LIGANDMPNN 指向本机权重）。不存在的 alias 和显式 bootstrap
+  各以 exit 2 拒绝。01_prepare.py 单独调用原生组件准备：三份均构造两个实际 mutator
+  及 ABC 输入；只将 TY3 资源路径换为 f102 对应输入，未启动模型。
+- F2/F5/F6/G6：CPU 搜索和架构检查可验；分支只交付给父 owner，
+  **全生产 preflight 在本基线 BLOCKED**：原始评分量 legacy_native_token_ipsae_min
+  需要另一个已存在的 971fa6a4。没有更换评分量或纳入该提交。
+  三个生产 trial 的 RFD4 / LigandMPNN / AF3 数值结果及 TY3 资源准入均未验证。

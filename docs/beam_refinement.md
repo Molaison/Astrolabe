@@ -45,3 +45,27 @@ raw、Score 与成员分别提交。完整 raw 可以恢复 CPU Score；已发�
 及模型初始化器的搜索恢复不在此入口的已支持范围。真实后端的数值、恢复和吞吐
 资格分别验收。合同和对应检查见
 [Evaluator 与 Score 执行合同](development/08_evaluator_score_execution.md)。
+
+## 独立提案
+
+串行 beam 可在已有 stage 的 alias 间轮换。同一父本的四个 slot 分别调用
+`rfd4, LigandMPNN, rfd4, LigandMPNN`；每次只消费该父本，而不是上一兄弟的结果：
+
+```yaml
+search:
+  algorithm: beam
+  execution: {mode: serial}
+  proposals_per_parent: 4
+  proposal_mutator_cycle: [rfd4, LigandMPNN]
+```
+
+cycle 列表必须非空，覆盖 `stages.default.mutators` 中的所有 alias，大小写一致。
+每个父本从索引 0 开始，按取模选择；每次选中的 mutator 单独使用 stage 的
+`mutation_num`。不能同时设置 stage weights、proposal batch 或 stack pre-update。
+不配置 cycle 时执行原有 stage 组合。既有候选去重和评估预算仍生效，
+四个提案位置不保证四次新预测。`01_evaluations.jsonl` 的 proposal 事件记录
+父本、slot 和所选 alias。
+
+RFD4 inverse folding 的 `sequence_only` 提案读父本评估的坐标；不得为 cycle
+指定 `bootstrap_structures`。RFD4 原生请求 seed 仍按 mutator seed、run seed
+及全局提案步号计算。相同父本的兄弟有不同步号，但不同 seed 不保证序列不同。

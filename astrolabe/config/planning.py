@@ -15,7 +15,7 @@ from omegaconf.errors import OmegaConfBaseException
 from astrolabe.config.component_config import merge_component_config
 from astrolabe.core.component_contracts import INFERENCE_FIELDS
 from astrolabe.config.configuration import (
-    SearchAlgorithm, selects_proposal_only, validate_execution_selection,
+    SearchAlgorithm, proposal_mutator_cycle, selects_proposal_only, validate_execution_selection,
 )
 from astrolabe.config.mutator_config import (
     MUTATOR_DEFAULTS, ProposalBatchConfig, effective_mutator_fields,
@@ -301,8 +301,14 @@ def _repeat_facts(cfg, repeat):
                        if independent else f"selects Mutators in order {mutators}")
         if settings is not None and settings.mode in {"stack", "sequential"}:
             composition += "; each later Mutator consumes the preceding edits"
+        cycle = proposal_mutator_cycle(cfg)
+        if cycle:
+            composition = (f"cycles independent single-Mutator proposals in order {', '.join(cycle)}, "
+                           "starting at slot 0 for each parent; each slot uses the full stage mutation budget")
+        else:
+            composition += f"; weights={_value(manager.current_mutator_weights)}"
         facts.append(PlanFact(f"stages.{name} / StageManager",
-                              f"{prefix} {composition}; weights={_value(manager.current_mutator_weights)}. "
+                              f"{prefix} {composition}. "
                               f"The mutation_num policy is {_value(manager._resolve_stage_mutation_value())}; "
                               "the eligible selected sites and realized sequence differences are unavailable until each proposal."))
         evaluator = manager.resolve_stage_evaluator(manager.execution_setting)

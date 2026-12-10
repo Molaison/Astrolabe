@@ -5,6 +5,7 @@ variants retain their existing scientific adapters.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from enum import Enum
 import json
 import math
@@ -199,6 +200,29 @@ def selects_repeat_design(cfg: Any) -> bool:
     return False
 
 
+def proposal_mutator_cycle(cfg: Any) -> tuple[str, ...]:
+    """Resolve the optional per-parent slot schedule, never a mutation stack."""
+    search = cfg.get("search") or {}
+    cycle = search.get("proposal_mutator_cycle")
+    if cycle is None:
+        return ()
+    field = "search.proposal_mutator_cycle"
+    if (search.get("algorithm") != "beam" or selects_repeat_design(cfg)
+            or (search.get("execution") or {}).get("mode", "serial") != "serial"):
+        raise ValueError(f"{field} requires serial configured beam refinement")
+    if (isinstance(cycle, str) or not isinstance(cycle, Sequence) or not cycle
+            or any(not isinstance(alias, str) or not alias.strip() for alias in cycle)):
+        raise ValueError(f"{field} must be a nonempty list of Mutator aliases")
+    stage = (cfg.get("stages") or {}).get("default") or {}
+    if set(cycle) != set(stage.get("mutators") or ()):
+        raise ValueError(f"{field} must cover exactly the aliases in stages.default.mutators")
+    mutator = cfg.get("mutator") or {}
+    if (stage.get("mutator_weights") is not None or mutator.get("proposal_batch") is not None
+            or mutator.get("stack_pre_update")):
+        raise ValueError(f"{field} cannot use mutator_weights, proposal_batch or stack_pre_update")
+    return tuple(cycle)
+
+
 def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
     """Validate trajectory/search routing before planning or model execution."""
 
@@ -206,6 +230,7 @@ def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
 
     validate_rejection_penalty(cfg)
     algorithm = selected_search_target(cfg)
+    proposal_mutator_cycle(cfg)
     if selects_repeat_design(cfg) and (
         algorithm not in (SearchAlgorithm.SEQUENTIAL, SearchAlgorithm.BEAM)
         or selects_proposal_only(cfg)

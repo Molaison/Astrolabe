@@ -1214,6 +1214,8 @@ def validate_startup_config(
                 errors.append(f"{path}: RFD4 requires inverse_folding for covalent_bonds and cannot represent cyclization")
             sequence_only = (options.get("generation") or {}).get("output_kind") == "sequence_only"
             if sequence_only:
+                if (raw.get("search") or {}).get("proposal_mutator_cycle") and options.get("bootstrap_structures") is not None:
+                    errors.append(f"{path}: proposal_mutator_cycle requires the evaluated parent, not bootstrap_structures")
                 if options.get("structure_source"):
                     errors.append(f"{path}: sequence_only cannot supply structure_source")
                 if options.get("max_fixed_atom_rmsd") is not None:
