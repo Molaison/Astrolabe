@@ -37,6 +37,23 @@ def command_words(argv):
     return []
 
 
+def _is_cached_host_setup(argv):
+    """A host provisioning request must not be sent to the runtime it sets up."""
+    words = command_words(argv)
+    if words[:1] != ["setup"]:
+        return False
+    for index, token in enumerate(words[1:], start=1):
+        if token in ("--command", "--"):
+            break  # remaining tokens belong to the inspected task
+        if token == "--cached-site" or token.startswith("--cached-site="):
+            return True
+        if token == "--runner-backend=cached-host":
+            return True
+        if token == "--runner-backend" and words[index + 1:index + 2] == ["cached-host"]:
+            return True
+    return False
+
+
 def runtime_profile(root, argv, env):
     if env.get("ASTROLABE_RUNTIME_ACTIVE") == "1":
         return None
@@ -297,6 +314,8 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
 
 
 def _dispatch_runtime(root, argv):
+    if _is_cached_host_setup(argv):
+        return
     profile = runtime_profile(root, argv, os.environ)
     if profile is not None:
         command, env = runtime_command(root, argv, profile)
@@ -340,7 +359,8 @@ def checkout_main(root, argv):
 
         python = configured_python
         if python is None:
-            python = resolve_default_astrolabe_python(root) or sys.executable
+            python = (sys.executable if _is_cached_host_setup(argv)
+                      else resolve_default_astrolabe_python(root) or sys.executable)
         if not _is_executable_interpreter(python):
             raise ValueError(
                 "Astrolabe interpreter must be an executable absolute path: "
