@@ -85,6 +85,41 @@ class MainchainTargetControls(unittest.TestCase):
 
 
 class FrozenParentRepairReplay(unittest.TestCase):
+    def test_keep_keeps_parent_precision_but_repack_writes_new_geometry(self):
+        from astrolabe.mutators.vdm_ligand_preview import write_ligand_preview
+        import tempfile
+        path = os.environ.get('ASTROLABE_POCKET_REPAIR_REPLAY')
+        if not path:
+            self.skipTest('Explicit frozen-parent replay configuration was not supplied')
+        config = json.loads(Path(path).read_text())
+        src = Path(json.loads(Path(config['diagnosis']).read_text())['structure'])
+        model, residues, seq = geometry.read_structure(src, 'A')
+        features = dict(receptor_chain='A', ligand_chain='B', ligand_ccd='ZBV',
+                        residue_positions={r.id[1]: i for i, r in enumerate(residues)},
+                        covalent_bonds=[(('A', 12, 'SG'), ('B', 0, 'CAB'))])
+        pos = 111
+        ser = residues[pos]
+        self.assertEqual(seq[pos], 'S')
+        names = ('CB', 'OG')
+        coords = np.array([ser[n].coord.copy() for n in names])
+        placement = dict(position=pos, residue_number=ser.id[1], to='S', repair_action='keep')
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'test.cif'
+            selected = [(placement, names, coords, None)]
+            write_ligand_preview(src, model, features, selected, seq, out)
+            _, copy, _ = geometry.read_structure(out, 'A')
+            for n in names:
+                np.testing.assert_array_equal(copy[pos][n].coord, ser[n].coord)
+                self.assertEqual(copy[pos][n].serial_number, ser[n].serial_number)
+            placement['to'] = 'A'
+            with self.assertRaisesRegex(ValueError, 'KEEP'):
+                write_ligand_preview(src, model, features, selected, seq, out)
+            placement.update(to='S', repair_action='repack')
+            coords[1, 0] += 0.1
+            write_ligand_preview(src, model, features, selected, seq, out)
+            _, copy, _ = geometry.read_structure(out, 'A')
+            np.testing.assert_allclose(copy[pos]['OG'].coord, coords[1], atol=0.00051)
+
     def test_real_depolarization_preserves_fixed_heavy_atoms_and_reports_delta(self):
         path=os.environ.get('ASTROLABE_POCKET_REPAIR_REPLAY')
         if not path:

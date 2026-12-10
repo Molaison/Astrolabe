@@ -153,6 +153,12 @@ def write_ligand_preview(source, parent, features, selected, sequence, output):
     for placement, names, coords, _ in selected:
         num, pos = placement["residue_number"], placement["position"]
         residue = by_position[pos]
+        if placement.get("repair_action") == "keep":
+            # A retained partner satisfies a graph edge. Re-emitting its side
+            # chain would round untouched coordinates and lose atom metadata.
+            if placement["to"] != seq1(residue.resname):
+                raise ValueError("KEEP placement cannot change amino-acid identity")
+            continue
         replace_preview_sidechain(residue, placement["to"], dict(zip(names, coords, strict=True)))
         grafts[str(num)] = residue
     if "".join(seq1(by_position[pos].resname) for pos in range(len(by_position))) != sequence:
