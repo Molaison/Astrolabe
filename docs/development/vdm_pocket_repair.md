@@ -26,6 +26,9 @@ pair library and the active custom ligand CCD. `placement_format: pdb` and
 `pocket_repairs: false` retain the earlier ligand-only intake. An empty selector
 never expands the mutation mask. The live stage budget counts changed sequence
 positions; KEEP and same-identity repacking consume no sequence edit.
+The local geometry separately permits at most four changed or repacked sites.
+KEEP retains the original coordinates and does not consume a geometry site;
+same-identity repacking does. Thus repacking cannot bypass the 3–4-site scope.
 
 Startup checks the selected modes and required native Designer capabilities
 before model dispatch. The two selector compatibility flags have the fixed
@@ -48,6 +51,11 @@ mmCIF connection table, and rejects malformed or inconsistent connections.
 
 Static CG indices are keyed by source metadata and atom correspondence, so a new
 parent can reuse them. A parent placement bank is still coordinate-dependent.
+The explicitly selected index cache also owns a `pairs` subdirectory for the
+validated protein-pair source and static arrays; the source library remains
+read-only. Parent collision caches store immutable placement contacts and pair
+geometry. Each combination still decides which old sidechains are removed;
+acceptance is never cached independently of the selected replacements.
 Manifest-mode parent identity also includes the actual mutation mask and excluded
 identities; repair mode adds the explicit CCD and pair-library reference.
 

@@ -104,6 +104,8 @@ class _LigandPool:
     build_seconds: float = 0.
     repair_graph: object = None
     repair_metadata: dict = field(default_factory=dict)
+    placement_contacts: dict = field(default_factory=dict)
+    pair_clashes: dict = field(default_factory=dict)
 
     @classmethod
     def build(cls, identity, features):
@@ -151,10 +153,13 @@ class _LigandPool:
         return cls(identity, path, model, None, atom_rows,
                    cKDTree([row[3] for row in atom_rows]), predecessors)
 
-    def clash(self, selected, ligand_chain):
-        targets = {placement["position"] for placement, _, _, _ in selected}
-        displaced = set()
-        for placement, names, coords, radii in selected:
+    def _contacts(self, row):
+        # Placements and this parent are immutable for the pool lifetime. Cache
+        # geometric contacts, not the decision about which old sites are removed.
+        placement, names, coords, radii = row
+        key = placement["placement_path"]
+        if key not in self.placement_contacts:
+            contacts = []
             pos, aa = placement["position"], placement["to"]
             neighbors_by_atom = self.tree.query_ball_point(coords, CLASH_SCALE * (radii + max(RADII.values())))
             for name, coord, radius, neighbors in zip(names, coords, radii, neighbors_by_atom):
@@ -163,21 +168,35 @@ class _LigandPool:
                     other_pos, atom, chain, other_coord, other_radius = self.environment[index]
                     if np.linalg.norm(coord - other_coord) >= CLASH_SCALE * (radius + other_radius):
                         continue
-                    if other_pos in targets and atom not in MAINCHAIN:
-                        if other_pos != pos:
-                            displaced.add((pos, other_pos))
-                        continue
-                    if other_pos == pos and atom in bonded:
+                    if other_pos == pos and (atom not in MAINCHAIN or atom in bonded):
                         continue
                     if (aa == "P" and name == "CD" and other_pos == pos - 1 and atom == "C"
                             and pos in self.peptide_predecessors):
                         continue
-                    return ("ligand_clash" if chain == ligand_chain else
-                            "backbone_clash" if other_pos is not None and atom in MAINCHAIN else
-                            "retained_atom_clash"), []
-        for (_, _, coords, radii), (_, _, other, other_radii) in combinations(selected, 2):
-            thresholds = CLASH_SCALE * (radii[:, None] + other_radii)
-            if np.any(np.linalg.norm(coords[:, None] - other, axis=-1) < thresholds):
+                    contacts.append((other_pos, atom, chain))
+            self.placement_contacts[key] = contacts
+        return self.placement_contacts[key]
+
+    def clash(self, selected, ligand_chain):
+        targets = {placement["position"] for placement, _, _, _ in selected}
+        displaced = set()
+        for row in selected:
+            pos = row[0]["position"]
+            for other_pos, atom, chain in self._contacts(row):
+                if other_pos in targets and atom not in MAINCHAIN:
+                    displaced.add((pos, other_pos))
+                    continue
+                return ("ligand_clash" if chain == ligand_chain else
+                        "backbone_clash" if other_pos is not None and atom in MAINCHAIN else
+                        "retained_atom_clash"), []
+        for first, second in combinations(selected, 2):
+            key = tuple(sorted((first[0]["placement_path"], second[0]["placement_path"])))
+            if key not in self.pair_clashes:
+                _, _, coords, radii = first
+                _, _, other, other_radii = second
+                thresholds = CLASH_SCALE * (radii[:, None] + other_radii)
+                self.pair_clashes[key] = bool(np.any(np.linalg.norm(coords[:, None] - other, axis=-1) < thresholds))
+            if self.pair_clashes[key]:
                 return "new_sidechain_clash", []
         return None, sorted(displaced)
 
@@ -517,7 +536,8 @@ class VdmLigandMutator(Mutator):
             pool, reused = self._geometry(features, identity)
             if self.pocket_repairs:
                 from astrolabe.mutators.vdm_ligand_repairs import repair_draw_factory
-                return repair_draw_factory(pool, features, self.pair_library_path, budget, reused=reused)
+                return repair_draw_factory(pool, features, self.pair_library_path, budget,
+                                           reused=reused, index_cache=self.index_cache / "pairs")
             sampler = WeightedSites(pool.placements, features["positions"].keys(), features["excluded_aas"])
             resources.callback(sampler.close)
             cap = min(budget, len(sampler.sites))

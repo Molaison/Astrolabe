@@ -18,6 +18,7 @@ from astrolabe.mutators.vdm_geometry import RADII, DEFAULTS
 
 
 MAX_GRAPH_VISITS = 8192
+MAX_REPAIR_SITES = 4
 
 
 @dataclass
@@ -39,6 +40,10 @@ class RepairGraph:
         self.rows = {}
         self.sites = {}
         self.compatibility = {}
+        self.target_sets = {}
+        self.voxel_sets = {}
+        self.edit_cost = {}
+        self.geometry_cost = {}
         self.scale = DEFAULTS["clash_radius_scale"]
         for node in nodes:
             identifier, pos = node["node_id"], node["position"]
@@ -72,6 +77,10 @@ class RepairGraph:
             self.nodes[identifier] = node
             self.rows[identifier] = (placement, names, coords, radii)
             self.sites.setdefault(pos, []).append(identifier)
+            self.target_sets[identifier] = frozenset(node.get("target_ids", ())) | frozenset(node.get("removed_target_ids", ()))
+            self.voxel_sets[identifier] = frozenset(node.get("geometry", {}).get("filled_voxel_ids", ()))
+            self.edit_cost[identifier] = int(aa != sequence[pos])
+            self.geometry_cost[identifier] = int(node["action"] != "keep")
         self.active = self._arc_consistent()
         self.targets = {}
         for identifier in sorted(self.active):
@@ -79,14 +88,14 @@ class RepairGraph:
                 self.targets.setdefault(target, []).append(identifier)
 
     def _targets(self, identifier):
-        node = self.nodes[identifier]
-        return set(node.get("target_ids", ())) | set(node.get("removed_target_ids", ()))
+        return self.target_sets[identifier]
 
     def _compatible(self, left, right):
         if left == right:
             return True
-        key = tuple(sorted((left, right)))
-        if key not in self.compatibility:
+        key = (left, right) if left < right else (right, left)
+        previous = self.compatibility.get(key)
+        if previous is None:
             a, b = self.rows[left], self.rows[right]
             compatible = a[0]["position"] != b[0]["position"]
             if compatible and len(a[2]) and len(b[2]):
@@ -94,7 +103,8 @@ class RepairGraph:
                 thresholds = self.scale * (a[3][:, None] + b[3])
                 compatible = not np.any(distance2 < thresholds ** 2)
             self.compatibility[key] = bool(compatible)
-        return self.compatibility[key]
+            return bool(compatible)
+        return previous
 
     def _site_support(self, site, active):
         return [key for key in sorted(self.sites.get(site, ())) if key in active
@@ -117,17 +127,22 @@ class RepairGraph:
             active -= unsupported
 
     def _edits(self, selected):
-        return sum(self.nodes[key]["residue_type"] != self.sequence[pos]
-                   for pos, key in selected.items())
+        return sum(self.edit_cost[key] for key in selected.values())
+
+    def _geometry_sites(self, selected):
+        return sum(self.geometry_cost[key] for key in selected.values())
 
     def _viable(self, candidates, selected, budget):
         result = []
+        edits = self._edits(selected)
+        geometry_sites = self._geometry_sites(selected)
         for key in sorted(set(candidates) & self.active):
             node = self.nodes[key]
             pos = node["position"]
             if pos in selected:
                 continue
-            if (self._edits(selected) + (node["residue_type"] != self.sequence[pos]) > budget
+            if (edits + self.edit_cost[key] > budget
+                    or geometry_sites + self.geometry_cost[key] > MAX_REPAIR_SITES
                     or not all(self._compatible(key, previous) for previous in selected.values())):
                 continue
             result.append(key)
@@ -191,33 +206,35 @@ class RepairGraph:
                     designed[pos] = self.nodes[identifier]["residue_type"]
                 designed = "".join(designed)
                 if designed != self.sequence and designed not in seen:
-                    rows = [self.rows[key] for key in selected.values()]
-                    reason, displaced = self.clash(rows, self.ligand_chain)
-                    if reason is None:
-                        rank = (len(covered), len(occupied_voxels), -len(selected))
-                        previous = terminal.get(designed)
-                        ordered = sorted(selected.values())
-                        if (previous is None or rank > previous[0]
-                                or (rank == previous[0] and ordered < previous[1])):
+                    rank = (len(covered), len(occupied_voxels), -len(selected))
+                    previous = terminal.get(designed)
+                    ordered = sorted(selected.values())
+                    if (previous is None or rank > previous[0]
+                            or (rank == previous[0] and ordered < previous[1])):
+                        rows = [self.rows[key] for key in selected.values()]
+                        reason, displaced = self.clash(rows, self.ligand_chain)
+                        if reason is None:
                             terminal[designed] = (rank, ordered, covered,
                                                   occupied_voxels, displaced)
+                        else:
+                            rejected[reason] += 1
                     else:
-                        rejected[reason] += 1
+                        rejected["geometry_ranked_below_valid_same_sequence"] += 1
                 elif designed in seen:
                     rejected["duplicate_sequence"] += 1
                 # Compose additional independent repairs up to the live budget.
-                if self._edits(selected) >= budget:
+                if self._geometry_sites(selected) >= MAX_REPAIR_SITES:
                     return
                 domain = self._viable(
-                    (key for key in self.active if self._targets(key) - covered
-                     or set(self.nodes[key].get("geometry", {}).get("filled_voxel_ids", ())) - occupied_voxels),
+                    (key for key in self.active if not self.target_sets[key].issubset(covered)
+                     or not self.voxel_sets[key].issubset(occupied_voxels)),
                     selected, budget)
             for identifier in self._weighted_order(domain, rng):
                 pos = self.nodes[identifier]["position"]
                 selected[pos] = identifier
-                voxels = self.nodes[identifier].get("geometry", {}).get("filled_voxel_ids", ())
+                voxels = self.voxel_sets[identifier]
                 expand(selected, goal, covered | self._targets(identifier),
-                       occupied_voxels | set(voxels))
+                       occupied_voxels | voxels)
                 del selected[pos]
                 if goal_limited:
                     break
@@ -250,6 +267,8 @@ class RepairGraph:
         telemetry = {
             "repair_nodes": len(self.nodes), "arc_consistent_nodes": len(self.active),
             "repair_graph_visits": visits, "repair_graph_limit": MAX_GRAPH_VISITS,
+            "geometry_sites": sum(self.geometry_cost[key] for key in identifiers),
+            "geometry_site_limit": MAX_REPAIR_SITES,
             "repair_graph_exhausted": not limited, "unique_supported_sequences": len(terminal),
             "target_ids_supported": sorted(covered), "rejected_draws": dict(rejected),
             "target_ids_with_feasible_sequences": sorted(set().union(*(value[2] for value in terminal.values()))),
@@ -258,6 +277,6 @@ class RepairGraph:
             "displaced_old_sidechain_contacts": [[a + 1, b + 1] for a, b in displaced],
             "selection_protocol": "target-support-forward-checking-v1",
             "native_motif_weight": "exp(sum of available Designer C_score); other nodes uniform",
-            "same_sequence_geometry_rule": "most supported targets, then fewest placed sites, within explored graph",
+            "same_sequence_geometry_rule": "most supported targets, then most occupied original void voxels, then fewest placed sites, within explored graph",
         }
         return RepairChoice(designed, selected, telemetry)

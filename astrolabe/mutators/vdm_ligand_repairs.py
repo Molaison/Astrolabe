@@ -30,7 +30,7 @@ def _ligand_placements(bank):
             yield dict(placement=placement, atom_names=names, coordinates=coords)
 
 
-def prepare_repair_graph(pool, features, library_path):
+def prepare_repair_graph(pool, features, library_path, *, index_cache=None):
     if pool.repair_graph is not None:
         return pool.repair_graph
     from astrolabe.mutators.pocket_repairs import build_repair_nodes
@@ -45,6 +45,7 @@ def prepare_repair_graph(pool, features, library_path):
         mutable_positions=sorted(features["positions"].values()), diagnosis=diagnosis,
         library_path=library_path, protected_positions=sorted({pos for pos, _ in features["covalent_receptor_atoms"]}),
         ligand_placements=_ligand_placements(pool.placements), max_candidates=None,
+        index_cache=index_cache,
     )
     nodes = [node for node in inventory["nodes"]
              if node["residue_type"] not in features["excluded_aas"]
@@ -62,8 +63,8 @@ def prepare_repair_graph(pool, features, library_path):
     return pool.repair_graph
 
 
-def repair_draw_factory(pool, features, library_path, budget, *, reused):
-    graph = prepare_repair_graph(pool, features, library_path)
+def repair_draw_factory(pool, features, library_path, budget, *, reused, index_cache=None):
+    graph = prepare_repair_graph(pool, features, library_path, index_cache=index_cache)
     # Speculative reservations stay on this worker until controller dispatch.
     seen = set(pool.seen) | set(features.get("batch_reservations") or ())
 

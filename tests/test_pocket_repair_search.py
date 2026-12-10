@@ -21,6 +21,17 @@ def graph(nodes, sequence="GGG", clash=None):
 
 
 class RepairGraphControls(unittest.TestCase):
+    def test_same_identity_repacks_cannot_exceed_four_geometry_sites(self):
+        nodes = [node('repack'+str(i), i, old='A', new='A', action='repack',
+                      targets=['cavity:net_filling']) for i in range(5)]
+        nodes += [node('edit', 5, targets=['repair'])]
+        for i, record in enumerate(nodes):
+            record['geometry']['filled_voxel_ids'] = [i]
+        choice = graph(nodes, sequence='AAAAAG').draw(3, budget=1, seen=set())
+        self.assertEqual(choice.sequence, 'AAAAAA')
+        self.assertEqual(choice.telemetry['geometry_sites'], 4)
+        self.assertEqual(len(choice.selected), 4)
+
     def test_bounded_work_retains_candidates_for_different_targets(self):
         nodes = [node('a'+str(i), i, targets=['one']) for i in range(2)]
         nodes += [node('b'+str(i), i+2, targets=['two']) for i in range(2)]
