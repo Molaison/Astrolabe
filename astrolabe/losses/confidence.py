@@ -20,7 +20,7 @@ from astrolabe.losses.base import (
     resolve_loss_runtime_context,
     scoped_score_observations,
 )
-from astrolabe.losses.sample_confidence import selected_sample_confidence
+from astrolabe.losses.sample_confidence import mean_sample_scores, selected_sample_confidence
 from astrolabe.losses.utils import pae_residue_aggregation
 from astrolabe.selectors.spec import SAMPLE
 
@@ -989,16 +989,59 @@ def ipsae(eval_result, chain_a, chain_b, pae_cutoff: float = 10.0):
     return scores
 
 
+def _native_token_ipsae_min(sample, state, chain_a, chain_b, cutoff):
+    """Score both directions on the original PAE axes, filtering reference rows only."""
+    pae_metrics = [m for m in sample.metrics if m.name == "pae" and len(m.axes) == 2]
+    masks = [m for m in sample.metrics if m.name == "reference_frame_mask"]
+    if len(pae_metrics) != 1 or len(masks) != 1:
+        raise ValueError("native-token ipSAE requires one native PAE and its reference frame mask")
+    pae, mask = pae_metrics[0], masks[0]
+    axis = pae.axes[0]
+    if axis.kind != "token" or not axis.labels or pae.axes[1] != axis or mask.axes != (axis,):
+        raise ValueError("native-token ipSAE requires matching labelled PAE and frame axes")
+    chains = np.array([label.chain_id for label in axis.labels])
+    frames = np.asarray(mask.values)
+    matrix = np.asarray(pae.values) * confidence_scale("pae", pae.unit)
+    if (frames.dtype.kind != "b" or frames.shape != chains.shape
+            or matrix.shape != (len(chains), len(chains))):
+        raise ValueError("native-token ipSAE requires one frame flag per PAE token")
+    left, right = _resolve_chain_pair_ids(state, chain_a=chain_a, chain_b=chain_b)
+    values = []
+    for a in left:
+        for b in right:
+            if a == b:
+                continue
+            for reference, partner in ((a, b), (b, a)):
+                rows = np.flatnonzero((chains == reference) & frames)
+                columns = np.flatnonzero(chains == partner)
+                if not rows.size or not columns.size:
+                    raise ValueError(f"native-token ipSAE undefined for {reference} to {partner}")
+                values.append(_ipsae_directional(matrix, chain_a_idx=rows, chain_b_idx=columns,
+                                                 pae_cutoff=cutoff))
+    if not values:
+        raise ValueError(f"native-token ipSAE has no selected chain pairs for {state}")
+    return min(values)
+
+
 @loss_registry.register(
     name="ipsae_min",
     description="Minimum directional ipSAE across all selected chain pairs",
     required_params=["chain_a", "chain_b"],
-    optional_params=["pae_cutoff"],
+    optional_params=["pae_cutoff", "pae_level"],
     supports_oligomer_specific=True,
     result_scope="object", unit="unitless",
 )
-def ipsae_min(eval_result, chain_a, chain_b, pae_cutoff: float = 10.0):
+def ipsae_min(eval_result, chain_a, chain_b, pae_cutoff: float = 10.0, pae_level="residue"):
     """Take the minimum of both directions and every selected chain pair."""
+    if pae_level == "native_token":
+        return mean_sample_scores(
+            eval_result, "ipsae_min", protomers=resolve_loss_runtime_context().protomers,
+            measure=lambda sample, context, evidence: _native_token_ipsae_min(
+                sample, evidence.input.oligomer, chain_a, chain_b, pae_cutoff,
+            ),
+        )
+    if pae_level != "residue":
+        raise ValueError("ipsae_min pae_level must be residue or native_token")
     scores = {}
     for oligo_name in eval_result.names:
         mats = _resolve_residue_level_pae_matrices(eval_result, oligo_name=oligo_name)
