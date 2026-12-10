@@ -1,0 +1,6 @@
+--- a/src/alphafold3/model/network/diffusion_head.py
++++ b/src/alphafold3/model/network/diffusion_head.py
+@@ -360,3 +360,2 @@
+   noise_levels = noise_schedule(jnp.linspace(0, 1, config.steps + 1))
+-  jax.debug.print("{noise_levels}", noise_levels=noise_levels)
+   key, noise_key = jax.random.split(key)

@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from collections import ChainMap
 from contextlib import contextmanager
+from copy import copy
+from importlib.metadata import version
+import os
 from typing import Any
 
 from astrolabe.core.folding_input import (
@@ -31,7 +34,18 @@ def request_ccd(user_ccd: str | None):
     from alphafold3.constants import chemical_components
     from alphafold3.cpp import cif_dict
 
-    ccd = chemical_components.Ccd()
+    reuse = os.environ.get("ASTROLABE_AF3_REUSE_BUILTIN_CCD", "0")
+    if reuse == "0":
+        ccd = chemical_components.Ccd()
+    elif reuse == "1":
+        installed = version("alphafold3")
+        if installed != "3.0.0":
+            raise ValueError(f"ASTROLABE_AF3_REUSE_BUILTIN_CCD=1 requires AF3 3.0.0, found {installed}")
+        # Share only the built-in mapping. Never rebind the native cached
+        # wrapper's _dict when applying a request-private CCD overlay below.
+        ccd = copy(chemical_components.cached_ccd())
+    else:
+        raise ValueError("ASTROLABE_AF3_REUSE_BUILTIN_CCD must be 0 or 1")
     if user_ccd is None:
         return ccd
     if not user_ccd:

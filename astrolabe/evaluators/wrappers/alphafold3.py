@@ -227,6 +227,10 @@ class ModelRunner:
 
     def run_model(self, device_features, rng_key):
         """Dispatch the cached JIT model; returned arrays may still be in flight."""
+        from astrolabe.profiling import active_session_directory, event
+
+        if active_session_directory() is not None:
+            event("inference.af3_forward_key", words=np.asarray(jax.random.key_data(rng_key)).tolist())
         if self._resident_executables is not None:
             from astrolabe.evaluators.inference_service import mark
             leaves, tree = jax.tree_util.tree_flatten((rng_key, device_features))
