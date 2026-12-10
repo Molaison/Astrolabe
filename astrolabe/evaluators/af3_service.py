@@ -155,7 +155,8 @@ def load_runner(config):
     mark("model_load_start", device=str(runner._device),
          jax_version=jax.__version__, jaxlib_version=jaxlib.__version__,
          gpu_plugin_module=getattr(sys.modules.get("jax_plugins.xla_cuda12"), "__file__", None),
-         cache_dir=str(getattr(config, "jax_compilation_cache_dir", None)))
+         cache_dir=str(getattr(config, "jax_compilation_cache_dir", None)),
+         effective_cache_dir=jax.config.jax_compilation_cache_dir)
     runner.model_params
     runner._model
     if resident:

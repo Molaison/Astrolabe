@@ -1,5 +1,7 @@
 # AF3 native CCD preparation — f102, 2026-12-10
 
+**Historical first-round measurement (753ba036).** This was an empty-cache diagnostic, not the production-cache comparison. The [second round](02_af3_native_cache_qualification.md) restores the original CCD default and restricts reuse to explicit AF3 3.0.0 opt-in.
+
 **Accepted scope: host preparation only.** On native AF3 3.0.0, the adapter
 previously decoded the built-in chemical component dictionary on every folding
 state. Use the installation's cached constructor and shallow-copy its wrapper
