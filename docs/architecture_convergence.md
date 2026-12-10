@@ -63,8 +63,9 @@ consumes that permission. With the two Dummy aliases on `A=ACDE`, seed 71,
 count/dispatch_count=2, limits 2 and 3 each completed three assessments,
 six member calls, objective 0.55 and no journal observation errors. With E2
 failing on a real filesystem operation, the E1-only objective continued and
-all three E2 failures were observable. A batched ESMFold1 group was rejected
-at startup (exit 2): this input-preparation path has no native model qualification.
+all three E2 failures were observable. At that integration snapshot the batched ESMFold1 group was rejected
+at startup (exit 2). The narrower later single-slot qualification below does
+not enable the multi-slot preparation path.
 No throughput or GPU equivalence claim follows from the CPU run.
 
 Reproduce from the integrated checkout in the existing f102 a13 SIF
@@ -128,6 +129,34 @@ flag and changed the cached total from 70.1695 to 0. No lossy substitute was
 integrated. Evidence: `/tmp/zpzeng/arch-storage-native-1210-oD1iME/04_handoff.txt`.
 The registered historical fixture path was missing; this is a reconstruction
 of its contract, not the original run or proof of the next Decision.
+
+**Final native group slot.** Commit `4ec6412e` admits a single staged
+ordinary unordered MCMC substitution with two required ESMFold1 sources,
+count=dispatch_count=1, prefetch=false. New independent Uplift run
+`9eb90b549684466bb06fd31a6fa99d61` delivered its only attempt on
+f102 GPU1, 23,500 MiB no-wait. Root ACDE and child VCDE (seed 71) made
+four member forwards; the objective was constant zero, not an optimization.
+The two child invocation IDs join to a single formal candidate, input, request
+and slot. Offline verification on the integration tree read the public
+delivery manifest via `verification/evaluator_unification/03_read_staged_group.py STATUS.json`;
+output `/tmp/zpzeng/arch-remaining-evidence-1210/integrated-native-slot-cold.json`.
+[Input](../verification/evaluator_unification/02_esmfold1_staged_slot.yaml)
+and [exact commands and gates](../verification/evaluator_unification/01_group_scalar_acceptance.md).
+This run took 125.09 s from registration to delivery. It is not an A/B:
+no claim of increased throughput, eager multi-slot native preparation,
+native group cold resume, cross-model equivalence or multi-GPU scaling.
+Older unresolved native attempt IDs were not retried or reclassified.
+
+**Gate roll-up (per-entry, not blanket platform certification).** A1–A3/A5/A6,
+B1–B5, C1–C3/C6/C7, D1/D2/D5–D7, E1–E3/E5/E7/E8, F1–F6 and G1–G6
+have entry-specific receipts and limitations in the per-package records above.
+A4, C4, E4/E6/E9: N/A to these changes (no new joint generator, compiler
+optimization or scientific ranking/replication study). D4: existing CPU
+config and full installation *plan* exercised; no missing scientific settings
+were inferred. C5 and the multi-GPU part of D3: unverified, no like-for-like
+native scaling or speed experiment. C7 live Pose, D5 full matched GPU base
+and unqualified evaluator/resource combinations remain blocked or guarded
+as specified; passing narrower rows does not close them.
 
 ## Configured refinement retention, Beam refill and evaluator handles (2026-12-10)
 
