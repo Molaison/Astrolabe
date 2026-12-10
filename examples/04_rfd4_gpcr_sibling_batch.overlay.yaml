@@ -1,0 +1,12 @@
+# Overlay on an ABC GPCR case: A = receptor, B = ligand, C = fixed G protein.
+# The AF3 evaluator and LigandMPNN continue to see ABC.
+search:
+  proposal_mutator_cycle: [rfd4, LigandMPNN]
+mutator:
+  mutator_terms:
+    rfd4:
+      generation:
+        mode: inverse_folding
+        output_kind: sequence_only
+        exclude_chains: [C]
+        batch_size: 2

@@ -2879,6 +2879,12 @@ def _run_configured_refinement_locked(
                         from astrolabe.core.mutation_budget import current_mutation_count, proposal_allocation
 
                         selected = [mutators.value[mutator_aliases.index(alias)]]
+                        sibling_slots = [i for i in range(search.proposals_per_parent)
+                                         if search.mutator_for_slot(i) == alias]
+                        runtime_config["sibling_proposal"] = {
+                            "generation": generation, "parent_id": parent_id,
+                            "ordinal": sibling_slots.index(proposal_index), "count": len(sibling_slots),
+                        }
                         allocation = proposal_allocation(alias, current_mutation_count())
                     with allocation:
                         yield from execute_mutation_continuation(

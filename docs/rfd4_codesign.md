@@ -486,3 +486,29 @@ System 的长度许可显式参与身份；默认仍拒绝变长。逻辑 occurr
 映射及输出序列。若设置氨基酸排除且包含 motif，排除在生成后的非 motif 位置验收；
 不覆盖受保护 motif 的原始身份。软坐标条件、完整插入映射或更高目标分数均不能代替
 肽键、配体化学几何和整体折叠检查。
+
+### GPCR: omit the fixed G protein and batch sibling proposals
+
+Apply `examples/04_rfd4_gpcr_sibling_batch.overlay.yaml` on the three-arm ABC case.
+Keep `assembly: ABC`, binder A, targets B/C and the AF3/LigandMPNN stage unchanged.
+`generation.exclude_chains: [C]` verifies the full accepted parent, then omits
+the trailing fixed protein partner from RFD4 coordinates and sequence assignments.
+It does not modify the parent CIF. Ligand B remains conditioned; never omit a
+designed chain, a ligand, or a covalently linked partner.
+
+`generation.batch_size: 2` is a maximum number of **RFD4 siblings**, not the
+number of AF3 evaluations, the number of released sites, or the beam width.
+For four alternating slots, one Proteina call processes two independently
+prepared inputs from one parent in a native batch of two. Each input has its
+own sequence mask and stable planning seed. Native sampling uses a shared RNG
+stream seeded by the first member; batch results are not seed-equivalent to
+separate singleton calls. Short final groups use their actual width.
+The cached sibling is consumed only at its assigned slot. Another parent never
+uses it. Early beam termination can leave a generated sibling unevaluated.
+The existing search still owns duplicate rejection and the evaluation limit.
+
+The default remains all chains and singleton requests. Batching is opt-in for
+serial beam proposal cycles with fixed-ligand, noncovalent sequence-only inverse
+folding. The per-member manifest records the parent, native batch seed, sample
+index, size, group identity, condition plan and observed model batch width.
+Memory depends on token count and batch size; no silent OOM fallback or retry.
