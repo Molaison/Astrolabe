@@ -5792,3 +5792,32 @@ Integrated verification on clean detached `HEAD` (`8e5ba306`) inside Apptainer S
 - **B1/C1/C2/C3/D3/D6/D7/G1/G2/G4 — PASS**。真实入口 `uplift run astrolabe` 以 `--backend local --jobs 1 --devices 0 --gpu-admission shared --gpu-admission-wait no-wait --task-memory-mib 23500 --model-lifetime batch` 运行。证据目录中的 `final.yaml`、`hosts.json`、`runtime.json` 和 `final-uplift` 分别对应 `--input`、`--config`、`--astrolabe-runtime-config` 和 `--output`。基线改用 `baseline.yaml`、`baseline-hosts.json`、`baseline-uplift`。最终两次提案记录同一进程 4023071、同一实例 `9457ddd497a94fdc9a146bf456a007ab`、请求序号 1 和 2，第二次采样前后所有权重均在 `cuda:0`。批次结束时确认该 PID 已退出。
 - **A3/C5/E1/E2/E3/E5/E8/G6 — PASS**（限表中两个提案）。`python3 01_compare.py` 按 seed 配对，核对请求、设备和生成坐标。全 mutator 时间取两组 `info.log` 的 `duration_ms`。原生时间只覆盖 `run_generation`。两个常驻样本均保留共价单键，43 个固定配体重原子的 RMSD 均为 0.00048 Å。与基线按原子名匹配的坐标未拟合 RMSD 分别为 0.01391 Å（2032 个原子）、0.01382 Å（2020 个原子）。该配置的 `torch_deterministic` 为 false。第二个 seed 在一个允许设计的位点得到不同序列。
 - **F1/F2/F3/F4/F5/F6/G3 — PASS**。既有架构检查的 evaluator journal 路径重复声明改为取 `PersistenceLayout.trajectory_root`；结果路径沿用原值。`python3.11 scripts/validation/architecture_ratchet.py` 与 `git diff --check` 通过。测试范围为同一 CLI 的串行单卡 repeat；独立作业间共享、多 GPU 和 TY3 耗时未测。
+
+## RFD4 常驻 mutator 与原生采样的耗时差（2026-12-10）
+
+`TMP15-RF3Pocket.v1` 使用上节相同的 f102 RTX 3090、固定 ZBV、40 个动态设计位点、原生权重、60 步和 bf16-mixed。基线是已经支持 GPU 常驻的 `ae871673`。两组都从空的 RFD4 结果缓存开始。通过 `uplift run astrolabe` 各提交一个串行 repeat 批次，基线 2 次，本次 3 次。
+
+| seed | 基线完整 mutator（秒） | 本次完整 mutator（秒） | 本次原生采样（秒） | 本次完整 worker（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| 40549987，首个请求 | 133.05 | 114.49 | 72.49 | 77.30 |
+| 40549988，热请求 | 58.95 | 29.81 | 23.70 | 25.47 |
+| 40549989，热请求 | — | 29.89 | 23.83 | 25.58 |
+
+同一热 seed 的基线原生采样为 23.23 秒，完整 mutator 与采样的差从 35.72 秒降为 6.11 秒。旧版冻结和计算提案时多次构造完整后端指纹，CPU 核验多次重新导入 Proteina/Torch，repeat 之间还会重新读取权重内容。现在冻结记录只携带绑定完整指纹的摘要，派发前一次检查同时核验冻结记录与当前资产。原生包清单发生变化时重新枚举文件名，每次核验仍逐文件读取状态。CPU worker 每次重新解析配置，连续兼容的 repeat 共用该进程。
+
+两个热请求的 worker 准备和校验合计分别占 1.77、1.75 秒。派发前和生成后的身份核验合计分别占 2.00、2.02 秒。剩余约 2.3 秒包含冻结输入、运行时通信和发布产物，本次没有将这几项单独计时。首个请求还包含环境初始化、模型启动和首次权重读取。
+
+3 个样本使用同一 GPU worker（PID `404858`，请求序号 1 至 3）。两个共有 seed 的完整科学请求、原生配置、权重、设备和 21,286 个依赖文件的身份均与基线相同。3 个产物均保留 Cys13 SG–ZBV CAB 单键和 43 个固定配体重原子，固定原子对齐 RMSD 均为 0.000483 Å。
+
+基线 Uplift run `3cbf4278c99640739b6e9745fdbdfdce`，本次 `f12e974007e74167b84e392db5e57fb0`。复现配置位于 f102 的 `/tmp/zpzeng/r4gap-vae84t6t`。在该目录运行：
+
+```bash
+uplift run astrolabe --hosts local --backend local --jobs 1 --devices 0 \
+  --gpu-admission shared --gpu-admission-wait no-wait --task-memory-mib 23500 \
+  --model-lifetime batch --config hosts.json --astrolabe-runtime-config runtime.json \
+  --input layout.yaml --output layout-uplift
+python3 02_measure.py /tmp/zpzeng/r4res-n8hsqety/final-uplift layout-uplift
+python3 03_compare.py /tmp/zpzeng/r4res-n8hsqety/final-uplift layout-uplift
+```
+
+已完成批次的计时可直接执行后两条读取。重新测量新生成的耗时时，选用新的输出目录和空的 `cache_dir`。

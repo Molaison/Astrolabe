@@ -69,6 +69,10 @@ seqs:
 
 每个实际生成样本的 `rfd4.backend.json` 在 `native_run.resident` 中保存 `pid`、`model_instance`、`request_number` 及采样前后的权重设备。`sampling_seconds` 计量原生 `run_generation`，mutator 完整耗时取 `logs/info.log` 中 `component=mutator alias=rfd4` 的 `duration_ms`。命中磁盘缓存时，manifest 中保留的是首次生成的信息。
 
+`native_run.resident.worker_seconds` 覆盖 worker 处理整个提案的时间。`native_run.identity_check_seconds.before` 和 `after` 分别记录派发前、生成后核验模型与运行环境所用的秒数。普通提案还会在冻结输入时绑定当时的后端指纹。完整指纹保存在样本 manifest 中，冻结记录引用其 SHA-256，恢复时也可读取旧版内嵌的完整指纹。
+
+批次内复用 CPU 配置进程，每次核验仍在原生环境中解析 Hydra 配置并重新发现已安装的分发包。安装清单相同可以复用其中的文件名，每次重新读取依赖文件状态。模型权重和源文件的设备号、inode、大小、mtime 或 ctime 变化会触发重新计算内容摘要。上述行为由 mutator 自动处理。
+
 ### 固定骨架反向折叠
 
 在有已接受复合物的 case 上叠加 [tmp15 游离 BLA 示例](../examples/01_rfd4_inverse_folding.overlay.yaml)。

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 import fcntl
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -13,6 +14,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 
 from astrolabe.core.generation import NativeGenerator
 from astrolabe.mutators.rfd4_types import GeneratedStructure, GenerationRequest, ResidueRef
@@ -27,12 +29,29 @@ def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
+def fingerprint_digest(identity):
+    return hashlib.sha256(_json(identity)).hexdigest()
+
+
 def _sha(path):
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _file_stamp(path):
+    info = os.stat(path)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@lru_cache(maxsize=2048)
+def _checked_digest(path, stamp):
+    digest = _sha(path)
+    if _file_stamp(path) != stamp:
+        raise RuntimeError(f"Scientific asset changed while hashing: {path}")
+    return digest
 
 
 def _cpu_request(python_bin, source_dir, operation, payload, *, env, timeout=1800):
@@ -160,7 +179,10 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         self._client = None
         self._client_identity = None
         self._release_client = None
-        self._digests = {}
+        self._config_client = None
+        self._config_key = None
+        self._layout = None
+        self._release_config = None
         self._mutex = threading.RLock()
 
     @property
@@ -196,33 +218,58 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                             env=env, timeout=self.request_timeout)
 
     def _identity_file(self, path):
-        path = Path(path)
-        stat = path.stat()
-        stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-        old = self._digests.get(str(path))
-        if old is None or old[0] != stamp:
-            digest = _sha(path)
-            after = path.stat()
-            after_stamp = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-            if after_stamp != stamp:
-                raise RuntimeError(f"Scientific asset changed while hashing: {path}")
-            self._digests[str(path)] = (stamp, digest)
-        return self._digests[str(path)][1]
+        return _checked_digest(str(path), _file_stamp(path))
+
+    def _resolved_config(self, identity):
+        from astrolabe.runtime.model_daemon import DaemonSpec, OwnedModelDaemon
+        from astrolabe.runtime.model_execution import acquire_repeat_client, register_model_owner
+
+        # Astrolabe updates the trajectory seed and broker socket between repeats.
+        # Expose both to native interpolation on each request. All other environment
+        # changes invalidate imported modules, as do changes to scientific assets.
+        env = {**self._env(), "CUDA_VISIBLE_DEVICES": ""}
+        process_env = {**os.environ, **env}
+        repeat_env = {name: process_env.pop(name, None)
+                      for name in ("PYTHONHASHSEED", "ASTROLABE_RESOURCE_SOCKET")}
+        key = (hashlib.sha256(_json(identity)).digest(),
+               hashlib.sha256(_json(process_env)).digest(), self.request_timeout)
+        if self._config_key != key:
+            self._close_config()
+            spec = DaemonSpec("rfd4_config", "astrolabe.mutators.wrappers.rfd4_worker:create_config_handler",
+                              {"sys_path": identity["environment"]["sys_path"]},
+                              python_bin=self.python_bin, cwd=str(self.source_dir), env=env)
+
+            def create():
+                return OwnedModelDaemon(spec, startup_timeout=self.request_timeout,
+                                        request_timeout=self.request_timeout)
+
+            self._config_client, self._release_config = acquire_repeat_client("rfd4_config", key, create)
+            self._config_key = key
+            register_model_owner(self)
+        return self._config_client.request({"source_dir": str(self.source_dir),
+                                            "model_dir": str(self.model_dir), "generation": self.generation,
+                                            "repeat_env": repeat_env})
+
+    def _close_config(self):
+        if self._config_client is not None:
+            if self._release_config is None:
+                self._config_client.shutdown()
+            else:
+                self._release_config()
+            self._config_client = self._config_key = self._release_config = None
 
     def fingerprint(self):
         """Resolve actual assets and CPU-only environment identity before Runtime caching."""
         with self._mutex:
-            probe = self._cpu("identity", {"source_dir": str(self.source_dir),
-                                           "model_dir": str(self.model_dir),
-                                           "generation": self.generation})
-            dependency_files = probe.pop("dependency_files")
-            dependencies = {}
-            for path in dependency_files:
-                stat = Path(path).stat()
-                dependencies[path] = [stat.st_dev, stat.st_ino, stat.st_size,
-                                      stat.st_mtime_ns, stat.st_ctime_ns]
-            dependency_records = {path: self._identity_file(path) for path in dependency_files
-                                  if Path(path).name in {"METADATA", "RECORD", "direct_url.json"}}
+            from astrolabe.mutators.wrappers.rfd4_worker import dependency_stamps
+
+            layout = self._cpu("layout", {"known_layout": self._layout["key"] if self._layout else None})
+            if "paths" in layout:
+                self._layout = layout
+            probe = dict(layout["environment"], distributions=self._layout["distributions"])
+            dependencies = dependency_stamps(self._layout["paths"], layout["skip_missing"])
+            dependency_records = {path: self._identity_file(path) for path in dependencies
+                                  if os.path.basename(path) in {"METADATA", "RECORD", "direct_url.json"}}
             source = {}
             for root in (self.source_dir / "src", self.source_dir / "configs"):
                 for path in sorted(root.rglob("*")):
@@ -252,7 +299,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                 device["inventory"] = "unavailable"
             revision = subprocess.run(["git", "-C", str(self.source_dir), "rev-parse", "HEAD"],
                                       capture_output=True, text=True, timeout=15)
-            return {"protocol": _PROTOCOL, "backend": "native", "device": device,
+            identity = {"protocol": _PROTOCOL, "backend": "native", "device": device,
                     "source_revision": revision.stdout.strip() if revision.returncode == 0 else None,
                     "source_dir": str(self.source_dir), "source": source,
                     "model_dir": str(self.model_dir), "model": model,
@@ -264,6 +311,9 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                     "max_fixed_atom_rmsd_angstrom": self.max_fixed_atom_rmsd,
                     "fixed_atom_gate": "record_only" if self.max_fixed_atom_rmsd is None else "aligned_rmsd",
                     "structure_status": self.structure_status}
+
+            probe["effective_config"] = self._resolved_config(identity)
+            return identity
 
     def _request(self, request):
         if type(request.seed) is not int or not 0 <= request.seed < 2**32:
@@ -422,9 +472,18 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         register_model_owner(self)
 
     def _generate_native(self, request: GenerationRequest) -> GeneratedStructure:
+        return self.generate_bound(request, None)
+
+    def generate_bound(self, request: GenerationRequest, expected_digest: str | None) -> GeneratedStructure:
+        """Compare a frozen proposal against the same live preflight used for dispatch."""
         record, source = self._request(request)
         with self._mutex:
+            check_start = time.monotonic()
             identity = self.fingerprint()
+            identity_digest = fingerprint_digest(identity)
+            if expected_digest is not None and identity_digest != expected_digest:
+                raise ValueError("RFD4 assets changed after proposal preparation")
+            before_seconds = time.monotonic() - check_start
             record["model_assets"] = identity["model"]
             digest = hashlib.sha256(_json({"request": record, "fingerprint": identity})).hexdigest()
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -436,7 +495,6 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                 staging = Path(tempfile.mkdtemp(prefix=f".{digest}.", dir=self.cache_dir))
                 (staging / record["source_file"]).write_bytes(source)
                 (staging / "request.json").write_bytes(_json(record))
-                identity_digest = hashlib.sha256(_json(identity)).hexdigest()
                 if self._client is not None and self._client_identity != identity_digest:
                     raise RuntimeError("RFD4 assets changed under a resident model; shut it down before reuse")
                 if self._client is None:
@@ -445,8 +503,12 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                                                "max_fixed_atom_rmsd": self.max_fixed_atom_rmsd})
                 _check_inverse_run(record, identity, result["provenance"])
                 validation = result["validation"]
+                check_start = time.monotonic()
                 if self.fingerprint() != identity:
                     raise RuntimeError("Scientific assets changed during native generation")
+                result["provenance"]["identity_check_seconds"] = {
+                    "before": before_seconds, "after": time.monotonic() - check_start,
+                }
                 checksums = {name: _sha(staging / name) for name in
                              (record["source_file"], "request.json", "annotated_input.cif", "generated.cif")}
                 manifest = {"request_digest": digest, "request": record, "fingerprint": identity,
@@ -492,6 +554,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
 
     def shutdown(self):
         with self._mutex:
+            self._close_config()
             if self._client is not None:
                 if self._release_client is None:
                     self._client.shutdown()
