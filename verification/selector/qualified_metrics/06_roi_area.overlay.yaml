@@ -1,0 +1,29 @@
+# For container_smoke only: import the prepared 1AAR protein coordinates at step zero.
+steps: 1
+enable_pyrosetta: false
+skip_complex_poses: true
+types: {A: p, B: p}
+seqs:
+  A: MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG
+  B: ${seqs.A}
+evaluator:
+  enabled_aliases: [coordinates]
+  evaluator_terms:
+    coordinates:
+      _type: generated_structure
+      initial_structures: {AB: "${oc.env:ASTROLABE_DIUBIQUITIN_PDB}"}
+loss:
+  loss_terms:
+    roi_distance:
+      _type: protein_ca_centroid_distance
+      left: {identity: complex, expression: 'positions("2-5", chain="A")'}
+      right: {identity: complex, expression: 'positions("20-25", chain="B")'}
+    area:
+      _type: biotite_interface_delta_sasa
+      chain_a: A
+      chain_b: B
+stages:
+  default:
+    evaluator: coordinates
+    oligo: [AB]
+    weighted_score_expression: roi_distance

@@ -352,12 +352,16 @@ class CoordinateAnalysis:
             values[site] = values.get(site, 0.0) + float(area)
         return MappingProxyType(values)
 
+    def residue_delta_sasa(self, source, partner):
+        """Isolated source minus the same sites in the two-chain assembly (square angstroms)."""
+        unbound = self.sasa((source,))
+        bound = self.sasa((source, partner))
+        return ((site, area - bound[site]) for site, area in unbound.items())
+
     def buried_interface(self, left, right, *, side, cutoff):
         sites = set()
         for source, partner in self._interface_pairs(left, right, side):
-            unbound = self.sasa((source,))
-            bound = self.sasa((source, partner))
-            sites.update(site for site, area in unbound.items() if area - bound[site] > cutoff)
+            sites.update(site for site, delta in self.residue_delta_sasa(source, partner) if delta > cutoff)
         return sites
 
     def _prepare_energy_pose(self, name, chain_ids, labels):

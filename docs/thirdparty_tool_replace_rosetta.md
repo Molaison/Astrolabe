@@ -32,7 +32,7 @@
 | CDR、interface_energy、rosetta_interface_energy、hipae_interface、pair_score | ANARCII/AbNumber 编号协议、TMol 指定项已有独立选择；本轮未重测，既有证据见下节。TMol 未加权跨链项 ≠ ref2015 重打包 ΔG。后三个消费已发布证据/数组，读回不等于产生了 Rosetta 能量；FoldX 未接入。 |
 | `sse`、long_helix_core / long_loop / long_loop_terminal、legacy_* | 显式历史选区仍可走 Pose。Rosetta DSSP 的 H 在整份 1AAR 上选 33 个位置；不是切出链 A 后跑 mkdssp 的同一输入。保留旧 CDR、界面、surface、B-factor、ligand_contact 适配器，不通过统改别名迁移历史条件。 |
 | surface_high_sap、buried_unsat / legacy_buried_unsat、ligand_unsat、cavity_neighbor | 原生 SAP 本例选 15/152；SAP 失败或没有有限的表面位点值不再以氨基酸疏水性或零补齐。显式/默认 `method='filter'` 失败不改算埋藏极性代理；六残基实跑返回空集。原生后端未声明的 buried_unsat 拒绝。历史显式 auto/代理策略仍有不同定义；cavity 的 Holes、PackStat 和配体未满足极性原子的邻居也不是同一个可迁移量。本轮未触发原生 SAP/BUNS 外部程序失败分支。 |
-| 整链几何、Ligand occupancy / aligned distance、回转半径、RMSD | 新 Loss 读 Gemmi 单模型的完整声明链集，每残基一个无替代构象的标准蛋白 Cα，以两个组的**残基数**加权取中心，单位 Å，不做质量加权、不补原子。新 Loss 不接受水/配体/缺 Cα，也不接受 left/right 局部选区。Pose 的非 Cα 残基则取所有 Pose 原子的中心。已有单链 CA Rg、几何占据、Bio.PDB/Kabsch/USalign 可读文件；全原子 Rg、BindCraft 的重原子 RMSD/对齐与文件 CA RMSD 不等价。[原生 RMSD 定义](https://github.com/RosettaCommons/rosetta/blob/main/source/src/core/simple_metrics/metrics/RMSDMetric.hh)。 |
+| 整链几何、Ligand occupancy / aligned distance、回转半径、RMSD | 新 Loss 读 Gemmi 单模型的完整声明链集，每残基一个无替代构象的标准蛋白 Cα，以两个组的**残基数**加权取中心，单位 Å，不做质量加权、不补原子。此版（27386387）不接受水/配体/缺 Cα；left/right 后续扩展见[本页增补](#roi-sasa-qualification)。Pose 的非 Cα 残基则取所有 Pose 原子的中心。已有单链 CA Rg、几何占据、Bio.PDB/Kabsch/USalign 可读文件；全原子 Rg、BindCraft 的重原子 RMSD/对齐与文件 CA RMSD 不等价。[原生 RMSD 定义](https://github.com/RosettaCommons/rosetta/blob/main/source/src/core/simple_metrics/metrics/RMSDMetric.hh)。 |
 | `interaction.py`、`interface_holes.py`、BindCraft、RFD4 feedback | SC/CMS 与其归一化、hotspot/chain/ligand SASA 与 all-Ala 变换、界面氢键/BUNS/Holes、IAM 的 dG/dSASA/能量、物理组合分、SAP、局部配对 EnergyGraph 与极性满足均保留原后端。Biotite 的面积或 TMol 的单项不能直接替代。BindCraft 接触组成/nres、DSSP、target CA RMSD 另有坐标入口，不应因为同文件而强加 IAM。此次未配对这些能量或重打包。 |
 | pH 网络、端点、晶体场景 | pH 质子化/重打包、氢键深度、rotamer、电静力差、网络与释放分项有方法特定前处理。`ph_binding_endpoint` 按 metric 分到 Rosetta/fa_elec、Proton 或 Wyman；不能因为注册名在依赖表里就说每个分支都算 ref2015。`rosetta_crystal_metric` 只读上游晶体 evaluator 的原生证据。未替换/未实跑。 |
 | `evaluators/per_residue_scores.py` → Mutator/搜索 | 现成 pLDDT/existing 不新算 Pose；注册的 SASA/侧链/埋藏差、SAP、BUNS、Holes、PackStat、HB 数、短程能量、未满足极性数读取 Pose。不能把独立 Selector 的布尔掩码作为这些连续分项。未给未运行的原生 Score 发分。 |
@@ -55,7 +55,7 @@
 
 ### DSSP：有效的原生分数与方法失败分开
 
-在 1AAR 链 A，显式 Biotite 的 **DsspApp 调用 mkdssp 4.5.7** 得到 H 分数 15/76；PATH 仅发现同一个真实二进制时，旧 `-i/-o` 参数失败，主线却用 Biotite **几何估计**交付了 10/76。候选在该错误下仍调用同一二进制的 adapter，得到 15/76；不再将几何估计记为 DSSP。对 CA-only 样例没有原生 assignment，保留失败。`min_dssp_fractions` 对本结构另遇到 DSSP 的 P 类型，主线 KeyError，候选明确拒绝：其历史三类表没有 P。**若要支持此 Loss，请决定 P 计入 helix 还是 other**；改变此归类会改变比例和 gate，未自行决定。[DSSP 4 的 polyproline 定义](https://github.com/PDB-REDO/dssp)。
+在 1AAR 链 A，显式 Biotite 的 **DsspApp 调用 mkdssp 4.5.7** 得到 H 分数 15/76；PATH 仅发现同一个真实二进制时，旧 `-i/-o` 参数失败，主线却用 Biotite **几何估计**交付了 10/76。候选在该错误下仍调用同一二进制的 adapter，得到 15/76；不再将几何估计记为 DSSP。对 CA-only 样例没有原生 assignment，保留失败。`min_dssp_fractions` 对本结构另遇到 DSSP 的 P 类型，主线 KeyError，候选明确拒绝：其历史三类表没有 P。在原始提交 `261b240c:astrolabe/losses/structure.py:293–302,372–386,863–878`，一般 SSE 的 catch-all 和这个 Loss 的显式映射表是两个入口。未找到专门将 P 纳入后者的历史验收；维持其不可用语义，不借另一入口的定义换算 gate。[DSSP 4 的 polyproline 定义](https://github.com/PDB-REDO/dssp)。
 
 ### CPU 配对：从坐标入口到 Loss 和位点结果，不是完整搜索吞吐
 
@@ -134,3 +134,78 @@ ANARCII 沿用适配器的 CPU 单线程 speed 模式。TMol 沿用 CPU、`no_op
 **环境和适用范围。** 2026-12-01 在共享 f102（Xeon Silver 4210R，20 个逻辑 CPU）使用现有 `rfd4-proteina` Python 3.12.12、Gemmi 0.7.5、PyTorch 2.14.1+cu126 的 CPU 路径。进程固定在 CPU 5，PyTorch 实测 intra/inter-op 均为 1 线程；未占用 GPU 或排队。主基准进程起止的整机 1 分钟负载为 5.62–8.03；首对冷启动是较慢的观测（ANARCII 13.2 s、TMol 31.9 s），均保留在统计中。没有独占机器或隔离文件缓存，不能从本次记录确定慢首轮的成因。本基准不估计其他结构大小、CDR 协议、其他 TMol 分项、多样本并发或整条设计流程的吞吐，也未比较 Rosetta、FoldX 或改变后端默认值。
 
 **复核入口。** 证据目录：`/xcf26/zpzeng/.local/state/astrolabe/selector-backend-benchmark-20261201.nhF7F7`。从 `REPLAY.md` 重跑；`primary/*.json` 保存逐进程、逐调用耗时与完整选区，`trace/*.json` 保存分段计时和 A 链连续分项值，`summary.json` 汇总；`inputs.txt`、`environment.txt` 记录输入对照和运行环境。
+
+<a id="roi-sasa-qualification"></a>
+## 增补｜找回的替代决策，以及此次真正扩到 Loss 的定义
+
+**对 posefree owner：不要取消 `protomer_shape_complementarity`、CMS、原生 BUNS、Holes 的 Pose 依赖。** 下列既有选择已按原始交付核对，不以工具名称近似推断等价。另一包报告的 22/35 个需 Pose 的 benchmark、其中 12 个 SC blocker，以及 15 个 Pose 版全原子 Rg 的 paper 配置，是该包的工作流口径。**本次消除其中的 SC blocker 为 0**；未将全原子 Rg 换成 CA Rg，也没有据此更改这些预设。
+
+### 第三方方法：原决策、实现与证据等级
+
+| 方法与量 | 已选默认 / 显式备选；实际交付 |
+|---|---|
+| Gemmi、SciPy，坐标/B-factor 和距离（Å） | `3136734f` 接入 occurrence-aware Selector；`selectors/leaves.py:162,237` 与 `structure.py` 的距离内核。不需要先读 Pose。历史 Rosetta B-factor 侧翼与普通 CA 原子阈值不是一回事。`09_selector.md:258–265` 的原验收：1BRS 4 Å 接触为 16+14 位，和同坐标穷举一致，而与 >10 Å² 埋藏 SASA 仅重合 27 位。 |
+| Biotite，孤立链 SASA / 双链 ΔSASA（Å²） | 同一 `3136734f` 的 `surface` / `interface(mode='buried_sasa')` 叶子。默认表面是孤立链 ≥20 Å²；旧 LayerSelector 显式 `backend='rosetta'`。本轮把**相同面积内核**扩到 object Loss（下节）。不是 SC、CMS 或重排 ΔG。FreeSASA、Arpeggia、protein-interface、Voronota-LT 是 `ed11e0d6:docs/thirdparty_tool_replace_rosetta.md:5–11` 的比较对象，不是已交付的同值后端。 |
+| TMol，指定残基对能量分项 | `3136734f` 的 `selectors/interface_energy.py:17–58` 和 `leaves.py:223`。标准蛋白 CPU、未加权跨链项，不重打包，不标 kcal/mol；默认只在调用 `interface_energy(...)` 时使用。旧 `rosetta_interface_energy` 读取已发布数组作 top-k；FoldX 的链组能量不能顶替逐位项。`09_selector.md:262–263` 记录 `fa_ljrep`/ `fa_elec` 各选 12/4 位。 |
+| ANARCII / AbNumber，抗体编号和 CDR 位点 | `3136734f` 的 `selectors/antibody.py:26` 与 `leaves.py:330`。ANARCII 默认、显式协议；同一历史样例 IMGT/Chothia/Kabat 为 37/32/41 位。AbNumber 是可选 adapter，不把原报告未实跑的 North 当已验；历史 Rosetta CDR 单列。ANARCI、IMGT DomainGapAlign、SAbR 只是候选。 |
+| HOLE，孔壁/瓶颈位置与半径（Å） | `311e7b59` 膜区入口，`2a071b2b` 将扫描绑定到当前坐标。原版 HOLE 2.2.005 的扫描、半径表、配准、同一 scan 上的别名对照在 `09_selector.md:267–302`；不是 Rosetta packing/Holes。Beads `Astrolabe-izo.65` 收口在 `5ad3be2`；`Astrolabe-izo.73` 验的是旧 Rosetta 也读同一份绑定坐标，不是移除 Pose。 |
+| SC，Lawrence–Colman 表面形状相关量（无量纲） | 真正获验收的是**原生 Rosetta 分子表面 + SciPy cKDTree**，不是独立第三方全量替代。slot 39 的 [publish/README.md:28–43](/xcf26/zpzeng/practice_arena/224_astrolabe_architecture_handoff/publish/001_execution_architecture/01_shared_contracts/39_score_kernel_optimization/README.md) 和 [analysis/02_acceptance.json](/xcf26/zpzeng/practice_arena/224_astrolabe_architecture_handoff/analysis/001_execution_architecture/01_shared_contracts/39_score_kernel_optimization/02_acceptance.json) 记录 19 份真实输入一致，13 份配对输入、52 次定时调用，热 Score 4.710→2.095 s。集成提交 `c2eea23a`；现 `losses/interaction.py:1956–1995,2500–2547`、`shape_complementarity.py:18–87,175`。隔离两蛋白链，jump 1，Rosetta LJ 半径、非 quick；仅对核验过的 build/fold tree 使用空间搜索，其他情况保留原 filter。 |
+| 独立 CCP4 `sc` | **找到了讨论，未找到产品 adapter、冻结半径映射或等价验收。** slot 39 [inputs/01_alternatives.md:39–53](/xcf26/zpzeng/practice_arena/224_astrolabe_architecture_handoff/inputs/001_execution_architecture/01_shared_contracts/39_score_kernel_optimization/01_alternatives.md) 明确评估过它。[CCP4 原始说明](https://www.ccp4.ac.uk/html/sc.html)的 `SCRADII` 默认 `$CLIBD/sc_radii.lib`；原子半径、probe 或界面原子集合不同，不能直接比较 Sc。f102 当前 PATH、已登记环境、模块/conda 名和本包 a13 SIF 的 PATH、常见安装位置、dpkg 均未定位到 CCP4 `sc`。没有独立二进制/半径表的运行对照或本任务安装授权；不推断其他主机或任何许可状态。 |
+| CMS，距离加权接触分子表面（Å²）；CMS_norm 无量纲 | `interaction.py:1998–2037,2608–2670,2693–2731` 调用 Rosetta `ContactMolecularSurfaceFilter`，保留两侧选择、顺序、默认 distance_weight=0.5 和 use_rosetta_radii=true。`norm` 用原映射（默认 400→0.8）；`config/benchmark_multidomain_binder_v1.yaml:84–99,141–142` 实际消费该项。旧 [结构评分验收](../verification/selector/structural-metrics/README.md)第 04 组分别记录 CMS 全范围/ROI 537.003662/255.525070 Å² 与 BindCraft dSASA 2174.25/1417.85 Å²。**未找到批准用 CCP4 Sc、Voronota 接触面积或 Biotite ΔSASA 替代 CMS 的记录。** |
+| BUNS / SAP / cavity / Holes，计数、能量或 packing 各自独立 | slot 39 采用同一原生 BUNS 配置直接构造，保留 bound/separated 两次、重原子 donor/acceptor、probe 与截断；明确排除以 TMol hbond/lj/lk_ball 替代。Holes 原生 dec15 全 Pose 与局部原子计分不同，没有接受通用 packing 近似。`09_selector.md:95–96` 及 `protein_quality.py`：SASA+HBPLUS/Reduce/Probe、Arpeggia SAP、pyKVFinder 空腔是研究候选；Proton 特征流程使用 HBPLUS 不是 Selector BUNS 的验收。 |
+
+**原始资料去重。** `62cc8fe8` 是有效配置后端解析与环境交接（`docs/architecture_convergence.md:2369–2404`），不是数值验收。`2d5c117f` 的 Astrolabe 05 基准基线为 `86c4f76`：[原始 REPLAY 与 summary 所在目录](/xcf26/zpzeng/.local/state/astrolabe/selector-backend-benchmark-20261201.nhF7F7/REPLAY.md) 本次仍可读；新 context 的 TMol 约 1.07 s，复用 context 约 1.21 ms，未测完整搜索或 Rosetta 对照。早期两项 `/tmp/astrolabe-selector-context.Hk7TXD/{public-select.json,cdr-schemes.log}` 当前节点不可读，引用的是版本化验收文档。arena 224 的 slot 54 [交付说明](/xcf26/zpzeng/practice_arena/224_astrolabe_architecture_handoff/publish/001_execution_architecture/01_shared_contracts/54_heavy_score_mutator_profiling/README.md) 保留 SC/BUNS/Holes，比较调度，不是方法替代；arena Beads 库在本节点只读挂载，未获取其 live 状态。Git 项目 Beads `Astrolabe-8pm.5.3/.5.4`、`zi2.5` 是 identity/复用资格审计。
+
+通过项目记忆索引定位到 [12/04 Codex 审计原摘要](/xcf26/zpzeng/.codex/memories/rollout_summaries/2026-12-04T02-59-30-mmL5-astrolabe_selector_rosetta_replacement_gap_audit.md)（`7aa2924`；13、27–36 行）：只读、部分完成、无新科学验收。Claude 的本项目会话 `78d39d6d-42c3-41a4-814f-fb5aa56be580` 第 784 行、`fce1d4fd-af8f-4806-a3b4-a55f9df88183` 第 262 行命中**环境/安装**交接；在检查的本项目可见消息中未找到 CCP4 等价或 CMS 阈值迁移的批准。以上只回读报告/记录，没有重跑历史生物样例。
+
+### 本轮固定输入、真实路径和反例
+
+- **Cα 质心距**：在 [Loss](../astrolabe/losses/structure.py) 给 `protein_ca_centroid_distance` 增加 `left/right`。两个选择器同时指定、取同一坐标版本的非空标准蛋白残基，物理链组须不相交；可省略 `buried_protomer`，若提供则左侧必须属于它。按**残基数**取平均后计算欧氏距离，单位 Å，不按链平均。两侧位置用 (物理链、作者编号、插入码、残基名) 映射；独立物理 identity 与共享 identity 不能混搭。没有选区时保留单链对其余链。老 `com_distance` 完整保留。坐标路径本身不要求 PyRosetta；若显式在 ROI 中使用历史 Rosetta 叶子，该叶子的依赖仍然存在。
+- **独立面积 Loss**：`biotite_interface_delta_sasa(chain_a,chain_b)` 的两个参数是不同的实际蛋白链 ID，不是链序号。对指定链对报告 **SASA(A)+SASA(B)−SASA(A:B)**，双侧合计（Å²），不除二；排除其他链，固定构象，不加氢/补原子/重打包。复用原 Selector 的重原子表、Gemmi 元素半径、1.4 Å probe、512 个 Fibonacci 点和 [Biotite Shrake–Rupley 实现](https://www.biotite-python.org/latest/apidoc/biotite.structure.sasa.html)；Loss 不设阈值、不把缺失置零。直接在 Biotite 1.5.0 对相同文件算三份原子面积之和，与 Loss 三次均相同。**规划交接**：此 Loss 即使没有 Selector 也需要 `gemmi` 和 `biotite`。本包未编辑其他 owner 的 planner/runtime 或历史模板。
+- **实际工作流**：`astrolabe run -t container_smoke --overlay 06_roi_area.overlay.yaml`，现成 1AAR 的 A/B 各 76 aa，seed 17，一步，只选择 `generated_structure.initial_structures`；native span 的 `sample_count=0`，不预测/生成/优化序列。Loss 返回 A:2–5 对 B:20–25 的 **34.3606229520 Å** 和 **1466.1967755854 Å²**。Structset 的 Astrolabe 原生目录适配器不接收无候选交付的该布局；改用 `ingest spec` 将同次公开 `scores.csv` 两个 AB 列绑定到已知的**输入结构**，`score list --batch roi-area --by-structure` 返回 1 个结构、2 个 measured。Loss registry 声明单位；本机 Structset 拒绝它自己 schema 中的中性 direction，查询单位为 null；未为入选阈值伪造 higher/lower。
+
+| 1AAR 链 B 相对原位 | Rosetta SC | Rosetta CMS A→B / B→A (Å²) | BindCraft dSASA (Å²) | Biotite 双侧 ΔSASA (Å²) |
+|---|---:|---:|---:|---:|
+| 原位 | 0.629988 | 428.256409 / 418.310120 | 1536.63 | 1466.196776 |
+| 沿 x +6 Å | 0.196909 | 406.512054 / 399.039917 | 1617.37 | 1549.844175 |
+| 沿 x +100 Å | 未跑 | 未跑 | 0 | 0 |
+
+以上为同一 CPU 环境、真实注册入口。两个近距离条件下无需假设即可看到：对称的双侧 ΔSASA 不等于有方向的 CMS，SC 与 ΔSASA 的变化方向也不同。独立面积方法已可使用；**没有跨方法校准**，未给出 SC/CMS 的换算、共用阈值或替代加速比。全原子 `single_chain_rog` 在 Pose 分支枚举 `res.natoms()`，文件分支枚举记录的原子（`structure.py:998` 起）；`single_chain_ca_rog` 是另一项。未为这 15 个 paper 预设改定义。
+
+**仅 ROI 性能对照。** 同前节 a13 SIF/f102 CPU 5、单线程、seed 17、缓存设置相同。原主线 `463d8cfe` 的 `com_distance` 与本包原子/ROI 一致的坐标 Loss 各跑两次新进程（AB/BA）。固定顺序：原位、B+6、B+100、三链分组。最后一份在 AB 上增加平移的 B:1–4 副本 C；右侧取 B:20–25 **并** C:1–3，左侧仍是 A:2–5，不把两链各算一票。四个值 34.360623、35.580857、109.558519、35.828949 Å；两臂各 8/8，最大绝对差 0。交换左右组不改变末值，空区、重叠、单侧、错链均拒绝。进程内冷首份（含模块导入）主线 12.176/12.176 s、候选 2.943/2.958 s；随后 6 个请求合计 8.99/67.56 请求/s（主线/候选）。含容器启动退出的四请求列表分别 14.49/14.47 s 和 3.68/3.55 s，即 **0.276→1.107 有效请求/s（4.01×）**。不同于上节 3.59× 的请求列表；不是整个 CLI 搜索或 SC 性能。
+
+### 原 8 份规划失败的复核
+
+[逐模板回执](../verification/selector/qualified_metrics/10_bound_plans.jsonl)保留原缺项、初次参考合并失败及修正。仅做公开模板/夹具的绑定与 `selected_configuration` → `task_requirements(inspect_installation=False)`，不提交任务；以下“解析”不表示模型、权重、MSA 或生产安装已就绪。
+
+| 原模板 | 绑定依据与结果 |
+|---|---|
+| multidomain；multitarget dplm、xinit | `scripts/validation/sif_cli_execution_smoketest.py:459,461` 的公开短序列、域/位点和 manifest，交各自真实 `astrolabe design ... --dry-run --dump-config` 构建。xinit 只换为该模板的正式 variant。三份均解析，需 Rosetta。夹具不是实际项目的热点/序列清单。 |
+| channel | 同文件 278–294、472 的坐标、mutable、spheres，交 `astrolabe refine channel` builder；解析，Selector 需要 HOLE/native，任务还需 Rosetta。未启动 HOLE 或推理。 |
+| paper/pseudo_c3；single_target_control_archived | 前者用 `examples/paper/inputs/assemblies/manifest.csv:2` 唯一指定的第一个 input 和同目录 reference.cif；后者用同协议 `inputs/protein/single_archived_il4.yaml` 原 overlay，而非重新指定热点。前者规划不需 Rosetta；后者需要。均仅解析元数据。 |
+| rna_secondary_to_joint | 无缺科学输入。先走原生 `selected_configuration` 解析 task-local threshold=0.10 与 joint_weight=1.0 再分析阶段表达式，解析成功，无 Rosetta；不改模板。 |
+| binder_omni_optimize_refine | 裸模板仍缺项目自己的 AB 坐标、同源输入和 reference 名单。**另列示范**：依模板注释 6–10，绑定同一公开 CLI 夹具的双链 PDB 和匹配的 target homology，用 strict A/B 映射；原目标/门槛不变，规划成功，含 Rosetta。示范不冒充找回了实际生产 reference。 |
+
+### 复现和验收状态
+
+沿用上节 R、BASE、Q、PY、DEPS、CPU 及环境设置。坐标先由 01_pair.py 从公开 1AAR 生成。完整输入、两侧选区、值、初始诊断、CLI 回执与限定见[逐请求证据](../verification/selector/qualified_metrics/09_region_receipts.jsonl)。原始命令与 stderr 在工作树 `.qualified/extend/`；另保留了前版原始失败，无未知作业。
+
+```bash
+# R：本分支；BASE：git archive 463d8cfe 的归档。进入同一个 a13 SIF 后：
+rtk proxy env PYTHONPATH="$R:$DEPS" taskset -c 5 "$PY" -B "$R/verification/selector/qualified_metrics/07_region_replay.py" candidate prepare "$Q/inputs"
+rtk proxy env PYTHONPATH="$BASE:$DEPS" taskset -c 5 "$PY" -B "$R/verification/selector/qualified_metrics/07_region_replay.py" baseline roi "$Q/inputs"
+rtk proxy env PYTHONPATH="$R:$DEPS" taskset -c 5 "$PY" -B "$R/verification/selector/qualified_metrics/07_region_replay.py" candidate roi "$Q/inputs"
+# 反序再各一次。相同入口另跑 baseline sc-cms、baseline/candidate area、candidate biotite-api、candidate controls。
+rtk proxy env ASTROLABE_RUNTIME_ACTIVE=1 ASTROLABE_DIUBIQUITIN_PDB="$Q/inputs/0.pdb" PYTHONPATH="$R:$DEPS" "$PY" -B -m astrolabe run -t container_smoke --overlay "$R/verification/selector/qualified_metrics/06_roi_area.overlay.yaml" -- task_name=qualified out_dir="$Q/final-run" raw_model_results_dir="$Q/native-raw" seed=17
+rtk proxy env PYTHONPATH="$R:$DEPS" "$PY" -B "$R/verification/selector/qualified_metrics/08_bound_plans.py" "$R" "$Q/bindings"
+```
+
+| Gate | 状态 / 证据 |
+|---|---|
+| B1/B2/B3/B5/F1/F3/F4/G1/G2 | **PASS，限定指标层**：历史源码/文档/slot/Beads/两个项目会话索引与实测分开；复用既有 area、SelectionContext、LossRegistry，未增设搜索循环、初始结构后端或安装项。 |
+| B4/C6/D2/D7/F5 | **PASS**：真实外部 cwd 运行读取 step0、配置和两项 Loss；同链的面积项用公共 CLI 在 startup 退出 2；实际 ROI 空集/重叠/错组/不同映射合同明确拒绝。 |
+| C5/E1/E2/E3/E5/E6/E8/E9/G3/G4 | **PASS，仅上述 CPU 距离请求**：同硬件、同输入、同 seed/缓存/原子、固定分母的 AB/BA 输出。面积、SC、CMS 各自独立记录，没有跨定义宣称提速或数值等价。 |
+| E7 | **PASS（两项输入结构测量入库）；BLOCKED（目录库中性指标定义）**：表格适配器完成 1 结构、2 分数登记；当前客户端拒绝 `direction=none`，未进行 selection 或伪报目录库单位。 |
+| F2/G6 | **PASS**：仅提交本隔离分支、无 main/push，Python 3.11 `scripts/validation/architecture_ratchet.py` 零回归。 |
+| F6 | **BLOCKED（全家族替代）**：缺精确且可执行的独立 SC/CMS/BUNS/Holes 路径与逐值资格。已交付的 ROI/面积与这个缺口分别验收。 |
+| A1–A6/C1–C4/C7/D1/D3–D6/E4/G5 | **N/A**：没有变更预测、提案、缓存所有权、预算、安装、调度、恢复或输出格式；无模型推理、GPU、生产和未知作业，没有 Uplift 推理 handle。 |
