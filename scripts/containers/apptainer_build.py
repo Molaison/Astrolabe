@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import stat
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1062,7 +1063,10 @@ def _write_python_runner(
     env_prepends,
     container_python,
     use_nv,
+    overlay_args=(),
 ):
+    if overlay_args and runner_backend != "apptainer":
+        raise ValueError("Overlay layers require the Apptainer runner backend")
     if runner_backend == "docker-apptainer":
         _write_docker_apptainer_runner(
             path,
@@ -1091,6 +1095,7 @@ import sys
 
 APPTAINER_BIN = {apptainer}
 SIF_PATH = {sif_path}
+OVERLAY_ARGS = {overlay_args}
 CONTAINER_REPO_ROOT = {container_repo_root}
 CONTAINER_PYTHON = {container_python}
 USE_NV = {use_nv}
@@ -1245,7 +1250,7 @@ def main() -> int:
             continue
         if key in env and (env[key] or key == "GH_DALPHABALL"):
             env[f"APPTAINERENV_{{key}}"] = env[key]
-    cmd += [SIF_PATH]
+    cmd += [*OVERLAY_ARGS, SIF_PATH]
     if container_home:
         cmd += ["/usr/bin/env", f"HOME={{container_home}}"]
     cmd += [CONTAINER_PYTHON, *py_args]
@@ -1262,6 +1267,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 """.format(
         apptainer=_render_python_literal(str(apptainer)),
+        overlay_args=_render_python_literal(list(overlay_args)),
         sif_path=_render_python_literal(str(sif_path)),
         container_repo_root=_render_python_literal(str(container_repo_root)),
         container_python=_render_python_literal(str(container_python)),
@@ -1290,6 +1296,7 @@ def write_python_runner(
     env_prepends=(),
     container_python="python",
     use_nv=True,
+    overlay_args=(),
 ):
     """Public helper used by bootstrap code and tests."""
     _write_python_runner(
@@ -1305,6 +1312,7 @@ def write_python_runner(
         env_prepends=list(env_prepends),
         container_python=container_python,
         use_nv=use_nv,
+        overlay_args=overlay_args,
     )
 
 
@@ -1599,6 +1607,104 @@ def _build_with_docker(
         )
 
 
+def _build_overlay(args, repo_root):
+    sys.path[:0] = [str(repo_root), str(repo_root / "scripts"), str(repo_root / "scripts/containers")]
+    from installation import layered_runtime
+    from overlay_layers import build_squashfs_overlay, stage_catalog_overlay_layer
+
+    sif = _expand(args.output)
+    base_path = _expand(args.overlay_base_manifest or f"{sif}.base-manifest.json")
+    base = _json_load(base_path)
+    if not base or not base.get("base_lock_sha256"):
+        raise ValueError(f"{base_path}: no compatible base lock; use a full built-in base-v1 SIF")
+    installed_base = _json_load(pathlib.Path(f"{sif}.base-manifest.json"))
+    if installed_base is not None and any(
+        installed_base.get(key) != base.get(key)
+        for key in ("base_id", "base_lock_sha256", "conda_lock_sha256", "python_version")
+    ):
+        raise ValueError(f"{base_path}: base identity does not match {sif}")
+    from packaging.utils import canonicalize_name
+
+    tool = layered_runtime.load_layered_catalog(repo_root).get(args.overlay_tool, {})
+    rules = tool.get("allowlisted_core_overrides", {})
+
+    overrides = set(rules) | {canonicalize_name(name) for name in args.overlay_allow_override}
+    protected = {canonicalize_name(name) for name in base.get("core_packages", {})}
+    denied = (overrides & protected) - rules.keys()
+    if denied:
+        raise ValueError(f"Core non-override: no catalog exception for {', '.join(sorted(denied))}")
+    output = _expand(args.overlay_output)
+    if installed_base is None:
+        print(f"Setup requires a matching adjacent base manifest for {sif}.", file=sys.stderr, flush=True)
+    print("SquashFS layers are mounted read-only; setup does not select the layer Python for tools.",
+          file=sys.stderr, flush=True)
+    if rules:
+        print("Catalog overrides require subprocess isolation; mounting alone does not provide that wiring.",
+              file=sys.stderr, flush=True)
+
+    def pack(stage):
+        return build_squashfs_overlay(
+            stage, output, base_manifest=base, tool_name=args.overlay_tool, allowlisted_overrides=overrides,
+        )
+
+    if args.overlay_stage_dir:
+        stage = _expand(args.overlay_stage_dir)
+        if rules:
+            sites = list((stage / "opt/astrolabe-layers" / args.overlay_tool / "lib").glob("python*/site-packages"))
+            if len(sites) != 1:
+                raise ValueError("Expected exactly one staged site-packages for core override audit")
+            layered_runtime.audit_thin_layer_site_packages(
+                sites[0], base["core_packages"], allowlisted_overrides=rules,
+            )
+        receipt = pack(stage)
+    else:
+        if tool.get("classification") != "thin_layer":
+            raise ValueError(f"{args.overlay_tool}: automatic staging requires a catalog thin layer")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".astrolabe-overlay-", dir=output.parent) as temporary:
+            stage = pathlib.Path(temporary) / "stage"
+            stage_catalog_overlay_layer(
+                args.overlay_tool, repo_root=repo_root, base_manifest=base, stage_root=stage,
+                base_python=_expand(args.overlay_base_python) if args.overlay_base_python else None,
+                uv_cache_dir=_expand(args.overlay_uv_cache) if args.overlay_uv_cache else output.parent / ".uv-cache",
+                bin_dir=_expand(args.overlay_bin_dir) if args.overlay_bin_dir else output.parent / ".bin",
+                container_python=pathlib.Path(
+                    "/alphafold3_venv/bin/python" if args.container_python == "python" else args.container_python
+                ),
+                allowlisted_overrides=overrides,
+            )
+            receipt = pack(stage)
+    print(json.dumps(receipt))
+    print(f"SquashFS: {output}\nManifest: {output}.manifest.json\nSHA-256: {receipt['sqsh_sha256']}",
+          file=sys.stderr)
+    print(f"Incremental wheels: {receipt.get('incremental_wheels', 'unknown (pre-staged)')}", file=sys.stderr)
+    from astrolabe.config.software_catalog import SOFTWARE
+
+    software = args.overlay_tool if args.overlay_tool in SOFTWARE else "ligandmpnn"
+    command = ["astrolabe", "setup", "--sif", str(sif), "--skip-build", "--overlay-layer", str(output),
+               "--software", software]
+    print(shlex.join(command),
+          file=sys.stderr)
+    return 0
+
+
+def _write_sif_base_manifest(repo_root, def_file, partial_runtime, destination):
+    builtin = repo_root / "container/Astrolabe.af3.def"
+    if partial_runtime or def_file != builtin.resolve():
+        reason = "partial runtime does not install the full base lock" if partial_runtime else "alternate definition"
+        _json_dump_atomic(destination, {"overlay_compatible": False, "reason": reason})
+        return
+    sys.path.insert(0, str(repo_root / "scripts"))
+    from installation.layered_runtime import build_base_manifest, load_base_spec, write_base_manifest
+
+    spec = load_base_spec("base-v1", repo_root=repo_root)
+    manifest = build_base_manifest(
+        "base-v1", spec["lock_file"], spec["core_file"], python_version=spec["python_version"],
+        repo_root=repo_root, conda_lock_file=repo_root / "container/conda-linux-64.lock",
+    )
+    write_base_manifest(manifest, destination)
+
+
 def main(argv=None):
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     raw_argv = list(sys.argv[1:] if argv is None else argv)
@@ -1809,7 +1915,36 @@ def main(argv=None):
         action="store_true",
         help="Do not pass --nv in the generated runner.",
     )
+    p.add_argument("--build-overlay-layer", action="store_true",
+                   help="Build a read-only SquashFS Python layer instead of a SIF.")
+    p.add_argument("--overlay-tool", help="Tool name; automatic staging requires a catalog thin layer.")
+    p.add_argument("--overlay-stage-dir", help="Pack an existing staging tree instead of staging automatically.")
+    p.add_argument("--overlay-base-manifest",
+                   help="Base manifest; <image.sif>.base-manifest.json also selects the image unless --output is set.")
+    p.add_argument("--overlay-output", help="Destination .sqsh path; writes an adjacent manifest.")
+    p.add_argument("--overlay-allow-override", action="append", default=[], metavar="PACKAGE",
+                   help="Repeatable override name; protected packages require the tool's catalog exception.")
+    p.add_argument("--overlay-base-python", help="Host Python matching the base lock; default uses the lock alone.")
+    p.add_argument("--overlay-uv-cache", help="uv cache on the staging filesystem (default: sibling .uv-cache).")
+    p.add_argument("--overlay-bin-dir", help="uv bootstrap directory (default: sibling .bin).")
     args = p.parse_args(raw_argv)
+    staging_options = (args.overlay_base_python, args.overlay_uv_cache, args.overlay_bin_dir)
+    if args.build_overlay_layer:
+        if not args.overlay_tool or not args.overlay_output:
+            p.error("--build-overlay-layer requires --overlay-tool and --overlay-output")
+        if args.overlay_stage_dir and any(staging_options):
+            p.error("Automatic staging options cannot be combined with --overlay-stage-dir")
+        sidecar_suffix = ".base-manifest.json"
+        if (args.overlay_base_manifest and args.output == p.get_default("output")
+                and args.overlay_base_manifest.endswith(sidecar_suffix)):
+            args.output = args.overlay_base_manifest.removesuffix(sidecar_suffix)
+        try:
+            return _build_overlay(args, repo_root)
+        except (OSError, ValueError, RuntimeError) as exc:
+            p.error(str(exc))
+    if any((args.overlay_tool, args.overlay_stage_dir, args.overlay_base_manifest,
+            args.overlay_output, args.overlay_allow_override, *staging_options)):
+        p.error("Overlay build options require --build-overlay-layer")
 
     if args.builder == "docker" and args.remote:
         raise SystemExit("--builder docker runs a local privileged Docker build; do not combine it with --remote.")
@@ -2270,14 +2405,21 @@ def main(argv=None):
             if args.build_cache:
                 build_env["APPTAINER_CACHEDIR"] = str(build_cache / "apptainer")
             _run(cmd, cwd=str(stage_repo), env=build_env)
-    os.replace(str(tmp_path), str(out_path))
     _inspect_image(
         builder=args.builder,
         apptainer=apptainer,
         docker_bin=docker_bin,
         docker_image=docker_builder_execution_image,
-        image_path=out_path,
+        image_path=tmp_path,
     )
+    base_sidecar = pathlib.Path(f"{out_path}.base-manifest.json")
+    with tempfile.TemporaryDirectory(prefix=".base-manifest-", dir=out_path.parent) as publication:
+        staged_manifest = pathlib.Path(publication) / base_sidecar.name
+        _write_sif_base_manifest(repo_root, def_file, args.partial_runtime, staged_manifest)
+        # Never leave the old base identity beside a newly published image.
+        base_sidecar.unlink(missing_ok=True)
+        os.replace(tmp_path, out_path)
+        os.replace(staged_manifest, base_sidecar)
     _record_image_identity(
         state,
         out_path,

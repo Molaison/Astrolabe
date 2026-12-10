@@ -29,6 +29,7 @@ lightning-fabric==2.5.0
 mashumaro==3.14
 matplotlib==3.10.8
 meeko==0.7.1
+propka==3.5.1
 ml_collections==1.1.0
 modelcif==1.6
 msgpack-numpy==0.4.8

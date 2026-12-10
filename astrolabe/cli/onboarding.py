@@ -94,6 +94,11 @@ PROFILES = MappingProxyType(
             "Every software ID in the installed catalog, with all preconditions.",
             resolve_software(("all",)),
         ),
+        "layered-all": InstallProfile(
+            "layered-all",
+            "All compatible layers from the checkout's layered catalog; licenses and assets are separate.",
+            (),
+        ),
     }
 )
 
@@ -134,7 +139,8 @@ def _resolve_software_values(values: Iterable[str]) -> tuple[str, ...]:
 
 def _normalize_licenses(values: Iterable[str] | None) -> tuple[str, ...]:
     accepted = _split_repeated(values)
-    unknown = sorted(set(accepted) - _VALID_LICENSE_IDS)
+    canonical = {license_id.lower(): license_id for license_id in _VALID_LICENSE_IDS}
+    unknown = sorted(set(accepted) - canonical.keys())
     if unknown:
         raise OnboardingError(
             "Unknown license ID(s): "
@@ -142,7 +148,7 @@ def _normalize_licenses(values: Iterable[str] | None) -> tuple[str, ...]:
             + ". Choose from: "
             + ", ".join(sorted(_VALID_LICENSE_IDS))
         )
-    return accepted
+    return tuple(canonical[license_id] for license_id in accepted)
 
 
 def _resolved_path(value: str | Path | None, *, base: Path | None = None) -> Path | None:
@@ -708,10 +714,13 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
         ("--site-software", "site_software"),
         ("--extra-bind", "extra_bind"),
         ("--env-default", "env_default"),
+        ("--overlay-layer", "overlay_layer"),
     ):
         for value in getattr(namespace, attribute, ()):
             if attribute == "extra_bind":
                 value = absolute_bind_source(value)
+            elif attribute == "overlay_layer":
+                value = str(_resolved_path(value))
             values.extend([flag, value])
     for flag, attribute in (
         ("--fakeroot", "fakeroot"),
@@ -721,13 +730,17 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
         ("--skip-submodules", "skip_submodules"),
         ("--no-nv", "no_nv"),
         ("--force", "force"),
+        ("--skip-assets", "skip_assets"),
+        ("--allow-missing-af3", "allow_missing_af3"),
     ):
         if bool(getattr(namespace, attribute, False)):
             values.append(flag)
     for flag, attribute in (
         ("--apptainer-bin", "apptainer_bin"),
         ("--sif", "sif"),
+        ("--from-sif", "from_sif"),
         ("--container-build-cache", "container_build_cache"),
+        ("--container-python", "container_python"),
         ("--profile", "site_name"),
         ("--fpocket-bin", "fpocket_bin"),
         ("--hmmer-bin-dir", "hmmer_bin_dir"),
@@ -739,9 +752,14 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
     for flag, attribute in (
         ("--protenix-assets", "protenix_assets"),
         ("--nupack-site-packages", "nupack_site_packages"),
+        ("--rf3-python", "rf3_python"),
+        ("--rf3-repo", "rf3_repo"),
+        ("--rf3-checkpoint", "rf3_checkpoint"),
+        ("--rfd3-checkpoint", "rfd3_checkpoint"),
     ):
         if value := getattr(namespace, attribute, None):
-            path = Path(os.path.expandvars(os.path.expanduser(value))).resolve()
+            # Preserve a venv's Python invocation path, including its symlink.
+            path = Path(os.path.expandvars(os.path.expanduser(value))).absolute()
             values.extend([flag, str(path)])
     for flag, attribute in (
         ("--container-builder", "container_builder"),
@@ -755,11 +773,49 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
 
 
 def _cmd_setup(namespace: argparse.Namespace) -> int:
+    backend = namespace.runner_backend or "apptainer"
+    preview = namespace.dry_run or namespace.json or namespace.plan
+    if namespace.overlay_layer and backend != "apptainer":
+        raise OnboardingError("Overlay layers require --runner-backend apptainer.")
+    if backend == "layered-host":
+        installer = Path(__file__).resolve().parents[2] / "scripts" / "install.py"
+        if not installer.is_file():
+            raise OnboardingError("layered-host requires the Astrolabe source checkout.")
+        if namespace.command is not None and (namespace.profile or namespace.software):
+            raise OnboardingError("--command selects the software. Omit --profile and --software.")
+        if namespace.profile == "cpu":
+            raise OnboardingError("The cpu profile does not use layered-host; omit --runner-backend.")
+        argv = [sys.executable, "-B", str(installer), "--root", namespace.root, *_backend_installer_args(namespace)]
+        if namespace.command is None:
+            values = namespace.software or (PROFILES[namespace.profile].software_ids if namespace.profile in ("af3", "rna")
+                                            else (namespace.profile or "protein",))
+            for value in values:
+                argv.extend(("--software", value))
+        if namespace.af3_weights:
+            argv.extend(("--af3-weights", namespace.af3_weights))
+        for license_id in _normalize_licenses(namespace.accept_license):
+            argv.extend(("--accept-license", license_id))
+        if namespace.no_activate_checkout:
+            argv.append("--no-activate-checkout")
+        if preview:
+            argv.append("--plan")
+        if namespace.command is not None:
+            argv.extend(("--command", *namespace.command))
+        return subprocess.run(argv, check=False).returncode
+
+    if namespace.profile == "layered-all" or "layered-all" in _split_repeated(namespace.software):
+        raise OnboardingError("layered-all requires --runner-backend layered-host.")
+    if namespace.skip_assets:
+        raise OnboardingError("--skip-assets requires --runner-backend layered-host.")
+    if namespace.overlay_layer and namespace.command is None and not (namespace.profile or namespace.software):
+        raise OnboardingError("--overlay-layer requires a software selection (use --profile, --software, or --command).")
     if namespace.command is not None:
         if not namespace.command:
             raise OnboardingError("--command requires Astrolabe subcommand arguments.")
         if namespace.profile or namespace.software:
             raise OnboardingError("--command selects the software. Omit --profile and --software.")
+        if backend == "native":
+            raise OnboardingError("Native setup currently uses --software protein,alphafold3, not task selection.")
         installer = Path(__file__).resolve().parents[2] / "scripts" / "install.py"
         if not installer.is_file():
             raise OnboardingError("--command setup requires a source checkout containing scripts/install.py.")
@@ -769,7 +825,7 @@ def _cmd_setup(namespace: argparse.Namespace) -> int:
         for license_id in _normalize_licenses(namespace.accept_license):
             argv.extend(["--accept-license", license_id])
         argv.extend(_backend_installer_args(namespace))
-        if namespace.dry_run or namespace.json:
+        if preview:
             argv.append("--plan")
         # The child command interprets its inputs relative to the caller.
         return subprocess.run([*argv, "--command", *namespace.command], check=False).returncode
@@ -780,11 +836,13 @@ def _cmd_setup(namespace: argparse.Namespace) -> int:
         root=namespace.root,
         af3_weights=namespace.af3_weights,
         accept_licenses=namespace.accept_license,
-        dry_run=bool(namespace.dry_run or namespace.json),
+        dry_run=bool(preview),
         backend_args=_backend_installer_args(namespace),
         activate_checkout=not namespace.no_activate_checkout,
     )
-    if namespace.json:
+    if backend == "native" and set(plan.profile.software_ids) != {*_PROTEIN_SOFTWARE, "alphafold3"}:
+        raise OnboardingError("The native runtime currently supports --software protein,alphafold3.")
+    if namespace.json or namespace.plan:
         print(json.dumps(plan_payload(plan), indent=2, sort_keys=True))
         return 0
     if namespace.dry_run:
@@ -907,6 +965,7 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Print the complete plan as JSON. JSON output is always plan-only.",
     )
+    setup_parser.add_argument("--plan", action="store_true", help="Print the JSON plan without installing.")
 
     setup_parser.add_argument(
         "--no-activate-checkout",
@@ -922,6 +981,8 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     setup_parser.add_argument("--fakeroot", action="store_true")
     setup_parser.add_argument("--skip-build", action="store_true")
+    setup_parser.add_argument("--skip-assets", action="store_true", help="Build layered-host dependencies without model assets.")
+    setup_parser.add_argument("--allow-missing-af3", action="store_true", help="Allow a layered-host AF3 dependency-only setup.")
     setup_parser.add_argument("--skip-import-smoke", action="store_true")
     setup_parser.add_argument("--skip-doctor", action="store_true")
     setup_parser.add_argument("--skip-submodules", action="store_true")
@@ -929,12 +990,20 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     setup_parser.add_argument("--force", action="store_true")
     setup_parser.add_argument("--apptainer-bin")
     setup_parser.add_argument("--sif", help="Existing SIF path; normally pair with --skip-build.")
+    setup_parser.add_argument("--from-sif", help="Extend an existing managed SIF rather than starting from the baseline image.")
+    setup_parser.add_argument("--overlay-layer", action="append", default=[], metavar="PATH",
+                              help="Mount a verified read-only overlay with Apptainer; may be repeated.")
     setup_parser.add_argument("--container-build-cache")
+    setup_parser.add_argument("--container-python", help="Python executable inside the SIF or its mounted overlay.")
     setup_parser.add_argument("--site-name", help="Name of the generated installer site profile.")
     setup_parser.add_argument("--fpocket-bin", help="Use a selected fpocket executable at this site.")
     setup_parser.add_argument("--hmmer-bin-dir", help="Use the selected HMMER tools from this directory.")
     setup_parser.add_argument("--protenix-assets", help="Use this Protenix release_model and release_data root.")
     setup_parser.add_argument("--nupack-site-packages", help="Use an authorized NUPACK 4 package directory.")
+    setup_parser.add_argument("--rf3-python", help="Use an external RF3/RFD3 Python interpreter.")
+    setup_parser.add_argument("--rf3-repo", help="Use an external RF3/Foundry repository.")
+    setup_parser.add_argument("--rf3-checkpoint", help="Use an existing RF3 checkpoint.")
+    setup_parser.add_argument("--rfd3-checkpoint", help="Use an existing RFD3 checkpoint.")
     setup_parser.add_argument("--site-software", action="append", default=[], metavar="NAME",
                               help="Use the selected component's existing site installation.")
     setup_parser.add_argument("--extra-bind", action="append", default=[], metavar="HOST:CONTAINER")
@@ -945,8 +1014,8 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     setup_parser.add_argument(
         "--runner-backend",
-        choices=("apptainer", "docker-apptainer", "native"),
-        help="Runtime backend; native installs protein,alphafold3 without a container.",
+        choices=("apptainer", "docker-apptainer", "native", "layered-host"),
+        help="Runtime backend; layered-host installs shared bases and selected thin layers without a container.",
     )
     setup_parser.add_argument(
         "--bootstrap-apptainer",

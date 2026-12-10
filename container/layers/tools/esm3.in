@@ -1,0 +1,6 @@
+# esm3, base-v1. Incremental wheels only; see relaxations.yaml.
+torchvision==0.22.1
+pydssp
+boto3
+pygtrie
+dna-features-viewer
