@@ -21,6 +21,22 @@ ESMFOLD2_CCD_REPO = "biohub/ESMFold2"
 ESMFOLD2_CCD_REVISION = "1ebf0e3481a5184eb6171d40615c79e384b48796"
 
 
+MODEL_LICENSE_URLS = {
+    "af3-terms": "https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md",
+    "esmfold2-aup": "https://biohub.org/acceptable-use-policy/",
+    "opendde-v2-community": "https://github.com/aurekaresearch/OpenDDE/blob/v2.0.0/LICENSE-OpenDDE-v2.md",
+    "pyrosetta-license": "https://www.pyrosetta.org/home/licensing-pyrosetta",
+    "rosetta-license": "https://github.com/RosettaCommons/rosetta/blob/main/LICENSE.md",
+    "esm3-noncommercial": "https://www.evolutionaryscale.ai/policies/cambrian-non-commercial-license-agreement",
+}
+
+
+def af3_install_scope():
+    """Installation policy only; never override a workflow's explicit MSA or template inputs."""
+    return {"full_sequence_databases": {"download": False, "required": False, "bytes": 0},
+            "external_msa": "task-supplied", "parameters": "authorized-local-original"}
+
+
 @dataclass(frozen=True)
 class SoftwareSpec:
     name: str
@@ -188,7 +204,7 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "alphafold3",
         "AlphaFold 3 evaluator",
         "restricted",
-        "Google DeepMind AF3 model-parameter access request; supply an existing models directory",
+        "Original parameters obtained directly from Google; supply the authorized models directory. Setup never downloads or requires the full sequence databases.",
         submodules=("vendor/alphafold3", "vendor/abseil-cpp-source",
                     "vendor/pybind11-source", "vendor/pybind11-abseil-source",
                     "vendor/libcifpp-source", "vendor/dssp-source", "vendor/libmcfp-source",
@@ -333,6 +349,7 @@ SOFTWARE: dict[str, SoftwareSpec] = {
             "https://github.com/aurekaresearch/OpenDDE/releases/tag/v2.0.0",
             "https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v2/opendde_v2.pt",
         ),
+        license_id="opendde-v2-community",
         revision="19bd569566c62e19879f1fd7cf77b55490336b69",
     ),
     "esmfold2": SoftwareSpec(
@@ -521,7 +538,9 @@ SOFTWARE_PROFILES: dict[str, tuple[str, ...]] = {
     "surface": ("surfdesign", "surfpro"),
     "public": ("alphafold2", "ligandmpnn", "boltz", "chai1", "esm2", "esmif", "esmfold", "rhofold"),
 }
-SOFTWARE_PROFILES["all"] = tuple(SOFTWARE)
+# Catalog listings still describe every entry. A general setup must never
+# download the separately licensed PyRosetta wheel merely because "all" was used.
+SOFTWARE_PROFILES["all"] = tuple(name for name in SOFTWARE if name not in {"pyrosetta", "rosetta"})
 
 
 def resolve_software(values: Iterable[str] | None) -> tuple[str, ...]:

@@ -172,7 +172,7 @@ paths before writing a site profile.
 | `af3` | `alphafold3`, `af3-turboab`, `hmmer` | AlphaFold 3 with user-supplied licensed parameters and the public TurboAb library. |
 | `rna` | `rhofold`, `nampnn` | The existing catalog RNA profile. |
 | `layered-all` | Layered-host compatible software, excluding PyRosetta | Broad layered install without external runtimes. |
-| `all` | Every software ID in the installed catalog | Full inventory planning and explicitly prepared site installs. |
+| `all` | Full catalog selection except opt-in Rosetta/PyRosetta | Full inventory planning and explicitly prepared site installs. |
 
 The `protein` profile is smaller than the catalog's `core` and `public`
 profiles, but it still installs scientific runtimes and downloads public model
@@ -193,7 +193,7 @@ profile are accepted.
 astrolabe setup --software boltz,chai1 --dry-run
 astrolabe setup --software rna --dry-run
 astrolabe setup --software public --json
-astrolabe setup --software all --accept-license pyrosetta-license --dry-run
+astrolabe setup --software all,pyrosetta --accept-license pyrosetta-license --dry-run
 ```
 
 `--software` replaces the selected profile's software list. It does not change
@@ -268,8 +268,8 @@ astrolabe setup --runner-backend layered-host --profile layered-all \
 components, excluding PyRosetta. To install dependencies only, replace
 the asset options with `--skip-assets --allow-missing-af3`. This yields a
 partial receipt, not an inference-ready installation; the same explicit
-license acceptances still apply. With `layered-host`, `--profile all` also
-selects PyRosetta (add `--accept-license pyrosetta-license`). It reports
+license acceptances still apply. With `layered-host`, `--profile all` does not select PyRosetta.
+For a historical workflow that actually consumes it, select `--software all,pyrosetta` and supply its separate acceptance. It reports
 isolated/external entries such as `mol1`, `rf3`, `rfd3`, and `rfd4` and
 manual dependencies rather than installing them. An external-only selection
 fails if the required site runtime is missing.
@@ -287,7 +287,7 @@ For the full catalog route:
 ```bash
 astrolabe setup --runner-backend layered-host --profile all \
   --root "$ASTROLABE_ROOT" \
-  --accept-license esm3-noncommercial,esmfold2-aup,pyrosetta-license \
+  --accept-license esm3-noncommercial,esmfold2-aup \
   --af3-weights "$AF3_MODELS" \
   --protenix-assets "$PROTENIX_ASSETS" \
   --env-default "GH_WEIGHT_PROTON_POTTSMPNN=$PROTON_CHECKPOINTS" \
@@ -318,6 +318,181 @@ writes checkout configuration by default. Use `--no-activate-checkout` to
 leave the checkout alone. Use `--skip-submodules` only when the selected
 sources are already prepared. `--skip-import-smoke` omits import checks;
 neither installation nor an import check runs GPU inference.
+
+### Independent native roots for AF3, ESMFold2.1 Full and OpenDDE v2
+
+Use a full checkout and its installed CLI, a new root, and a **dedicated writable**
+download cache on the **same filesystem** as the root. Do not point that cache
+at a shared read-only archive. Keep the checkout and all declared site input paths
+available. This is a source installation, not a relocatable binary distribution.
+
+```bash
+# Operator supplies these paths. None is discovered from a developer's home.
+setup=(astrolabe setup --runner-backend layered-host
+       --software alphafold3,esmfold2,opendde-v2
+       --root "$ROOT" --download-cache "$CACHE" --no-activate-checkout
+       --af3-weights "$AF3_MODELS" --af3-components-cif "$AF3_CCD"
+       --hf-source-cache "$READ_ONLY_HF_HOME"
+       --opendde-v2-assets "$OPENDDE_V2_DATA"
+       --pip-source-cache "$READ_ONLY_PIP_CACHE"
+       --micromamba-archive "$MICROMAMBA_TARBALL")
+
+"${setup[@]}" --preflight > preflight.json
+# Only after the operator has accepted the applicable terms for this use:
+"${setup[@]}" --accept-license esmfold2-aup --accept-license opendde-v2-community
+```
+
+Preflight without acceptance is intentional: it reads local files, writes JSON
+to stdout and returns nonzero for missing consent/site inputs. It does **not**
+install, resolve every dependency or prove that every package is cached.
+Replace the three-ID selection with `--profile all` for the full catalog,
+including required, manual and licensed components. Neither the targeted selection nor `all` includes PyRosetta or its dependent Rosetta tooling by default. Select `rosetta` explicitly for tasks that use its historical definitions. Never pass tokens or passwords as site settings.
+
+- **AF3:** supply the original `af3.bin` obtained directly from Google under
+  the [upstream parameter terms](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters).
+  Google's original archive is `af3.bin.zst`; setup does not redistribute it,
+  accept its terms, or choose SynthID or Leaving Atom parameters.
+- **ESMFold2.1:** uses [Biohub esm v3.5.1](https://github.com/Biohub/esm/releases/tag/v3.5.1),
+  the Full Hub snapshot and its shared CCD. The read-only HF source is the
+  directory **containing** `hub/`; a missing file there fails instead of falling
+  back to a different revision or downloading to that directory.
+- **OpenDDE v2:** the managed isolated interpreter under `ROOT/envs/opendde-v2`
+  requests `opendde==2.0.0` and CUDA 12.6 Torch `2.13.0+cu126`. The site
+  data directory must contain `common/` and the [released general-purpose
+  checkpoint](https://github.com/aurekaresearch/OpenDDE/blob/v2.0.0/opendde/config/model_manifest.json)
+  at `checkpoint/opendde_v2.pt`. The [v2 weight license](https://github.com/aurekaresearch/OpenDDE/blob/v2.0.0/LICENSE-OpenDDE-v2.md)
+  is independent of v1. Setup does not change an evaluator's `model_name`.
+  When **both** versions are selected, the default OpenDDE environment stays
+  v1; configure a v2 term with its installed `python_bin` and `opendde_root_dir`.
+
+Read `preflight.model_files` for byte counts and checks, `source_checkouts` and
+`managed_asset_markers` for source/asset presence, `site_not_installed` for
+manual items, and `locked_wheels.without_verified_local_wheel` for base pins
+not found in the declared archives. A missing wheel there is not a download
+measurement: sdists, previous uv/Conda caches and the resolver can change the
+transfer. The remaining package bytes are **unknown**, not zero.
+`--pip-source-cache` can be repeated for pip `http-v2` archives.
+`--wheelhouse DIR` offers an existing flat wheel directory; pins, compatible
+tags and base-lock digests identify wheels eligible for direct preinstallation.
+The approved micromamba tarball is conda-forge linux-64 2.8.1 build 0.
+
+For the three-ID selection, append `--offline` to prohibit remote package,
+Git and Hub fetches. A cold offline install still needs the selected submodules,
+Python versions, native package cache, toolchain and build requirements.
+An interrupted package install can reuse the download cache; keep an
+ambiguous/incomplete environment for inspection and use a new prefix rather
+than forcing deletion. A completed install with a shared base publishes
+`ROOT/bin/astrolabe` (call it from outside the checkout) and records the
+interpreters in `ROOT/assets/layered-host-install.json`. Imports or a successful
+setup do **not** qualify GPU inference or speed. With `--download-cache`,
+`--opendde-v2-assets`, or `--offline` checkout activation is opt-in.
+
+**AF3 full sequence databases are never a setup input, download or completion
+condition (0 bytes).** This applies to both from-source and cached deployments.
+A historical task may still explicitly supply its own MSA, or use its own
+external search service; neither is reconfigured by installation. The small
+chemical component dictionary and explicitly selected TurboAb data are not the
+AF3 full sequence databases.
+
+### Populate first, replay offline
+
+For the ESMFold2.1 compute base only (no model weights or licensed backend
+activation), initialize a dedicated cache with the byte ceiling approved for
+your site. Do **not** pass `--offline` on a first fill that needs package bytes:
+
+```bash
+astrolabe setup --runner-backend layered-host --software esmfold2 --prepare-base base-v2 \
+  --root "$ROOT" --download-cache "$CACHE" --pip-source-cache "$READ_ONLY_PIP_CACHE" \
+  --download-budget-bytes "$APPROVED_PACKAGE_BYTES"
+```
+
+This preparatory stage uses the base lock and the official PyPI / PyTorch cu126
+archives, not Git submodules. It checks local pip archives and the dedicated
+cache first; remote file hashes must match the lock. The cache catalog records
+per-file sources/sizes and `download-meter.json` accounts for partials and
+bytes reserved before issuing a transfer. Environment construction itself is
+offline. Repeat the same command with a different fresh root and `--offline`
+to check replay. The installed interpreter is `ROOT/bases/base-v2/bin/python`;
+this is a usable numerical runtime, **not** a prediction-ready ESMFold2.1 install.
+
+For a separate installed fixed-structure CLI, use the same cache and budget
+with `--software gemmi,biotite --prepare-base pose-free-cli`. Add
+`--cli-revision COMMIT` when packaging a specific local committed version.
+Setup builds a non-editable package from that revision, installs its CPU and
+selector dependencies in a separate CPython 3.11 prefix, runs pip check, and
+publishes `ROOT/bin/astrolabe`. This option is not a translation of any Rosetta
+loss into Gemmi or Biotite.
+
+The explicit prebuilt AF3 alternative is `astrolabe setup --software alphafold3
+--runner-backend apptainer --sif "$SIF" --apptainer-bin "$APPTAINER" --root "$ROOT"
+--af3-weights "$AF3_MODELS" --skip-build --skip-submodules --no-setup-host-envs
+--no-activate-checkout`. It requires the build/sidecar identity, matching AF3
+runtime imports and task-aware Doctor on the image. A plain qualified image
+publishes the root CLI and its single Uplift `run` profile without installing
+the nine C++/AF3 source trees. This is image deployment, not a new host build.
+
+### One command using an immutable AF3 image and the two release environments
+
+Use this alternative when the AF3 image has its matching build manifest and
+checksum, and the authorized weight files are already on the machine.
+`cached-host` uses the existing AF3 image installer and the same metered,
+hash-locked dependency cache as `--prepare-base`. It does not build or require
+AF3, its eight C++ source trees, or a Biohub Git checkout. The image-matched AF3
+child is distinct from the two CPython 3.12 child environments installed under
+the new root. Their package archives, not a site Python installation, are reused.
+
+```bash
+install=(astrolabe setup --runner-backend cached-host
+         --software alphafold3,esmfold2,opendde-v2
+         --root "$ROOT" --download-cache "$CACHE"
+         --download-budget-bytes "$APPROVED_PACKAGE_BYTES"
+         --sif "$AF3_SIF" --apptainer-bin "$APPTAINER"
+         --af3-weights "$AF3_MODELS" --hf-source-cache "$READ_ONLY_HF_HOME"
+         --opendde-v2-assets "$OPENDDE_V2_DATA" --no-activate-checkout)
+"${install[@]}" --preflight
+# Operator-supplied only, after reviewing the terms for this installation:
+"${install[@]}" --accept-license "$ACCEPTED_LICENSE_IDS"
+```
+
+Source-build and cached-deployment receipts are **not interchangeable**. The
+cached route checks the image identity, AF3 inputs and its real Doctor, validates
+pinned local chemistry/weight files, and checks selected child imports inside the
+image before marking `assets/cached-release-install.json` installed. Use
+`ROOT/bin/astrolabe` and `ROOT/config/env/runtime_local.json` from outside the
+checkout. The source checkout, verified SIF, CPython installations and declared
+read-only input paths must remain available. A receipt does not certify numerical
+equivalence or inference for an untested model. Do not invoke an incomplete root
+if a required check failed.
+
+Without weight consent, prepare only the public third-party dependencies:
+`--runner-backend layered-host --software opendde-v2 --prepare-base opendde-v2-deps`
+or `--software esmfold2 --prepare-base esmfold2-release-deps` with the same cache,
+prefix and budget options as the compute-base example. These stages exclude
+the model distributions and weights. The release locks describe separate
+CPython 3.12 Linux x86_64 stacks: OpenDDE uses the stock 2.0.0 GPU reference
+with Torch 2.13.0+cu126, and the ESM release variant uses the Biohub 3.5.1
+site versions with Torch 2.11.0+cu126. The ESM release lock is not a new
+resolution of the base-v2 thin layer. CUDA toolkit extras (including CUPTI)
+are part of the closure. Existing full and optional software selections keep
+their scientific definition.
+
+| Catalog ID | Official terms or licensing endpoint |
+|---|---|
+| `Apache-2.0` | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) for Astrolabe; no acceptance flag. |
+| `af3-terms` | [Google model parameter terms](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md). Supply the local original weights; no installer acceptance flag. |
+| `esmfold2-aup` | [Biohub Acceptable Use Policy](https://biohub.org/acceptable-use-policy/), referenced by the [official v3.5.1 release source](https://github.com/Biohub/esm/tree/v3.5.1). |
+| `opendde-v2-community` | [Release 2.0.0 community license](https://github.com/aurekaresearch/OpenDDE/blob/v2.0.0/LICENSE-OpenDDE-v2.md). Not the v1 terms. |
+| `pyrosetta-license` (opt-in) | [PyRosetta licensing](https://www.pyrosetta.org/home/licensing-pyrosetta). |
+| `rosetta-license` (opt-in) | [Rosetta license](https://github.com/RosettaCommons/rosetta/blob/main/LICENSE.md). |
+| `esm3-noncommercial` | [Cambrian non-commercial agreement](https://www.evolutionaryscale.ai/policies/cambrian-non-commercial-license-agreement). This is not the ESMFold2.1 release. |
+
+For `ananas-academic`, the catalog identifies the [official Inria 1.1 academic archive](https://files.inria.fr/NanoDFiles/Website/Software/AnAnaS/1.1/Linux/ananas-linux.zip).
+This is a distribution URL, not independently verified standalone license text;
+do not infer permission to install it from that URL.
+
+An installed site or a prior manifest is evidence about that site only.
+Having a readable file or token is not a new acceptance, nor a grant for
+commercial or paid use.
 
 ## Install without containers
 
@@ -391,6 +566,7 @@ accepts a license for you. The catalog can require these acceptance IDs:
 Apache-2.0 (Astrolabe package; no acceptance flag)
 esm3-noncommercial
 esmfold2-aup
+opendde-v2-community
 pyrosetta-license
 ananas-academic
 rosetta-license
