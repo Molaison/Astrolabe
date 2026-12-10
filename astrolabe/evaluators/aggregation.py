@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
 import warnings
 
 from astrolabe.core.folding_input import ProteinChain, snapshot_folding_inputs
@@ -105,24 +104,21 @@ def member_failure_boundary(member, request):
     """Do not infer a native request outcome from a Python/transport I/O error."""
     try:
         yield
-    except FileExistsError as exc:
+    except (FileExistsError, NotADirectoryError) as exc:
         from astrolabe.design.runtime import outcome_is_unknown
-        from astrolabe.evaluators.dummy import DummyEvaluator
+        from astrolabe.evaluators.dummy import (
+            DummyEvaluator, OutputAncestorIsNotADirectory, OutputDirectoryExistsAsFile,
+        )
 
-        # The synchronous CPU control's required directory is an existing
-        # regular file. The reported OS path must be that exact configured
-        # destination. A failed model reply, journal write or other filesystem
-        # error is not proof that an external request failed.
-        if type(member) is not DummyEvaluator or not member._write_structure or outcome_is_unknown(exc):
+        # These exceptions are emitted only by the synchronous control at its
+        # output-directory mkdir. A similarly named failure during model dispatch
+        # or receipt publication is not terminal proof, even at the same path.
+        if (type(member) is not DummyEvaluator or outcome_is_unknown(exc)
+                or not isinstance(exc, (OutputDirectoryExistsAsFile, OutputAncestorIsNotADirectory))):
             raise
-        directory = member._structure_dir
-        if (directory is None or exc.filename is None or Path(exc.filename) != directory
-                or not directory.is_file()
-                or request.runtime_config.get("_trajectory_coordinate_slot")
-                or request.runtime_config.get("proposal_supply_slot")):
-            raise
+        cause = exc.__cause__ or exc
         raise ConfirmedMemberFailure(
-            f"{member.alias}, request {request.request_id}: {type(exc).__name__}: {exc}"
+            f"{member.alias}, request {request.request_id}: {type(cause).__name__}: {cause}"
         ) from exc
 
 

@@ -97,6 +97,19 @@ the reference CPU-only profiling task (seed 17, same SIF as the baseline)
 produced the same three score, sequence and decision rows as `ae871673`
 (`/tmp/zpzeng/arch-remaining-evidence-1210/{baseline,integrated}/profiling_cpu/001_run/scores.csv`).
 
+The combined group/slot failure check at `919ae4ed` exposed an integration
+regression: the control creates a per-slot subdirectory, so a file in an ancestor
+raises NotADirectoryError instead of the root case’s FileExistsError. The old
+attempt remains unknown and was not reopened. The fix identifies the conflict
+at the synchronous control’s own mkdir, not by interpreting arbitrary I/O
+errors. A separate input with an accessible root directory and a file at
+`proposal_slots` completed at step 0 for both members; at steps 1 and 2 E1
+completed, optional E2 failed, and both retained the corresponding group
+slot ID. All three E1-only objectives were 0.65; missing group means stayed
+missing. No model or receipt-writer error became a confirmed failure.
+See `/tmp/zpzeng/arch-remaining-evidence-1210/{group-terminal-integrated.log,group-slot-output-conflict}`;
+same SIF and ordinary CLI as above, E2 structure_dir set to the fixture directory.
+
 ## Configured refinement retention, Beam refill and evaluator handles (2026-12-10)
 
 **Scope.** f102 CPU only; real local-source `python -m astrolabe --config-dir "$PWD/config" run --task beam_refinement --no-chdir`, seed 17, no GPU/Slurm submission. The old serial baseline was extracted with `git archive 257482d5 -- astrolabe config run.py scripts/astrolabe`; no other worktree was used. The two-slot timing control used the same modified code on both sides, restoring only the old zero-ready predicate. Historical production runs were not resumed or reclassified.

@@ -19,6 +19,14 @@ from astrolabe.evaluators.scores import (
 )
 
 
+class OutputDirectoryExistsAsFile(FileExistsError):
+    """The control could not create its output directory."""
+
+
+class OutputAncestorIsNotADirectory(NotADirectoryError):
+    """The control could not create the directory for this proposal slot."""
+
+
 class DummyEvaluator(Evaluator):
     """A lightweight evaluator for smoke tests.
 
@@ -95,7 +103,12 @@ class DummyEvaluator(Evaluator):
             # Keep each published Evaluator result immutable. A later rejected
             # candidate must not overwrite the accepted parent's input file.
             structure_dir = structure_dir / "proposal_slots" / str(proposal_slot["slot_id"])
-        structure_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            structure_dir.mkdir(parents=True, exist_ok=True)
+        except FileExistsError as exc:
+            raise OutputDirectoryExistsAsFile(exc.errno, exc.strerror, exc.filename) from exc
+        except NotADirectoryError as exc:
+            raise OutputAncestorIsNotADirectory(exc.errno, exc.strerror, exc.filename) from exc
 
         protein_chains = list(getattr(input_obj, "protein_chains", []) or [])
         if not protein_chains:
