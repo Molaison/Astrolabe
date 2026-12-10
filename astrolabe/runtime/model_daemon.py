@@ -1708,7 +1708,8 @@ class OwnedModelDaemon:
 
         if request.get("type") == "infer":
             from astrolabe.runtime.evaluator_journal import daemon_issued
-            if daemon_issued(self._socket_path, self.generation, request_id, self.pid):
+            if daemon_issued(self._socket_path, self.generation, request_id, self.pid,
+                             owner=self, body=request["payload"]):
                 message["retain_terminal"] = True
 
         def mark_unknown(error, response=None):

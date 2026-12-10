@@ -763,10 +763,18 @@ def _write_execution_summary(args, runtime, *, state, recovery="process_lifetime
         if identity in durable:
             item = durable[identity]
             attempt.update(id=identity, work=item.key.work_id, call=item.key.named_round, status=item.status)
+        if issue := row.get("native_issue"):
+            attempt["native_issue"] = {key: issue[key] for key in (
+                "binding", "input", "identity", "generation", "request", "pid", "host",
+            )}
+            if row.get("terminal_evidence"):
+                attempt["owner_terminal_evidence"] = row["terminal_evidence"]
         if row["status"] == "failed" and "error" in row:
             attempt["error"] = row["error"]
         if "recovery" in row:
-            attempt.update(recovery=row["recovery"], result_source="explicit_reevaluation",
+            source = ("explicit_failed_retry" if row["recovery"].get("policy") == "recovery.retry_failed_attempt"
+                      else "explicit_reevaluation")
+            attempt.update(recovery=row["recovery"], result_source=source,
                            budget_charge=row["budget_charge"])
         attempts.append(attempt)
     checkpoint = runtime.load("run/state")
