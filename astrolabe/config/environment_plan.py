@@ -137,6 +137,27 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
         for field in ("kind", "generator", "mutator", "dplm_alias"):
             if field in initializer:
                 initializer[field] = cfg.initializer[field]
+    # Preserve unresolved site settings while resolving the switches that
+    # actually select a native provider (a literal interpolation is truthy).
+    def project_option(path):
+        node, output = cfg, raw
+        for key in path[:-1]:
+            node = node.get(key)
+            if not OmegaConf.is_dict(node):
+                return
+            if not isinstance(output.get(key), dict):
+                output[key] = OmegaConf.to_container(node, resolve=False)
+            output = output[key]
+        if path[-1] in node:
+            output[path[-1]] = node[path[-1]]
+
+    for section, name in (("post_eval_hooks", "rosetta_minimize"), ("post_eval_hooks", "rosetta_repack"),
+                          ("reference_selection", "hotspot_gate")):
+        project_option((section, name, "enabled"))
+    project_option(("per_residue_scores", "enabled"))
+    if (raw.get("per_residue_scores") or {}).get("enabled"):
+        for alias in cfg.per_residue_scores.get("terms") or {}:
+            project_option(("per_residue_scores", "terms", alias, "_type"))
     if "enable_pyrosetta" in raw:
         raw["enable_pyrosetta"] = cfg.enable_pyrosetta
     if "dynamic_binding_site_enabled" in raw:
@@ -193,10 +214,14 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                         OmegaConf.to_container(value, resolve=True) if OmegaConf.is_config(value) else value
                     )
             kind = str(terms[alias].get("_type") or "")
+            if family == "loss" and kind == "ph_binding_endpoint" and "metric" in term:
+                terms[alias]["metric"] = term.metric
             if family == "evaluator":
                 key = "mol1" if kind.lower() == "mol-1" else kind.lower()
                 merged = merge_component_config(cfg[family], (key,), term, resolve=False)
                 fields = ["run_data_pipeline", "use_template", "use_rna_msa", "service_socket"]
+                if key == "dummy":
+                    fields.append("write_structure")
                 if key == "rhofold":
                     fields.append("relax_steps")
                 if key == "protenix":
@@ -258,7 +283,15 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                             ] = expression
             elif family == "mutator":
                 merged = merge_component_config(cfg[family], MUTATOR_DEFAULTS.get(kind.lower(), ()), term, resolve=False)
-                for field in ("predocker", "runtime_key"):
+                fields = ["predocker", "runtime_key"]
+                if kind.lower() in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton"}:
+                    fields.extend(("preserve_disulfides", "protect_gly_pro"))
+                for field in ("feedback", "network_proposal"):
+                    options = merged.get(field)
+                    if OmegaConf.is_dict(options) and "enabled" in options:
+                        raw_options = OmegaConf.to_container(options, resolve=False)
+                        terms[alias][field] = {**raw_options, "enabled": options.enabled}
+                for field in fields:
                     if field in merged:
                         value = merged[field]
                         terms[alias][field] = (
@@ -507,8 +540,6 @@ def plan_environment(raw, *, requirements=None):
         add(component["name"], component["reason"])
     for requirement in requirements["required_hole_assets"]:
         add("hole", f"{requirement['consumer']} ({requirement['loss']})")
-    if requirements["pyrosetta_required_without_selectors"]:
-        add("pyrosetta", "selected losses, mutator options, hooks or enable_pyrosetta")
     for reason in requirements["required_dalphaball"]:
         add("dalphaball", reason)
     return {

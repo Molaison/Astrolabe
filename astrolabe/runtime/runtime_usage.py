@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from astrolabe.post_eval_hooks import configured_rosetta_hook
 from astrolabe.evaluators.backend_catalog import normalize_initializer_mode
 from astrolabe.evaluators.evaluation_metric_reference import parse_score_expression
 from astrolabe.config.predocker_config import referenced_predockers
@@ -36,6 +37,56 @@ class RuntimeUsage:
     @property
     def used_predocker_aliases(self) -> list[str]:
         return list(self.predocker_terms)
+
+
+def live_pose_consumers(cfg, usage):
+    """Consumers requiring an attached Pose, not merely the PyRosetta module."""
+    from astrolabe.config.loss_metadata import LIVE_POSE_LOSS_TYPES
+
+    reasons = [f"loss.loss_terms.{alias} ({term['_type']})"
+               for alias, term in usage.loss_terms.items() if term.get("_type") in LIVE_POSE_LOSS_TYPES]
+    reasons.extend(sorted(usage.implicit_loss_names & LIVE_POSE_LOSS_TYPES))
+    per_residue = cfg.get("per_residue_scores") or {}
+    if per_residue.get("enabled"):
+        from astrolabe.evaluators.per_residue_scores import per_residue_scores_requires_complex_poses
+        if per_residue_scores_requires_complex_poses(per_residue):
+            reasons.append("per_residue_scores.terms")
+    return reasons
+
+
+def pyrosetta_consumers(cfg, usage):
+    """Selected non-Selector users. Do not probe or initialize any provider here."""
+    from astrolabe.config.loss_metadata import loss_requires_pyrosetta
+
+    reasons = live_pose_consumers(cfg, usage)
+    if cfg.get("enable_pyrosetta", False):
+        reasons.append("enable_pyrosetta")
+    if (cfg.get("reference_selection") or {}).get("hotspot_gate", {}).get("enabled"):
+        reasons.append("reference_selection.hotspot_gate")
+    if (cfg.get("search") or {}).get("algorithm") == "protein_beam":
+        reasons.append("search.algorithm=protein_beam")
+    if configured_rosetta_hook(cfg.get("post_eval_hooks")) is not None:
+        reasons.append("post_eval_hooks (Rosetta)")
+    for alias, term in usage.evaluator_terms.items():
+        kind = str(term.get("_type")).lower()
+        if kind == "rosetta_crystal" or (kind == "dummy" and term.get("write_structure")):
+            reasons.append(f"evaluator.evaluator_terms.{alias} ({kind})")
+    for alias, term in usage.mutator_terms.items():
+        kind = str(term.get("_type")).lower()
+        needs = kind in {"membranempnn", "motifbreaker"}
+        if kind == "rfd4":
+            needs = (term.get("feedback") or {}).get("enabled", False)
+        if kind in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton"}:
+            proton_defaults = (cfg.get("mutator") or {}).get("ProtonPottsMPNN") or {}
+            flags = ("preserve_disulfides", "protect_gly_pro")
+            network = term.get("network_proposal", proton_defaults.get("network_proposal")) or {}
+            needs = any(term.get(flag, proton_defaults.get(flag)) for flag in flags) or network.get("enabled")
+        if needs:
+            reasons.append(f"mutator.mutator_terms.{alias} ({kind})")
+    reasons.extend(f"loss.loss_terms.{alias} ({term['_type']})"
+                   for alias, term in usage.loss_terms.items() if loss_requires_pyrosetta(term.get("_type"), term))
+    reasons.extend(name for name in sorted(usage.implicit_loss_names) if loss_requires_pyrosetta(name, {}))
+    return list(dict.fromkeys(reasons))
 
 
 def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:

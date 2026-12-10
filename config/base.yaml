@@ -30,7 +30,11 @@ rejection_penalty:
   decay: null
   # Last N completed scored mutation decisions; not steps or wall-clock time.
   window: null
+# File-backed structures are the default; this opt-in additionally builds live
+# Rosetta Poses. Native Rosetta components still require their own dependency.
 enable_pyrosetta: false
+# Allow selected consumers to request the Pose view. False does not request it.
+skip_complex_poses: false
 allow_mmcif_pdb_fallback: false
 per_residue_scores:
   enabled: false

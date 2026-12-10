@@ -18,7 +18,7 @@ from astrolabe.config.loss_config import BINDCRAFT_DSSP_LOSSES, DSSP_LOSSES, TMS
 from astrolabe.config.loss_metadata import pyrosetta_loss_types
 from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY, PROPKA_PYTHON_REFERENCE, propka_python_path
 from astrolabe.config.predocker_config import AUTODOCK_METHODS, fpocket_command, predocker_implementation
-from astrolabe.runtime.runtime_usage import analyze_runtime_usage
+from astrolabe.runtime.runtime_usage import analyze_runtime_usage, pyrosetta_consumers
 
 
 def _repo_root() -> Path:
@@ -73,7 +73,7 @@ def _opendde_config_path(value: Any) -> str | None:
 
 def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> dict:
     from astrolabe.config.run_config_lifecycle import prepare_effective_config
-    task_cfg = prepare_effective_config(task_cfg, copy=True)
+    task_cfg = prepare_effective_config(task_cfg, to_container=True)
     req_env_keys: set[str] = set()
     req_repo_files: set[str] = set()
     req_env_repo_files: set[tuple[str, str, str]] = set()
@@ -111,8 +111,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         require_software("gemmi", "repeat_design reads its input coordinate archive")
         task_cfg = {"enable_pyrosetta": uses_rosetta_transform(task_cfg)}
 
-    enable_pyrosetta = bool(task_cfg.get("enable_pyrosetta", True)) if isinstance(task_cfg, dict) else True
-    post_eval_hooks = (task_cfg.get("post_eval_hooks") or {}) if isinstance(task_cfg, dict) else {}
+    enable_pyrosetta = bool(task_cfg.get("enable_pyrosetta", False))
     binding_site_cfg = task_cfg.get("binding_site") if isinstance(task_cfg, dict) else None
     protenix_constraint_cfg = task_cfg.get("protenix_constraint") if isinstance(task_cfg, dict) else None
     dynamic_binding_site_cfg = (
@@ -131,7 +130,11 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     mutator_terms_used = usage.mutator_terms
     predocker_terms_used = usage.predocker_terms
     for alias, definition in usage.loss_terms.items():
-        if definition.get("_type") != "ph_binding_endpoint" or definition.get("metric") != "wyman":
+        if definition.get("_type") != "ph_binding_endpoint":
+            continue
+        if definition.get("metric") == "proton":
+            require_software("proton_pottsmpnn", f"loss.loss_terms.{alias} (metric: proton)")
+        if definition.get("metric") != "wyman":
             continue
         scope = f"loss.loss_terms.{alias}.wyman_python"
         require_software("propka", scope)
@@ -351,9 +354,6 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     if any(t.lower() == "chai1" for t in evaluator_types_used):
         req_imports.add("chai_lab")
 
-    if any(t.lower() == "rosetta_crystal" for t in evaluator_types_used):
-        req_imports.add("pyrosetta")
-
     # These backends own their explicit interpreter/assets in selected term
     # settings, checked by backend_startup, not in a synthetic global env block.
     if any(t.lower() == "bioemu2" for t in evaluator_types_used):
@@ -366,10 +366,6 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             "astrolabe/mutators/wrappers/rfd4_unindexed_worker.py",
             "astrolabe/mutators/rfd4_reconstruction.py",
         }
-        if any(_as_bool((conf.get("feedback") or {}).get("enabled"), default=False)
-               for conf in mutator_terms_used.values()
-               if str(conf.get("_type") or "").lower() == "rfd4"):
-            req_imports.add("pyrosetta")
     if any(t.lower() == "vdm_ligand" for t in mutator_types_used):
         req_repo_files.add("astrolabe/mutators/vdm_ligand.py")
     if any(t.lower() == "vdm_pair" for t in mutator_types_used):
@@ -422,7 +418,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         req_imports.add("prody")
 
     if any(t.lower() == "membranempnn" for t in mutator_types_used):
-        req_imports.update({"pyrosetta", "scipy"})
+        req_imports.add("scipy")
 
     dplm_defaults = (task_cfg.get("mutator") or {}).get("DPLM") or {}
     dplm_options = [
@@ -632,8 +628,6 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
 
     # Loss requirements (external tools)
     reference_selection = task_cfg.get("reference_selection") or {}
-    if reference_selection and reference_selection.get("hotspot_gate", {}).get("enabled", False):
-        req_imports.add("pyrosetta")
     if (reference_selection and reference_selection.get("reference_tmscore", {}).get("enabled", True)) or loss_types & TMSCORE_LOSSES or any(
         isinstance(stage, dict) and stage.get("transition_consistency_gate") is not None
         for stage in (task_cfg.get("stages") or {}).values()
@@ -664,24 +658,12 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     if loss_types & {"ananas_rmsd_raw", "ananas_rmsd_norm"}:
         req_env_keys.add("ananas_path")
 
-    needs_pyrosetta = bool(loss_types & pyro_losses)
-    for conf in mutator_terms_used.values():
-        if str(conf.get("_type") or "").lower() in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton"}:
-            if any(_as_bool(conf.get(flag, proton_defaults.get(flag)), default=False)
-                   for flag in ("preserve_disulfides", "protect_gly_pro")):
-                needs_pyrosetta = True
-            network_proposal = conf.get("network_proposal", proton_defaults.get("network_proposal")) or {}
-            if isinstance(network_proposal, dict) and _as_bool(network_proposal.get("enabled"), default=False):
-                needs_pyrosetta = True
-    if isinstance(post_eval_hooks, dict):
-        rosetta_hook = post_eval_hooks.get("rosetta_minimize") or post_eval_hooks.get("rosetta_repack")
-        if isinstance(rosetta_hook, dict) and bool(rosetta_hook.get("enabled", False)):
-            needs_pyrosetta = True
     from astrolabe.selectors.requirements import selected_selector_backends, selector_import_reasons
 
-    pyrosetta_required_without_selectors = bool(
-        needs_pyrosetta or dalphaball_reasons or enable_pyrosetta or "pyrosetta" in req_imports
-    )
+    pose_consumers = pyrosetta_consumers(task_cfg, usage)
+    for consumer in pose_consumers:
+        require_software("pyrosetta", consumer)
+    pyrosetta_required_without_selectors = bool(pose_consumers or dalphaball_reasons)
     selector_backends = selected_selector_backends(task_cfg, task_cfg)
     req_imports.update(selector_import_reasons(selector_backends))
 

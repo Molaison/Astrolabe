@@ -81,6 +81,18 @@ def check_core_runtime_dependencies() -> None:
             ) from exc
 
 
+def check_pyrosetta_dependency(consumers):
+    """Import only if selected; a broken native extension is not an available runtime."""
+    if consumers:
+        try:
+            importlib.import_module("pyrosetta")
+        except (ImportError, OSError) as exc:
+            raise StartupDependencyError(
+                f"PyRosetta required by {', '.join(consumers)} is unavailable in {sys.executable}: "
+                f"{exc}. Supply the licensed runtime for the selected operation."
+            ) from exc
+
+
 def selector_module_error(module, required_by):
     """Check discovery without importing a provider (which could load native code)."""
     try:
