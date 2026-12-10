@@ -26,6 +26,36 @@ class PairIndexControls(unittest.TestCase):
                 # The range query is a superset; exact Kabsch retains authority.
                 self.assertLessEqual(expected,{(record[0],record[1]) for record in candidates})
 
+    def test_sparse_target_masks_keep_all_roles_and_reversed_assignments(self):
+        source = json.loads((Path(__file__).parent/'fixtures/pocket_pair_geometry.json').read_text())['pairs']
+        index = PairDistanceIndex({i: source[0] for i in range(256)})
+        atom = np.flatnonzero(index.polar_roles[0])[0]
+        anchor = index.anchors[0]
+        # Query exactly at a real polar atom. A distant first hydrogen
+        # cannot exclude the reachable second one.
+        from astrolabe.mutators import vdm_geometry as g
+        coords = []
+        for role in index.records[0][1]:
+            unit = source[0][role]
+            names = set(g.HYDROGEN_PARENT.get(unit['aa'], {}).values()) | set(g.ACCEPTORS.get(unit['aa'], ()))
+            coords.extend(unit['sidechain'][name] for name in sorted(names) if name in unit['sidechain'])
+        point = np.asarray(coords[atom])
+        targets = [dict(coordinates=point, roles=['donor'], hydrogens=[point+200., point]),
+                   dict(coordinates=point, roles=['acceptor'])]
+        cached = TargetedPairIndex(index, targets, ())
+        for anchors in (anchor, anchor[[3, 4, 5, 0, 1, 2]]):
+            for flags in ((True, False), (False, True), (True, True), (False, False)):
+                raw = index.query_fits(anchors, .1, target_atoms=targets, mutable_endpoints=flags)
+                result = cached.query_fits(anchors, .1, mutable_endpoints=flags)
+                self.assertEqual(raw['counts']['index_target_candidates'],
+                                 result['counts']['index_target_candidates'])
+                self.assertEqual([(x[0][0], x[0][1], x[1]) for x in raw['fits']],
+                                 [(x[0][0], x[0][1], x[1]) for x in result['fits']])
+                if all(flags):
+                    self.assertGreaterEqual(len(result['fits']), 256)
+                    self.assertGreater(result['counts']['index_endpoint_mask_hits'], 0)
+        self.assertEqual(len(cached._site_masks), 2)
+
     def test_unreachable_separation_is_rejected(self):
         pairs=json.loads((Path(__file__).parent/'fixtures/pocket_pair_geometry.json').read_text())['pairs']
         index=PairDistanceIndex(dict(enumerate(pairs)))
@@ -191,6 +221,29 @@ class BatchPairControls(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'corrupt'):
                 pair_index(library, cache)
         _load_pair_index.cache_clear()
+
+
+class RotationBoundTests(unittest.TestCase):
+    def test_proper_rotation_bound_rejects_only_above_svd_limit(self):
+        rng = np.random.default_rng(632)
+        for rank in (1, 2, 3):
+            # Include mirror images, singular covariance and near-equality.
+            tc = rng.normal(size=(6, 3))
+            tc[:, rank:] = 0.
+            tc -= tc.mean(0)
+            xc = rng.normal(size=(1024, 6, 3))
+            xc[0] = tc
+            xc[1] = tc * [-1., 1., 1.]
+            xc -= xc.mean(1, keepdims=True)
+            m = np.einsum('nki,kj->nij', xc, tc)
+            u, _, vt = np.linalg.svd(m)
+            u[:, :, 2] *= np.linalg.det(u @ vt)[:, None]
+            rmsd = np.sqrt(np.mean(np.sum((xc @ (u @ vt)-tc)**2, axis=2), axis=1))
+            for limit in (1e-8, .1, 1., 1.5, 2., np.nextafter(rmsd, np.inf)):
+                possible = PairDistanceIndex._rotation_possible(xc, tc, m, limit)
+                self.assertTrue(np.all(possible[rmsd <= limit]))
+            self.assertTrue(np.any(~PairDistanceIndex._rotation_possible(xc, tc, m, .1)))
+
 
 
 class RealTargetPredicateReplay(unittest.TestCase):

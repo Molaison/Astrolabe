@@ -23,6 +23,24 @@ from scipy.spatial import cKDTree
 from astrolabe.mutators import vdm_geometry as geometry
 
 
+def _partner_roles(target):
+    return (2 if 'donor' in target['roles'] else 0) | (1 if 'acceptor' in target['roles'] else 0)
+
+
+def _radial_possible(features, anchors, target, threshold):
+    def within(point, radius):
+        distances = np.linalg.norm(anchors-point, axis=1)
+        residual = np.maximum(np.abs(features-distances)-radius, 0.)
+        return np.sum(residual*residual, axis=-1) <= threshold
+    allowed = within(target['coordinates'], 3.5)
+    if _partner_roles(target) == 2 and target.get('hydrogens'):
+        hydrogen_allowed = np.zeros_like(allowed)
+        for hydrogen in target['hydrogens']:
+            hydrogen_allowed |= within(hydrogen, 2.6)
+        allowed &= hydrogen_allowed
+    return allowed
+
+
 class PairDistanceIndex:
     """Source arrays are static; request identities/targets are not cached."""
 
@@ -143,10 +161,11 @@ class PairDistanceIndex:
             if _target_prefilter is not None:
                 ids, prefilter_counts = _target_prefilter(anchors, max_backbone_rmsd, ids, mutable_endpoints)
                 counts.update(prefilter_counts)
-            full_start = time.monotonic()
-            ids = self._target_ids(ids, anchors, max_backbone_rmsd,
-                                   target_atoms, mutable_endpoints)
-            counts['index_full_target_seconds'] = time.monotonic()-full_start
+            else:
+                full_start = time.monotonic()
+                ids = self._target_ids(ids, anchors, max_backbone_rmsd,
+                                       target_atoms, mutable_endpoints)
+                counts['index_full_target_seconds'] = time.monotonic()-full_start
         counts['index_target_candidates'] = len(ids)
         counts['index_target_seconds'] = time.monotonic()-start
         return ids, counts
@@ -155,26 +174,14 @@ class PairDistanceIndex:
         if len(mutable_endpoints) != 2:
             raise ValueError('mutable_endpoints must contain two booleans')
         needed = np.zeros(len(ids), dtype=bool)
-        features = self.polar_distances[ids]
         roles = self.polar_roles[ids]
         mutable = np.asarray(mutable_endpoints, dtype=bool)[self.polar_endpoints[ids]]
         threshold = 6*max_backbone_rmsd**2+1e-7
         for target in targets:
-            compatible = ((roles & 2) != 0) if 'donor' in target['roles'] else np.zeros_like(roles, dtype=bool)
-            if 'acceptor' in target['roles']:
-                compatible |= (roles & 1) != 0
-            compatible &= mutable
-            distances = np.linalg.norm(anchors-target['coordinates'], axis=1)
-            residual = np.maximum(np.abs(features-distances)-3.5, 0.)
-            allowed = compatible & (np.sum(residual*residual, axis=2) <= threshold)
-            if 'donor' in target['roles'] and 'acceptor' not in target['roles'] and target.get('hydrogens'):
-                hydrogen_allowed = np.zeros_like(allowed)
-                for hydrogen in target['hydrogens']:
-                    hd = np.linalg.norm(anchors-hydrogen, axis=1)
-                    excess = np.maximum(np.abs(features-hd)-2.6, 0.)
-                    hydrogen_allowed |= np.sum(excess*excess, axis=2) <= threshold
-                allowed &= hydrogen_allowed
-            needed |= np.any(allowed, axis=1)
+            row, atom = np.nonzero(mutable & ((roles & _partner_roles(target)) != 0) & ~needed[:, None])
+            features = self.polar_distances[ids[row], atom]
+            valid = _radial_possible(features, anchors, target, threshold)
+            needed[row[valid]] = True
         return ids[needed]
 
     def _attachment_mask(self, ids, rotations, translations, anchors, limits):
@@ -210,6 +217,30 @@ class PairDistanceIndex:
         ids, _ = self._candidate_ids(anchors, max_backbone_rmsd, **kwargs)
         return [self.records[i] for i in ids]
 
+    @staticmethod
+    def _rotation_possible(xc, tc, covariance, max_backbone_rmsd):
+        """Reject only when no proper rotation can meet the six-anchor RMSD.
+
+        For singular values a >= b >= abs(c), sign(c) = sign(det(M)), the
+        four rotation quaternion eigenvalues are a+b+c, a-b-c, -a+b-c and
+        -a-b+c. All but the first are <= a <= ||M||_F. Above that bound,
+        the characteristic polynomial is positive iff the requested trace
+        exceeds the maximum. Its coefficients use ||M||_F, det(M), and the
+        squared Frobenius norm of its cofactors. Roundoff and degenerate
+        boundaries fall through to the original float64 SVD.
+        """
+        scale = np.einsum('nij,nij->n', xc, xc) + np.sum(tc*tc)
+        x = .5*(scale-6*max_backbone_rmsd**2)
+        delta = x*x-np.einsum('nij,nij->n', covariance, covariance)
+        a, b, c, d, e, f, g, h, i = covariance.reshape(-1, 9).T
+        p, q, r = e*i-f*h, f*g-d*i, d*h-e*g
+        det = a*p+b*q+c*r
+        cof = (p*p+q*q+r*r+(c*h-b*i)**2+(a*i-c*g)**2+(b*g-a*h)**2+
+               (b*f-c*e)**2+(c*d-a*f)**2+(a*e-b*d)**2)
+        poly = delta*delta-4*cof-8*det*x
+        tolerance = 1e-10*np.maximum(1., scale**2)
+        return ~((x > 0) & (delta > tolerance) & (poly > tolerance*scale**2))
+
     def query_fits(self, anchors, max_backbone_rmsd, *, attachment_limits=None, **kwargs):
         """Return exact fits; identity/exclusion/budget validation stays native.
 
@@ -223,11 +254,18 @@ class PairDistanceIndex:
         target_center = anchors.mean(axis=0)
         tc = anchors-target_center
         fits = []
-        backbone_accepted = 0
+        backbone_accepted = svd_count = 0
         for offset in range(0, len(ids), 65536):
             batch = ids[offset:offset+65536]
             xc = self.centered[batch]
-            u, _, vt = np.linalg.svd(np.einsum('nki,kj->nij', xc, tc))
+            covariance = np.einsum('nki,kj->nij', xc, tc)
+            if len(batch) >= 128:
+                possible = self._rotation_possible(xc, tc, covariance, max_backbone_rmsd)
+                batch, xc, covariance = batch[possible], xc[possible], covariance[possible]
+            if not len(batch):
+                continue
+            svd_count += len(batch)
+            u, _, vt = np.linalg.svd(covariance)
             d = np.ones((len(batch), 3))
             d[:, 2] = np.linalg.det(u @ vt)
             rotations = (u*d[:, None, :]) @ vt
@@ -245,6 +283,7 @@ class PairDistanceIndex:
                 fits.append((self.records[record_id], float(rmsds[k]), rotation, translation))
         counts.update(distance_candidates=len(ids), backbone_fits=len(ids),
                       rejected_backbone=len(ids)-backbone_accepted,
+                      index_svd_count=svd_count, index_rotation_bound_rejected=len(ids)-svd_count,
                       index_attachment_rejected=backbone_accepted-len(fits),
                       index_attachment_candidates=len(fits),
                       index_fit_seconds=time.monotonic()-start)
@@ -252,7 +291,7 @@ class PairDistanceIndex:
 
 
 class TargetedPairIndex:
-    """Parent-bound target masks; at most 128 packed site masks are retained.
+    """Parent-bound target masks; at most 128 sparse masks and 192 MiB retained.
 
     A repairing polar atom belongs to one template endpoint. Its three own
     backbone errors already obey sum(error**2) <= 6*e**2. Testing just these
@@ -267,70 +306,88 @@ class TargetedPairIndex:
         self.target_atoms = copy.deepcopy(target_atoms)
         self.removal_targets = frozenset(removal_targets)
         self._site_masks = OrderedDict()
+        self._mask_bytes = 0
+        self._owner_atoms = None
         self._mask_lock = threading.RLock()
 
     def _site_mask(self, anchors, max_backbone_rmsd):
         key = (float(max_backbone_rmsd), np.asarray(anchors, dtype=float).tobytes())
         with self._mask_lock:
             if key in self._site_masks:
-                mask = self._site_masks.pop(key)
-                self._site_masks[key] = mask
-                return mask, False
-        count = len(self.records)
-        reachable = np.zeros(count, dtype=bool)
-        # Broader roundoff guard than the downstream six-anchor predicate.
-        threshold = 6*max_backbone_rmsd**2
-        threshold += 1e-6*max(1., threshold)
-        distances = [np.linalg.norm(anchors-t['coordinates'], axis=1) for t in self.target_atoms]
-        hydrogens = [[np.linalg.norm(anchors-h, axis=1) for h in t.get('hydrogens', ())]
-                     for t in self.target_atoms]
-        for start in range(0, count, 16384):
-            stop = min(start+16384, count)
-            features = self.index.polar_distances[start:stop, :, :3]
-            roles = self.index.polar_roles[start:stop]
-            owner = self.index.polar_endpoints[start:stop] == 0
-            needed = np.zeros(stop-start, dtype=bool)
-            for target, d, hs in zip(self.target_atoms, distances, hydrogens):
-                compatible = ((roles & 2) != 0) if 'donor' in target['roles'] else np.zeros_like(roles, dtype=bool)
-                if 'acceptor' in target['roles']:
-                    compatible |= (roles & 1) != 0
-                residual = np.maximum(np.abs(features-d)-3.5, 0.)
-                allowed = owner & compatible & (np.sum(residual*residual, axis=2) <= threshold)
-                if 'donor' in target['roles'] and 'acceptor' not in target['roles'] and hs:
-                    hydrogen_allowed = np.zeros_like(allowed)
-                    for hd in hs:
-                        excess = np.maximum(np.abs(features-hd)-2.6, 0.)
-                        hydrogen_allowed |= np.sum(excess*excess, axis=2) <= threshold
-                    allowed &= hydrogen_allowed
-                needed |= np.any(allowed, axis=1)
-            reachable[start:stop] = needed
-        packed = np.packbits(reachable, bitorder='little')
-        with self._mask_lock:
-            self._site_masks[key] = packed
-            self._site_masks.move_to_end(key)
-            while len(self._site_masks) > 128:
-                self._site_masks.popitem(last=False)
-        return packed, True
+                self._site_masks.move_to_end(key)
+                return self._site_masks[key], False
+            # Cache each reachable (record, polar atom) for each target. Only
+            # the owner side is needed: reversing an assignment is id XOR 1.
+            index = self.index
+            flat_dtype = np.min_scalar_type(index.polar_roles.size)
+            threshold = 6*max_backbone_rmsd**2
+            threshold += 1e-6*max(1., threshold)
+            if self._owner_atoms is None:
+                owner = (index.polar_endpoints == 0) & (index.polar_roles != 0)
+                slots = np.flatnonzero(owner).astype(flat_dtype)
+                roles = index.polar_roles.ravel()[slots]
+                features = index.polar_distances.reshape(-1, 6)[slots, :3]
+                self._owner_atoms = slots, roles, features
+            slots, roles, features = self._owner_atoms
+            masks = []
+            # A single CA radial error already bounds the full residual
+            # from below. Avoid constructing any (atom,3) arrays for distant
+            # targets. Only complete three- and six-anchor tests decide.
+            radius = 3.5+math.sqrt(threshold)
+            for target in self.target_atoms:
+                distance = np.linalg.norm(anchors[1]-target['coordinates'])
+                possible = np.abs(features[:, 1]-distance) <= radius
+                possible &= (roles & _partner_roles(target)) != 0
+                rows = np.flatnonzero(possible)
+                valid = _radial_possible(features[rows], anchors, target, threshold)
+                masks.append(slots[rows[valid]])
+            self._site_masks[key] = masks
+            self._mask_bytes += sum(m.nbytes for m in masks)
+            while len(self._site_masks) > 128 or self._mask_bytes > 192*1024**2:
+                _, removed = self._site_masks.popitem(last=False)
+                self._mask_bytes -= sum(m.nbytes for m in removed)
+            return masks, True
 
     def _endpoint_prefilter(self, anchors, max_backbone_rmsd, ids, mutable_endpoints):
+        if len(mutable_endpoints) != 2:
+            raise ValueError('mutable_endpoints must contain two booleans')
         start = time.monotonic()
         counts = dict(index_endpoint_mask_builds=0, index_endpoint_mask_hits=0)
         # Whole-library mask preparation cannot amortize a tiny candidate list.
         # This selects an execution strategy only, never a candidate quota.
         if len(ids) < min(8192, max(1, len(self.records)//8)):
-            counts.update(index_endpoint_candidates=len(ids), index_endpoint_seconds=time.monotonic()-start)
-            return ids, counts
-        reachable = np.zeros(len(ids), dtype=bool)
+            counts.update(index_endpoint_candidates=len(ids), index_endpoint_seconds=0.)
+            filtered = self.index._target_ids(ids, anchors, max_backbone_rmsd,
+                                              self.target_atoms, mutable_endpoints)
+            counts['index_full_target_seconds'] = time.monotonic()-start
+            return filtered, counts
+        active = np.zeros(len(self.records), dtype=bool)
+        active[ids] = True
+        masks = []
         for endpoint, mutable in enumerate(mutable_endpoints):
-            if not mutable:
-                continue
-            mask, built = self._site_mask(anchors[3*endpoint:3*endpoint+3], max_backbone_rmsd)
-            counts['index_endpoint_mask_builds' if built else 'index_endpoint_mask_hits'] += 1
-            oriented = ids if endpoint == 0 else ids ^ 1
-            reachable |= ((mask[oriented >> 3] >> (oriented & 7).astype(np.uint8)) & 1).astype(bool)
-        ids = ids[reachable]
-        counts.update(index_endpoint_candidates=len(ids), index_endpoint_seconds=time.monotonic()-start)
-        return ids, counts
+            if mutable:
+                mask, built = self._site_mask(anchors[3*endpoint:3*endpoint+3], max_backbone_rmsd)
+                counts['index_endpoint_mask_builds' if built else 'index_endpoint_mask_hits'] += 1
+                masks.append((endpoint, mask))
+        counts['index_endpoint_seconds'] = time.monotonic()-start
+        start = time.monotonic()
+        width = self.index.polar_roles.shape[1]
+        reachable = np.zeros(len(self.records), dtype=bool)
+        passed = np.zeros(len(self.records), dtype=bool)
+        for endpoint, mask in masks:
+            for target, slots in zip(self.target_atoms, mask):
+                if not len(slots):
+                    continue
+                records = (slots // width) ^ endpoint
+                take = active[records]
+                rid = records[take]
+                reachable[rid] = True
+                features = self.index.polar_distances[rid, slots[take] % width]
+                valid = _radial_possible(features, anchors, target, 6*max_backbone_rmsd**2+1e-7)
+                passed[rid[valid]] = True
+                active[rid[valid]] = False
+        counts.update(index_endpoint_candidates=int(reachable.sum()), index_full_target_seconds=time.monotonic()-start)
+        return ids[passed[ids]], counts
 
     def query(self, anchors, max_backbone_rmsd, **kwargs):
         return self.index.query(anchors, max_backbone_rmsd, target_atoms=self.target_atoms,
@@ -454,9 +511,12 @@ def pair_index(path, index_cache=None):
 
 def pair_repair_options(*, structure_path, binder_chain, binder_sequence, mutable_positions,
                         library_path, sites, max_candidates=None, clash_checker=None, placement_filter=None,
-                        target_atoms=None, removal_targets=(), index_cache=None):
+                        target_atoms=None, removal_targets=(), index_cache=None, scan_workers=None):
     if max_candidates is not None and (type(max_candidates) is not int or max_candidates < 1):
         raise ValueError('max_candidates must be None or a positive integer')
+    parameters = {'pair_types': 'all'}
+    if scan_workers is not None:
+        parameters['scan_workers'] = scan_workers
     snapshot,index,load_seconds = pair_index(library_path, index_cache=index_cache)
     source_identity = index.source_identity
     cache_origin = index.cache_origin
@@ -467,7 +527,7 @@ def pair_repair_options(*, structure_path, binder_chain, binder_sequence, mutabl
     final = geometry._search_pair_geometry(structure_path=structure_path,binder_chain=binder_chain,
         binder_sequence=binder_sequence,mutable_positions=mutable_positions,library_path=library_path,
         reference_sequence=binder_sequence,max_total_mutations=2,max_edits=2,sites=sites,
-        parameters={'pair_types':'all'},_pair_set=search,
+        parameters=parameters,_pair_set=search,
         _library_snapshot=snapshot,_candidate_record_index=index,_clash_checker=clash_checker,
         _placement_filter=placement_filter)
     return dict(options=search['options'],search_exhausted=search['search_exhausted'],
