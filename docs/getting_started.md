@@ -6,18 +6,25 @@ you need.
 
 ## Install the CPU package
 
-Astrolabe requires Python 3.11 or newer. Run these commands in the full
+Start with Git and Python 3.11 or newer with venv and pip. These steps do not
+assume uv, Conda, Apptainer, or just. Run the commands in the full
 checkout and keep it in place. An editable install lets the same CLI find
 `scripts/install.py` when you later select a model profile.
 
 ```bash
+git clone https://github.com/Molaison/Astrolabe.git
+cd Astrolabe
+python3 --version  # Must be 3.11 or newer
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
+astrolabe --help
 astrolabe setup
 astrolabe doctor
 astrolabe demo --out-dir outputs/cpu-demo
 ```
+
+If `python3` is older, use `python3.11 -m venv .venv` instead.
 
 `astrolabe setup` uses the `cpu` profile by default. The CPU profile downloads
 no models, builds no container, and imports no model runtime. It reports the
@@ -164,13 +171,14 @@ paths before writing a site profile.
 | `protein` | `alphafold2`, `ligandmpnn` | A smaller public protein setup that combines structure evaluation with sequence design. |
 | `af3` | `alphafold3`, `af3-turboab`, `hmmer` | AlphaFold 3 with user-supplied licensed parameters and the public TurboAb library. |
 | `rna` | `rhofold`, `nampnn` | The existing catalog RNA profile. |
+| `layered-all` | Layered-host compatible software, excluding PyRosetta | Broad layered install without external runtimes. |
 | `all` | Every software ID in the installed catalog | Full inventory planning and explicitly prepared site installs. |
 
 The `protein` profile is smaller than the catalog's `core` and `public`
 profiles, but it still installs scientific runtimes and downloads public model
 assets. It is not a CPU profile.
 
-`all` includes restricted, gated, public, bundled, container-provided, and
+For container setup, `all` includes restricted, gated, public, bundled, container-provided, and
 manual software. It requires the AF3 weights path, every applicable license
 acceptance, source code for Astrolabe's installer, and any manual resources
 listed by the selected software.
@@ -194,6 +202,122 @@ software IDs.
 
 The default installation root is `~/.gh_envs`. Select another persistent root
 with `--root`.
+
+## Install on a layered host
+
+For a small real installation on x86-64 Linux (no model, GPU, or accelerator base),
+use the bundled DAlphaBall executable. The host needs its shared libraries,
+including libgfortran.so.3. Use a new root and do not activate the checkout:
+
+```bash
+ROOT="$PWD/dalphaball-install"
+astrolabe setup --runner-backend layered-host --software dalphaball --root "$ROOT" --no-activate-checkout
+printf 'NPOINTS 1\nCOORDS\n0 0 0 1\nEND\n' | "$ROOT/tools/DAlphaBall.gcc" surf_vol
+```
+
+The unit sphere gives area 12.56637 and volume 4.18879. This checks the installed
+binary, not a Rosetta loss. For the complete selection and its missing prerequisites
+without installing either accelerator base, run
+`astrolabe setup --runner-backend layered-host --profile all --json`.
+The plan names the base locks, incremental inputs, site requirements and license
+gates. SurfPro, SurfDesign and RAPiDock remain supported through their existing
+isolated recipes; none is a reviewed thin layer. See the [host installer](third_party_envs.md).
+
+From the activated venv in the full Git checkout, choose one setup command
+for the runtime you need:
+
+```bash
+astrolabe setup --runner-backend layered-host --profile protein
+astrolabe setup --runner-backend layered-host --software boltz,chai1
+astrolabe setup --runner-backend layered-host --software esmfold2 --accept-license esmfold2-aup
+astrolabe setup --runner-backend layered-host --command run --task release_protein
+```
+
+The last command installs for the task; it does not run the task. For a task
+that selects AF3, supply `--af3-weights /path/to/authorized/models` before
+`--command`. Put `--json` before `--command` to preview the plan without
+downloads or writes:
+
+```bash
+astrolabe setup --runner-backend layered-host --json --command run --task release_protein
+```
+
+Accepted `--runner-backend` choices are `apptainer`
+(the default for container setup), `docker-apptainer`, `native`, and
+`layered-host`. Container setup also forwards repeatable `--overlay-layer PATH`;
+see the [SIF overlay workflow](../container/README.md#mount-a-tool-layer-on-a-full-sif).
+
+For the broad layered install:
+
+```bash
+export ASTROLABE_ROOT="$HOME/.gh_envs"
+export AF3_MODELS=/path/to/authorized/af3/models
+export PROTENIX_ASSETS=/path/to/protenix/assets
+export PROTON_CHECKPOINTS=/path/to/proton/checkpoints
+export HBPLUS=/path/to/hbplus
+astrolabe setup --runner-backend layered-host --profile layered-all \
+  --root "$ASTROLABE_ROOT" \
+  --accept-license esm3-noncommercial,esmfold2-aup \
+  --af3-weights "$AF3_MODELS" \
+  --protenix-assets "$PROTENIX_ASSETS" \
+  --env-default "GH_WEIGHT_PROTON_POTTSMPNN=$PROTON_CHECKPOINTS" \
+  --env-default "GH_PROTON_POTTSMPNN_HBPLUS=$HBPLUS"
+```
+
+`layered-all` selects 15 distinct thin layers and the consolidated `base-v1`
+components, excluding PyRosetta. To install dependencies only, replace
+the asset options with `--skip-assets --allow-missing-af3`. This yields a
+partial receipt, not an inference-ready installation; the same explicit
+license acceptances still apply. With `layered-host`, `--profile all` also
+selects PyRosetta (add `--accept-license pyrosetta-license`). It reports
+isolated/external entries such as `mol1`, `rf3`, `rfd3`, and `rfd4` and
+manual dependencies rather than installing them. An external-only selection
+fails if the required site runtime is missing.
+
+On `layered-host`, `--software proteinmpnn` is an installation alias for
+`--software ligandmpnn`. Either spelling, both together, or `--profile all`
+plans one `base-v1` layer at `ROOT/envs/ligandmpnn`. The plan lists the
+resolved software; its argv retains the original request. This does not change
+the task's `mpnn.backend`, checkpoint, or model type: ProteinMPNN and LigandMPNN
+share installation files, not model identity. Outside layered setup, select
+the registered software ID `ligandmpnn`.
+
+For the full catalog route:
+
+```bash
+astrolabe setup --runner-backend layered-host --profile all \
+  --root "$ASTROLABE_ROOT" \
+  --accept-license esm3-noncommercial,esmfold2-aup,pyrosetta-license \
+  --af3-weights "$AF3_MODELS" \
+  --protenix-assets "$PROTENIX_ASSETS" \
+  --env-default "GH_WEIGHT_PROTON_POTTSMPNN=$PROTON_CHECKPOINTS" \
+  --env-default "GH_PROTON_POTTSMPNN_HBPLUS=$HBPLUS"
+```
+
+`all` installs the compatible managed layers and records the manual or
+licensed entries it cannot provision. Supply their documented site paths to
+use them. For example, RF3/RFD3 use `--rf3-python`, `--rf3-repo`,
+`--rf3-checkpoint`, and `--rfd3-checkpoint`; RFD4 and Mol-1 use their
+`ASTROLABE_RFD4_*` and `GH_MOL1_*` settings. Proton still needs its separate
+weights and HBPLUS executable. A missing external-only selection stops before
+installation.
+
+ESM3 and other Hugging Face downloads may need `HF_TOKEN` exported in the
+shell before setup. Do not pass credentials through `--env-default`; runtime
+receipts record those values.
+
+The root defaults to `~/.gh_envs`; use `--root` to choose a different location.
+Keep the root on one filesystem for hardlinked environments. Setup can
+bootstrap uv under `ROOT/.bin` and micromamba for `base-v1` when needed. Use
+separate roots for different immutable `base-v1` editions, including editions
+with RPXDock or PyRosetta.
+
+Look for `ROOT/config/env/env_local.yaml`, `ROOT/config/env/runtime_local.json`,
+and the receipt `ROOT/assets/layered-host-install.json`. Successful setup
+writes checkout configuration by default. Use `--no-activate-checkout` to
+leave the checkout alone. Use `--skip-submodules` only when the selected
+sources are already prepared. `--skip-import-smoke` omits import checks;
+neither installation nor an import check runs GPU inference.
 
 ## Install without containers
 
@@ -259,10 +383,12 @@ parameters directory.
 
 ## Accept licenses explicitly
 
-Astrolabe never accepts a license for you. For the current catalog, the
-installation path can require:
+Astrolabe itself uses `Apache-2.0`, recorded in [LICENSE](../LICENSE), and needs
+no `--accept-license` flag. Model and tool terms are separate. Astrolabe never
+accepts a license for you. The catalog can require these acceptance IDs:
 
 ```text
+Apache-2.0 (Astrolabe package; no acceptance flag)
 esm3-noncommercial
 esmfold2-aup
 pyrosetta-license
@@ -310,11 +436,16 @@ The onboarding CLI forwards these installer controls as argv items:
 --apptainer-bin PATH
 --sif PATH
 --container-build-cache PATH
+--container-python PATH
+--from-sif PATH
+--overlay-layer PATH
+--skip-assets
+--allow-missing-af3
 --site-software NAME
 --extra-bind HOST:CONTAINER
 --env-default KEY=VALUE
 --container-builder apptainer|docker
---runner-backend apptainer|docker-apptainer
+--runner-backend apptainer|docker-apptainer|native|layered-host
 --bootstrap-apptainer auto|always|never
 ```
 

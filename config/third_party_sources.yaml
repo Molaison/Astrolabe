@@ -6,6 +6,7 @@
 # - fork_backed_submodule: `.gitmodules` points at a GH-maintained fork.
 # - fork_backed_submodule_plus_patch: fork plus a small local patch overlay.
 # - official_submodule: upstream submodule with no repo-owned patch.
+# - in_tree: reviewed source files committed directly to Astrolabe.
 # Branch-backed entries also pin expected_commit so the superproject gitlink
 # cannot silently remain on an upstream ancestor instead of the reviewed branch.
 #
@@ -13,6 +14,14 @@
 # to a reviewed fork and the local patch is removed or reduced to a small overlay.
 
 components:
+  usalign:
+    path: vendor/usalign
+    source_mode: in_tree
+    expected_url: https://github.com/pylelab/USalign
+    required_files: [LICENSE, Makefile, USalign.cpp]
+    migration_status: in_tree
+    reason: Shared US-align executable built from tracked C++ sources.
+
   proton_pottsmpnn:
     path: vendor/proton_pottsmpnn
     source_mode: pinned_raw_snapshot

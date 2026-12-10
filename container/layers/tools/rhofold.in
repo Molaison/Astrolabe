@@ -1,0 +1,2 @@
+# rhofold, base-v1. Incremental wheels only; see relaxations.yaml.
+openmm==8.2.0

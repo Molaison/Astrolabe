@@ -1,0 +1,2 @@
+# dplm, base-v1. Incremental wheels only; see relaxations.yaml.
+peft==0.11.1

@@ -24,6 +24,143 @@
 # - Initialize them first:
 #     git submodule update --init --recursive
 
+# Only --profile layered selects these environments. The catalog owns tool
+# requirements and base assignment; the installer reads the existing base locks.
+layered_envs:
+  - name: base-v1
+    manager: uv-base
+    base_id: base-v1
+    install_conda_tools: true
+    extra_requirements:
+      - "{{REPO_ROOT}}/container/requirements.selectors.lock"
+      - "{{REPO_ROOT}}/container/requirements.rna.lock"
+    export:
+      subprocess_envs.astrolabe.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.meeko.python_bin: {value: "{{PYTHON_BIN}}", env_var: GH_MEEKO_PYTHON}
+      subprocess_envs.meeko.pythonpath: {value: null, env_var: GH_MEEKO_PYTHONPATH, optional: true}
+      subprocess_envs.propka.python_bin: {value: "{{PYTHON_BIN}}", env_var: GH_PROPKA_PYTHON}
+      obabel_path: {value: "{{PREFIX}}/bin/obabel", env_var: GH_OBABEL}
+      autodock.vina_path: {value: "{{PREFIX}}/bin/vina", env_var: GH_VINA}
+      autodock.mk_prepare_receptor: {value: "{{PREFIX}}/bin/mk_prepare_receptor.py", env_var: GH_MK_PREPARE_RECEPTOR}
+      autodock.mk_prepare_ligand: {value: "{{PREFIX}}/bin/mk_prepare_ligand.py", env_var: GH_MK_PREPARE_LIGAND}
+      fpocket_path: {value: "{{PREFIX}}/bin/fpocket", env_var: GH_FPOCKET}
+      hole_path: "{{PREFIX}}/bin/hole"
+      hole_radius_file: {value: "{{PREFIX}}/share/hole2/rad/simple.rad", env_var: GH_HOLE_RADIUS_FILE}
+      hmmer.dir: {value: "{{PREFIX}}/bin", env_var: GH_HMMER_DIR}
+      dssp_path: {value: "{{PREFIX}}/bin/mkdssp", env_var: GH_DSSP}
+      usalign_path: {value: "{{PREFIX}}/bin/USalign", env_var: GH_USALIGN}
+      subprocess_envs.rpxdock.python_bin: {value: "{{PYTHON_BIN}}", env_var: GH_RPXDOCK_PYTHON, optional: true}
+      subprocess_envs.rpxdock.repo_path: {value: "{{REPO_ROOT}}/vendor/rpxdock", env_var: GH_RPXDOCK_REPO, optional: true}
+      subprocess_envs.rpxdock.willutil_repo_path: {value: "{{REPO_ROOT}}/vendor/willutil", env_var: GH_WILLUTIL_REPO, optional: true}
+  - name: base-v2
+    manager: uv-base
+    base_id: base-v2
+  - name: alphafold2
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: alphafold2
+    export:
+      subprocess_envs.af2.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.af2.repo_path: "{{REPO_ROOT}}/vendor/alphafold2"
+  - name: alphafold3
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: alphafold3
+    export:
+      subprocess_envs.af3.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.af3.repo_path: "{{REPO_ROOT}}/vendor/alphafold3"
+  - name: boltz
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: boltz
+    export:
+      subprocess_envs.boltz.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.boltz.repo_path: "{{REPO_ROOT}}/vendor/boltz"
+  - name: chai1
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: chai1
+    export:
+      subprocess_envs.chai.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.chai.repo_path: "{{REPO_ROOT}}/vendor/chai_lab"
+  - name: protenix
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: protenix
+    export:
+      subprocess_envs.protenix.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.protenix.repo_path: "{{REPO_ROOT}}/vendor/protenix"
+  - name: esmfold
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: esmfold
+    export:
+      subprocess_envs.esmfold.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.esmfold.repo_path: "{{REPO_ROOT}}/vendor/openfold_esm2"
+  - name: rhofold
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: rhofold
+    export:
+      subprocess_envs.rhofold.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.rhofold.repo_path: "{{REPO_ROOT}}/vendor/rhofold"
+  - name: opendde
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: opendde
+    export:
+      subprocess_envs.opendde.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.opendde.repo_path: "{{REPO_ROOT}}/vendor/opendde"
+  - name: esm3
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: esm3
+    export:
+      subprocess_envs.esm3.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.esm3.repo_path: "{{REPO_ROOT}}/vendor/esm3"
+  - name: dplm
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: dplm
+    export:
+      subprocess_envs.dplm.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.dplm.repo_path: "{{REPO_ROOT}}/vendor/dplm"
+  - name: esmif
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: esmif
+    export:
+      subprocess_envs.esmif.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.esmif.repo_path: "{{REPO_ROOT}}/vendor/esm2"
+  - name: ligandmpnn
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: ligandmpnn
+    export:
+      subprocess_envs.ligandmpnn.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.proteinmpnn.python_bin: "{{PYTHON_BIN}}"
+  - name: nampnn
+    manager: uv-thin-layer
+    base_id: base-v1
+    tool: nampnn
+    export:
+      subprocess_envs.nampnn.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.nampnn.repo_path: "{{REPO_ROOT}}/vendor/na_mpnn"
+  - name: esmfold2
+    manager: uv-thin-layer
+    base_id: base-v2
+    tool: esmfold2
+    export:
+      subprocess_envs.esmfold2.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.esmfold2.esm_repo_path: "{{REPO_ROOT}}/vendor/biohub_esm"
+  - name: proton_pottsmpnn
+    manager: uv-thin-layer
+    base_id: base-v2
+    tool: proton_pottsmpnn
+    export:
+      subprocess_envs.proton_pottsmpnn.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.proton_pottsmpnn.repo_path: "{{REPO_ROOT}}/vendor/proton_pottsmpnn"
+
 envs:
   # Manual external runtime: export paths only, never install into or mutate
   # the shared Mol-1 environment/source. See docs/mol1_constraint.md.

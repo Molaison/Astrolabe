@@ -23,6 +23,7 @@ import json
 import math
 from pathlib import Path
 
+from astrolabe.config.configuration import BEAM_CONTROL_FIELDS, beam_control_values, native_beam_limits
 from astrolabe.design.legacy import capture_legacy_candidate
 from astrolabe.design.native_sequence import (
     finalize_pending_mutations,
@@ -707,6 +708,7 @@ def _rna_source_content(selected_config):
         None,
         {
             "source/extra/rna_beam": Path(__file__).resolve(),
+            "source/extra/search_configuration": root / "config" / "configuration.py",
             "source/extra/model_execution": root / "runtime" / "model_execution.py",
             "source/extra/runtime": design / "runtime.py",
             "source/extra/control_journal": design / "control_journal.py",
@@ -819,10 +821,9 @@ def _validate_archived_search(cfg):
     if validate_execution_selection(cfg) != "rna_beam":
         raise ValueError("archived refinement requires search.algorithm='rna_beam'")
     unknown = set(search) - {
-        "algorithm", "policy", "width", "proposals_per_parent",
-        "max_evaluations", "measurement", "initialization", "start",
+        "algorithm", "policy", *BEAM_CONTROL_FIELDS, "measurement", "initialization", "start",
         "archived_starts", "archived_start", "objective_weights", "summary_format",
-        "resume", "max_proposal_requests", "prepare_only", "proposal_batch_size",
+        "resume", "max_proposal_requests", "prepare_only",
     }
     if unknown:
         raise ValueError(f"unsupported archived search fields: {sorted(unknown)!r}")
@@ -856,15 +857,13 @@ def _validate_archived_search(cfg):
         policy = {}
     if not hasattr(policy, "get"):
         raise TypeError("cfg.search.policy must be a mapping")
-    controls = {"width", "proposals_per_parent", "max_evaluations", "proposal_batch_size"}
-    if set(policy) - controls:
+    if set(policy) - set(BEAM_CONTROL_FIELDS):
         raise ValueError("cfg.search.policy contains unsupported controls")
-    for name in controls.intersection(search).intersection(policy):
-        if search[name] != policy[name]:
-            raise ValueError(f"conflicting cfg.search.{name} and policy.{name}")
-    batch_size = search.get("proposal_batch_size", policy.get("proposal_batch_size", 1))
-    if type(batch_size) is not int or batch_size < 1:
+    controls = beam_control_values(search, historical=policy, historical_path="search.policy")
+    batch = controls.get("proposal_batch_size", 1)
+    if type(batch) is not int or batch < 1:
         raise ValueError("cfg.search proposal_batch_size must be a positive integer")
+    return controls
 
 
 def run_rna_beam(
@@ -1006,6 +1005,7 @@ def _run_rna_scientific_composition(
     from astrolabe.design.beam.rna_prepared import (
         RNAPreparedCheckpoint, RNA_PREPARED_CODEC, RNA_PROVENANCE_CODEC,
         prepared_index, publish_rna_prepared, read_rna_prepared,
+        resolve_verified_protocol,
     )
 
     args = copy.deepcopy(cfg)
@@ -1032,9 +1032,10 @@ def _run_rna_scientific_composition(
             args.seqs.A = _normalize_bivalent_sequence_statement(str(args.seqs.A))
     requested_oligo = selection["requested_oligo"]
     oligo = selection["oligo"]
+    cold_prepared = None
     if resume:
         # V1 has no original manifests; present-day files cannot fill that gap.
-        read_rna_prepared(output)
+        cold_prepared, _, _ = read_rna_prepared(output)
         if not (output / "01_evaluations.jsonl").is_file():
             raise ContractConflict(
                 "RNA preparation-only artifacts support cold provenance reads, "
@@ -1054,7 +1055,10 @@ def _run_rna_scientific_composition(
         oligo=oligo,
         proposal_batch_size=proposal_batch_size,
     )
-    protocol = provenance.protocol
+    protocol = resolve_verified_protocol(
+        provenance,
+        cold_prepared.protocol if cold_prepared is not None else None,
+    )
 
     if resume:
         if not output.is_dir():
@@ -1438,7 +1442,7 @@ def _run_rna_scientific_composition(
                       "af3_samples_per_evaluation": selection["af3_samples_per_evaluation"],
                       "score_aggregation": "ranking-selected sample contact/PAE objective" if bivalent else "mean pLDDT over all diffusion samples and residues",
                       "structure_selection": "AF3 ranking_score",
-                      "proposal_order": "round_robin", "proposal_cap": 10 * max_evaluations,
+                      "proposal_order": "round_robin", "proposal_cap": policy.proposal_cap,
                       "proposal_request_budget": proposal_request_budget,
                       "beam": selected}
             (output / "03_final_beam.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -1509,10 +1513,9 @@ def _archived_start_options(search, repeat, initialization):
 def _branching_policy_settings(
     width, proposals_per_parent, max_evaluations, request_budget, proposal_batch_size=1,
 ):
-    return dict(width=width, proposals_per_parent=proposals_per_parent,
-                max_evaluations=max_evaluations, proposal_cap=10 * max_evaluations,
-                proposal_request_budget=request_budget,
-                proposal_batch_size=proposal_batch_size, evaluation_width=1)
+    limits = native_beam_limits(width=width, proposals_per_parent=proposals_per_parent,
+                                max_evaluations=max_evaluations, proposal_batch_size=proposal_batch_size)
+    return dict(**limits, proposal_request_budget=request_budget, evaluation_width=1)
 
 
 def _execution_selection(cfg):
@@ -1553,31 +1556,12 @@ def execution_plan_settings(cfg, *, repeat=None) -> dict:
     search = cfg.get("search")
     if search is None:
         raise ValueError("configured refinement requires cfg.search")
-    _validate_archived_search(cfg)
-
-    policy = search.get("policy", {})
-    if policy is None:
-        policy = {}
-    width = search.get("width", policy.get("width"))
-    proposals_per_parent = search.get(
-        "proposals_per_parent",
-        policy.get("proposals_per_parent"),
-    )
-    max_evaluations = search.get(
-        "max_evaluations",
-        policy.get("max_evaluations"),
-    )
-    proposal_request_budget = search.get("max_proposal_requests")
-    proposal_batch_size = search.get(
-        "proposal_batch_size", policy.get("proposal_batch_size", 1),
-    )
-    for name, value in (
-        ("width", width),
-        ("proposals_per_parent", proposals_per_parent),
-        ("max_evaluations", max_evaluations),
-    ):
+    controls = _validate_archived_search(cfg)
+    for name in ("width", "proposals_per_parent", "max_evaluations"):
+        value = controls.get(name)
         if type(value) is not int or value < 1:
             raise ValueError(f"cfg.search {name} must be a positive integer")
+    proposal_request_budget = search.get("max_proposal_requests")
 
     measurement = str(search.get("measurement", "")).strip().lower()
     initialization = str(search.get("initialization", "configured")).strip().lower()
@@ -1605,9 +1589,7 @@ def execution_plan_settings(cfg, *, repeat=None) -> dict:
             raise ValueError("search.resume=true requires exactly one repeat")
     selection = _validate_static_inputs(cfg, bivalent=measurement == "bivalent_geometry")
 
-    return dict(**_branching_policy_settings(width, proposals_per_parent,
-                                             max_evaluations, proposal_request_budget,
-                                             proposal_batch_size),
+    return dict(**_branching_policy_settings(**controls, request_budget=proposal_request_budget),
                 measurement=measurement, initialization=initialization,
                 objective_weights=objective_weights,
                 **selection)

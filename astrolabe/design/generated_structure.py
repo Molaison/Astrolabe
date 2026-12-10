@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 
 from astrolabe.mutators.rfd4_types import ChainSpec, GenerationResult
+from astrolabe.utils.atomic_io import publish_bytes_exclusive
 
 from .reference_codecs import LegacyFileBytesCodec, _decode_chemical, resolve_legacy_index_map
 from .store import DataclassCodec
@@ -200,23 +201,35 @@ def read_generated_publication(index_path):
 def _publish(directory, stem, *, structure, annotated, metadata, details):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    files = {f"{stem}.generated.cif": structure,
-             f"{stem}.annotated.cif": annotated,
-             f"{stem}.backend.json": metadata}
+    payload_files = (
+        (f"{stem}.generated.cif", structure),
+        (f"{stem}.annotated.cif", annotated),
+        (f"{stem}.backend.json", metadata),
+    )
     index = dict(details)
-    index["files"] = {name: {"sha256": hashlib.sha256(value).hexdigest(), "size": len(value)}
-                      for name, value in files.items()}
+    index["files"] = {
+        name: {"sha256": hashlib.sha256(value).hexdigest(), "size": len(value)}
+        for name, value in payload_files
+    }
     index["validation"] = "generated_unrefolded"
-    files[f"{stem}.rfd4.generated.json"] = json.dumps(index, sort_keys=True, indent=2).encode() + b"\n"
+    index_bytes = json.dumps(index, sort_keys=True, indent=2).encode() + b"\n"
+    ordered_files = (*payload_files, (f"{stem}.rfd4.generated.json", index_bytes))
     paths = []
-    for name, value in files.items():
+    for name, value in ordered_files:
         path = directory / name
-        if path.exists():
-            if path.read_bytes() != value:
-                raise ValueError(f"Refusing to overwrite a different generated artifact: {path}")
-        else:
-            with path.open("xb") as stream:
-                stream.write(value)
+        conflict_message = f"Refusing to overwrite a different generated artifact: {path}"
+        try:
+            publish_bytes_exclusive(
+                path,
+                value,
+                allow_identical=True,
+                mode=0o600,
+                sync=True,
+                sync_parent=True,
+                conflict_message=conflict_message,
+            )
+        except FileExistsError as error:
+            raise ValueError(conflict_message) from error
         paths.append(path)
     return tuple(paths)
 

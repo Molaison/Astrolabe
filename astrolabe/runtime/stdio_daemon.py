@@ -207,9 +207,13 @@ def stop_owned_stdio_process(proc):
     proves no live group members remain, including descendants of an exited
     leader. The caller clears its last handle only after this returns.
     """
-    from astrolabe.runtime.session import _terminate_group
+    from astrolabe.runtime.process_lifetime import owned_process_group, terminate_process_tree
 
-    _terminate_group(proc)
+    if owned_process_group(proc) is not None:
+        terminate_process_tree(proc, timeout=10, process_group=True)
+    else:
+        from astrolabe.runtime.session import _terminate_group
+        _terminate_group(proc)
     for stream in (proc.stdin, proc.stdout):
         if stream is not None:
             stream.close()

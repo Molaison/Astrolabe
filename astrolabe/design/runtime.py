@@ -9,12 +9,14 @@ from contextlib import closing, contextmanager
 from concurrent.futures.process import BrokenProcessPool
 from copy import deepcopy
 from collections.abc import Iterable
+import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import random
 import sqlite3
+import stat
 import sys
 from threading import RLock
 
@@ -27,9 +29,10 @@ from astrolabe.runtime.model_daemon import (
     DaemonDisconnected,
     RequestOutcomeUnknown,
 )
+from . import checkpoint_blobs
 from .operations import INVOKE
 from .owner import SCIENTIFIC_OWNER
-from .retention import parse_retention_mode
+from .retention import PersistenceLayout, parse_retention_mode
 from .store import ArrayCodec, BlobUnavailable, DataStore, JSONCodec, design_codec
 from .types import (
     Attempt, Blob, CallKey, History, Key, Preflight, Reconciliation, RNGReceipt,
@@ -229,6 +232,35 @@ def _restore_rng_snapshot(snapshot) -> None:
     restore_random_state(state)
 
 
+def _open_controlled_directory(root: Path, *, label: str) -> int:
+    checkpoint_blobs.validate_runtime_root_ancestors(root)
+    flags = (
+        os.O_RDONLY
+        | os.O_DIRECTORY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        return os.open(root, flags)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(f"cannot open symlink {label}: {root}") from error
+        if error.errno == errno.ENOTDIR:
+            raise ValueError(f"{label} is not a directory: {root}") from error
+        raise
+
+
+def _check_not_symlink_sidecar(root_fd: int, root: Path, filename: str) -> None:
+    try:
+        st = os.lstat(filename, dir_fd=root_fd)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ValueError(
+            f"cannot use symlink or non-regular runtime journal sidecar: {root / filename}"
+        )
+
+
 class Runtime:
     def __init__(self, operations=(), *, root: Path | str | None = None,
                  data: DataStore | None = None, budgets=None,
@@ -263,6 +295,9 @@ class Runtime:
         self._journal_lock = RLock()
         self._active_slots = set()
         self._lock_file = None
+        self._root_identity: tuple[int, int] | None = None
+        self._lock_identity: tuple[int, int] | None = None
+        self._journal_identity: tuple[int, int] | None = None
         self._work = None
         self._preflight = None
         self._declared = frozenset()
@@ -279,10 +314,80 @@ class Runtime:
         self._last_rng_blob: Blob | None = None
         try:
             if self.root is not None:
+                checkpoint_blobs.validate_runtime_root_ancestors(self.root)
+                if self.data.root is not None:
+                    checkpoint_blobs.validate_not_symlink(
+                        self.data.root,
+                        self.data._checkpoint_db,
+                        controlled_root=self.root,
+                    )
                 self.root.mkdir(parents=True, exist_ok=True)
-                self._lock_file = (self.root / "owner.lock").open("a+b")
-                fcntl.flock(self._lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self._connection = sqlite3.connect(str(self.root / "journal.sqlite"), check_same_thread=False)
+                root_fd = _open_controlled_directory(self.root, label="runtime root")
+                try:
+                    root_stat = os.fstat(root_fd)
+                    self._root_identity = (root_stat.st_dev, root_stat.st_ino)
+                    open_flags = (
+                        os.O_CREAT
+                        | os.O_RDWR
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_CLOEXEC", 0)
+                    )
+                    try:
+                        lock_fd = os.open("owner.lock", open_flags, 0o600, dir_fd=root_fd)
+                    except OSError as error:
+                        if error.errno == errno.ELOOP:
+                            raise ValueError(
+                                f"cannot open symlink runtime owner lock: {self.root / 'owner.lock'}"
+                            ) from error
+                        raise
+                    try:
+                        lock_stat = os.fstat(lock_fd)
+                        if not stat.S_ISREG(lock_stat.st_mode):
+                            raise ValueError(
+                                f"runtime owner lock is not a regular file: {self.root / 'owner.lock'}"
+                            )
+                        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BaseException:
+                        os.close(lock_fd)
+                        raise
+                    self._lock_file = os.fdopen(lock_fd, "r+b")
+                    self._lock_identity = (lock_stat.st_dev, lock_stat.st_ino)
+
+                    for suffix in ("-journal", "-wal", "-shm"):
+                        _check_not_symlink_sidecar(root_fd, self.root, "journal.sqlite" + suffix)
+                    try:
+                        journal_fd = os.open("journal.sqlite", open_flags, 0o600, dir_fd=root_fd)
+                    except OSError as error:
+                        if error.errno == errno.ELOOP:
+                            raise ValueError(
+                                f"cannot open symlink runtime journal: {self.root / 'journal.sqlite'}"
+                            ) from error
+                        raise
+                    try:
+                        journal_stat = os.fstat(journal_fd)
+                        if not stat.S_ISREG(journal_stat.st_mode):
+                            raise ValueError(
+                                f"runtime journal is not a regular file: {self.root / 'journal.sqlite'}"
+                            )
+                        self._journal_identity = (journal_stat.st_dev, journal_stat.st_ino)
+                    finally:
+                        os.close(journal_fd)
+
+                    self._verify_data_containment(root_fd)
+                    self._connection = sqlite3.connect(
+                        str(self.root / "journal.sqlite"), check_same_thread=False
+                    )
+                    post_stat = os.lstat("journal.sqlite", dir_fd=root_fd)
+                    if (
+                        stat.S_ISLNK(post_stat.st_mode)
+                        or not stat.S_ISREG(post_stat.st_mode)
+                        or (post_stat.st_dev, post_stat.st_ino) != self._journal_identity
+                    ):
+                        raise ValueError(
+                            f"runtime journal identity changed while opening: {self.root / 'journal.sqlite'}"
+                        )
+                finally:
+                    os.close(root_fd)
                 self._connection.execute("PRAGMA synchronous=FULL")
                 # Reuse the rollback journal's allocation instead of unlinking
                 # and recreating it for every durable checkpoint. FULL still
@@ -314,6 +419,79 @@ class Runtime:
         except BaseException:
             self.close()
             raise
+
+    def _verify_data_containment(self, root_fd: int) -> None:
+        if self.root is None or self.data.root is None:
+            return
+        checkpoint_blobs.validate_not_symlink(
+            self.data.root,
+            self.data._checkpoint_db,
+            controlled_root=self.root,
+        )
+        data_root = Path(os.path.abspath(self.data.root))
+        try:
+            rel = data_root.relative_to(self.root)
+        except ValueError:
+            return
+        if len(rel.parts) == 1:
+            parent_fd = _open_controlled_directory(data_root.parent, label="object store parent")
+            try:
+                parent_stat = os.fstat(parent_fd)
+                if (parent_stat.st_dev, parent_stat.st_ino) != self._root_identity:
+                    raise ValueError(
+                        f"object store parent does not match controlled runtime root: {data_root.parent}"
+                    )
+            finally:
+                os.close(parent_fd)
+            for candidate_name in (rel.parts[0], f"{rel.parts[0]}.sqlite"):
+                try:
+                    entry_stat = os.lstat(candidate_name, dir_fd=root_fd)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(entry_stat.st_mode):
+                    raise ValueError(
+                        f"cannot use symlink object store inside runtime root: {self.root / candidate_name}"
+                    )
+
+    def _validate_storage_boundaries(self, *, verify_open_journal: bool = False) -> None:
+        if self.root is not None:
+            root_fd = _open_controlled_directory(self.root, label="runtime root")
+            try:
+                root_stat = os.fstat(root_fd)
+                if (
+                    self._root_identity is not None
+                    and (root_stat.st_dev, root_stat.st_ino) != self._root_identity
+                ):
+                    raise ValueError(f"runtime root identity changed: {self.root}")
+                if verify_open_journal:
+                    if self._lock_file is not None:
+                        lock_stat = os.lstat("owner.lock", dir_fd=root_fd)
+                        if (
+                            stat.S_ISLNK(lock_stat.st_mode)
+                            or not stat.S_ISREG(lock_stat.st_mode)
+                            or (lock_stat.st_dev, lock_stat.st_ino) != self._lock_identity
+                        ):
+                            raise ValueError(
+                                f"runtime owner lock no longer belongs to controlled root: {self.root / 'owner.lock'}"
+                            )
+                    for suffix in ("-journal", "-wal", "-shm"):
+                        _check_not_symlink_sidecar(root_fd, self.root, "journal.sqlite" + suffix)
+                    journal_stat = os.lstat("journal.sqlite", dir_fd=root_fd)
+                    if (
+                        stat.S_ISLNK(journal_stat.st_mode)
+                        or not stat.S_ISREG(journal_stat.st_mode)
+                        or (
+                            self._journal_identity is not None
+                            and (journal_stat.st_dev, journal_stat.st_ino) != self._journal_identity
+                        )
+                    ):
+                        raise ValueError(
+                            f"cannot compact symlink or detached runtime journal: {self.root / 'journal.sqlite'}"
+                        )
+                self._verify_data_containment(root_fd)
+            finally:
+                os.close(root_fd)
+        self.data._validate_compaction_target()
 
     def _is_memory_only(self) -> bool:
         return self._connection is None and self.data.root is None
@@ -412,15 +590,7 @@ class Runtime:
             with self._journal_lock:
                 self.data.persist(tuple(ref for ref in references if ref is not None))
 
-    @profiled("runtime.save")
-    def save(self, name, value, codec=design_codec):
-        reference = self.data.put(value, codec)
-        self._durable(reference)
-        # Never auto-release content here. A checkpoint name can be overwritten
-        # while the previous blob is still live through another key, a nested
-        # Artifact, a pending Work, or an external handle. Memory-only blobs are
-        # therefore retained until the Runtime (and its DataStore) is closed.
-        self._write("checkpoint", name, _blob_record(reference))
+    def _notify_checkpoint(self, name, reference) -> None:
         if self.on_checkpoint is not None:
             before = _rng_snapshot()
             try:
@@ -430,6 +600,20 @@ class Runtime:
             finally:
                 if _rng_snapshot() != before:
                     _restore_rng_snapshot(before)
+
+    @profiled("runtime.save")
+    def save(self, name, value, codec=design_codec):
+        with self._journal_lock:
+            if self._closed:
+                raise RuntimeError("Runtime is closed")
+            reference = self.data.put(value, codec)
+            self._durable(reference)
+            # Never auto-release content here. A checkpoint name can be overwritten
+            # while the previous blob is still live through another key, a nested
+            # Artifact, a pending Work, or an external handle. Memory-only blobs are
+            # therefore retained until the Runtime (and its DataStore) is closed.
+            self._write("checkpoint", name, _blob_record(reference))
+        self._notify_checkpoint(name, reference)
         return reference
 
     def load(self, name, codec=design_codec):
@@ -497,12 +681,29 @@ class Runtime:
         with self._journal_lock:
             if self._closed:
                 raise RuntimeError("Runtime is closed")
+            if self._active_slots or self._work is not None:
+                raise RuntimeError(
+                    "Cannot compact storage while runtime calls or writes are active"
+                )
+            self._validate_storage_boundaries(verify_open_journal=True)
             selected = None if keep_checkpoints is None else set(keep_checkpoints)
             checkpoints = self._records("checkpoint")
             attempts = self._records("attempt")
             removed_names = [name for name in checkpoints
                              if selected is not None and name not in selected]
             keep_blobs = list(extra_blobs)
+            if self.root is not None:
+                layout = PersistenceLayout.for_output(self.root.parent)
+                # Historical isolated-worker receipts refer to this framework
+                # store, not the transient score exchange used by normal runs.
+                if self.root == layout.framework_root and self.data.root == layout.checkpoint_data_root:
+                    try:
+                        layout.worker_root.lstat()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        from .refinement_worker import delivered_root_raw_receipt_blobs
+                        keep_blobs.extend(delivered_root_raw_receipt_blobs(layout.worker_root))
 
             def collect_records(value):
                 if isinstance(value, dict):
@@ -547,9 +748,7 @@ class Runtime:
             # Validate compaction target and reference closure BEFORE mutating
             # either store; then commit journal.sqlite FIRST so data.sqlite/file
             # pruning never deletes blobs still referenced by a committed journal.
-            if self.root is not None and self.root.is_symlink():
-                raise ValueError(f"cannot compact a symlink runtime root: {self.root}")
-            self.data._validate_compaction_target()
+            self._validate_storage_boundaries(verify_open_journal=True)
             closure = self.data.collect_closure(tuple(keep_blobs))
             pruned_slots = self._pruned_attempt_slots(attempts, selected, closure)
 
@@ -621,8 +820,14 @@ class Runtime:
         return self.data.get(receipt.after, design_codec)
 
     def _save_completion(self, name, value, codec=design_codec):
-        result = self.data.put(value, codec)
-        self.save(name, {"result": result, "rng": self._capture_rng()})
+        with self._journal_lock:
+            if self._closed:
+                raise RuntimeError("Runtime is closed")
+            result = self.data.put(value, codec)
+            envelope = self.data.put({"result": result, "rng": self._capture_rng()}, design_codec)
+            self._durable(envelope)
+            self._write("checkpoint", name, _blob_record(envelope))
+        self._notify_checkpoint(name, envelope)
         return result
 
     def _load_completion_with_ref(self, name, codec=design_codec):
@@ -710,30 +915,34 @@ class Runtime:
         if self._work is not None:
             raise RuntimeError("Nested work binding is not supported")
         with _SCIENTIFIC_OWNER:
-            payload = self.data.put((history.revision, entry), design_codec)
-            entry_key = key_for(("work-entry/v2", work_id, payload))
-            saved = self._read("work", work_id)
-            if saved is None:
-                state = self._capture_rng()
-                self._durable(state, payload)
-                saved = {"entry": entry_key.digest, "payload": _blob_record(payload),
-                         "rng": _blob_record(state)}
-                self._write("work", work_id, saved)
-            elif saved["entry"] != entry_key.digest:
-                # Legacy v1 bind() hashed the full History object, not its
-                # revision alone. Accept that exact receipt so an interrupted
-                # v1 work entry keeps its original RNG and attempt ordering.
-                if saved["entry"] != key_for((work_id, history, entry)).digest:
-                    raise ContractConflict(f"Work {work_id!r} entry changed")
-                self._restore_rng(_blob(saved["rng"]))
-            else:
-                self._restore_rng(_blob(saved["rng"]))
-            previous = self.history
-            self.history, self._work = history, work_id
+            with self._journal_lock:
+                if self._closed:
+                    raise RuntimeError("Runtime is closed")
+                payload = self.data.put((history.revision, entry), design_codec)
+                entry_key = key_for(("work-entry/v2", work_id, payload))
+                saved = self._read("work", work_id)
+                if saved is None:
+                    state = self._capture_rng()
+                    self._durable(state, payload)
+                    saved = {"entry": entry_key.digest, "payload": _blob_record(payload),
+                             "rng": _blob_record(state)}
+                    self._write("work", work_id, saved)
+                elif saved["entry"] != entry_key.digest:
+                    # Legacy v1 bind() hashed the full History object, not its
+                    # revision alone. Accept that exact receipt so an interrupted
+                    # v1 work entry keeps its original RNG and attempt ordering.
+                    if saved["entry"] != key_for((work_id, history, entry)).digest:
+                        raise ContractConflict(f"Work {work_id!r} entry changed")
+                    self._restore_rng(_blob(saved["rng"]))
+                else:
+                    self._restore_rng(_blob(saved["rng"]))
+                previous = self.history
+                self.history, self._work = history, work_id
             try:
                 yield self
             finally:
-                self.history, self._work = previous, None
+                with self._journal_lock:
+                    self.history, self._work = previous, None
 
     def call(self, named_round, operation, request, *, work_id=None):
         from .continuation import complete
@@ -783,6 +992,8 @@ class Runtime:
     @contextmanager
     def _claim_slot(self, slot, label):
         with self._journal_lock:
+            if self._closed:
+                raise RuntimeError("Runtime is closed")
             if slot in self._active_slots:
                 raise CallInProgress(f"Runtime call {label} is already active")
             self._active_slots.add(slot)
@@ -902,21 +1113,21 @@ class Runtime:
             return None
         if previous is None:
             boundary = prepared.paid_boundary
-            if boundary in self.budgets:
-                with self._journal_lock:
+            with self._journal_lock:
+                if boundary in self.budgets:
                     used = self._boundary_usage.get(boundary, 0)
-                if used >= self.budgets[boundary]:
-                    raise BudgetExhausted(f"{boundary}: operation budget exhausted")
-            before = self._capture_rng() if _detached is None else self.data.put(_detached, design_codec)
-            key_ref = self.data.put(key, design_codec)
-            inputs_ref = self.data.put(prepared.inputs, design_codec)
-            self._durable(request_ref, key_ref, inputs_ref, before, *prepared.references)
-            previous = dict(binding=binding, component=descriptor.alias, boundary=boundary,
-                work_id=call_work_id,
-                status="reserved", key=_blob_record(key_ref), request=_blob_record(request_ref),
-                references=[_blob_record(reference) for reference in prepared.references],
-                inputs=_blob_record(inputs_ref), before=_blob_record(before), result=None, rng=None)
-            self._write("attempt", slot, previous)
+                    if used >= self.budgets[boundary]:
+                        raise BudgetExhausted(f"{boundary}: operation budget exhausted")
+                before = self._capture_rng() if _detached is None else self.data.put(_detached, design_codec)
+                key_ref = self.data.put(key, design_codec)
+                inputs_ref = self.data.put(prepared.inputs, design_codec)
+                self._durable(request_ref, key_ref, inputs_ref, before, *prepared.references)
+                previous = dict(binding=binding, component=descriptor.alias, boundary=boundary,
+                    work_id=call_work_id,
+                    status="reserved", key=_blob_record(key_ref), request=_blob_record(request_ref),
+                    references=[_blob_record(reference) for reference in prepared.references],
+                    inputs=_blob_record(inputs_ref), before=_blob_record(before), result=None, rng=None)
+                self._write("attempt", slot, previous)
         # A reserved-but-unissued call may resume; issued work never auto-replays.
         before = _blob(previous["before"])
         if not (
@@ -944,10 +1155,6 @@ class Runtime:
                 raise ContractConflict("Recovery evaluation changed the original terminal RNG state")
             after = self._capture_rng() if _detached is None else self.data.put(_detached, design_codec)
             receipt_ref = self.data.put(RNGReceipt(before, after, self.scientific_contract), design_codec)
-            if self._is_memory_only():
-                with self._journal_lock:
-                    self._track_slot_blobs(("attempt-rng", slot), (before, after))
-            self._durable(reference, receipt_ref)
         except BaseException as error:
             try:
                 chain_unknown = outcome_is_unknown(error)
@@ -968,12 +1175,12 @@ class Runtime:
                                 error=f"{type(error).__name__}: {error}")
                 after = self.data.put(capture(), design_codec)
                 receipt_ref = self.data.put(RNGReceipt(before, after, self.scientific_contract), design_codec)
-                if self._is_memory_only():
-                    with self._journal_lock:
+                with self._journal_lock:
+                    if self._is_memory_only():
                         self._track_slot_blobs(("attempt-rng", slot), (before, after))
-                self._durable(receipt_ref)
-                previous["rng"] = _blob_record(receipt_ref)
-                self._write("attempt", slot, previous)
+                    self._durable(receipt_ref)
+                    previous["rng"] = _blob_record(receipt_ref)
+                    self._write("attempt", slot, previous)
             except Exception as recording_error:
                 # The durable issued record remains authoritative if terminal
                 # recording itself fails. Never certify the request as failed.
@@ -981,9 +1188,19 @@ class Runtime:
             if unknown and isinstance(error, Exception):
                 raise OutcomeUnknown(slot) from error
             raise
-        previous.update(status="completed", result=_blob_record(reference), rng=_blob_record(receipt_ref))
+        completed = dict(
+            previous,
+            status="completed",
+            result=_blob_record(reference),
+            rng=_blob_record(receipt_ref),
+        )
         try:
-            self._write("attempt", slot, previous)
+            with self._journal_lock:
+                if self._is_memory_only():
+                    self._track_slot_blobs(("attempt-rng", slot), (before, after))
+                self._durable(reference, receipt_ref)
+                self._write("attempt", slot, completed)
+            previous.update(completed)
         except Exception as commit_error:
             raise OutcomeUnknown(slot) from commit_error
         # The first consumer receives the same frozen content as a recovered
@@ -1101,23 +1318,28 @@ class Runtime:
                 if result is None:
                     raise ContractConflict("Completed terminal evidence has no result")
                 self.data.get(result, component.descriptor.result_codec)
-            self._durable(terminal.evidence, rng, result)
-            if self._is_memory_only():
-                with self._journal_lock:
+            with self._journal_lock:
+                self._durable(terminal.evidence, rng, result)
+                if self._is_memory_only():
                     self._track_slot_blobs(("attempt-rng", attempt), (receipt.before, receipt.after))
-            row.update(status=terminal.status, result=_blob_record(result), rng=_blob_record(rng),
-                       error=proof.get("error"))
-            self._write("attempt", attempt, row)
+                row.update(status=terminal.status, result=_blob_record(result), rng=_blob_record(rng),
+                           error=proof.get("error"))
+                self._write("attempt", attempt, row)
         return terminal
 
     def close(self):
-        if self._connection is not None:
-            self._connection.close()
-            self._connection = None
-        if self._lock_file is not None:
-            self._lock_file.close()
-            self._lock_file = None
-        self._closed = True
+        with self._journal_lock:
+            # Releasing the filesystem lock early would let another Runtime
+            # compact this store while the first owner can still publish.
+            if self._active_slots or self._work is not None:
+                raise RuntimeError("Cannot close Runtime while calls or writes are active")
+            if self._connection is not None:
+                self._connection.close()
+                self._connection = None
+            if self._lock_file is not None:
+                self._lock_file.close()
+                self._lock_file = None
+            self._closed = True
 
     def __enter__(self):
         return self

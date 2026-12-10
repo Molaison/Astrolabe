@@ -164,38 +164,65 @@ def _committed_caller(
 
 
 def _load_cli_compat():
-    try:
-        from scripts.validation import _cli_compat
-
-        return _cli_compat
-    except ModuleNotFoundError:
-        path = Path(__file__).resolve().with_name("_cli_compat.py")
+    path = Path(__file__).resolve().with_name("_cli_compat.py")
+    existing = sys.modules.get("scripts.validation._cli_compat")
+    if existing is not None:
+        existing_file = getattr(existing, "__file__", None)
+        if existing_file and Path(existing_file).resolve() == path:
+            return existing
+    if path.is_file():
         spec = importlib.util.spec_from_file_location("_validation_cli_compat", path)
         if spec is None or spec.loader is None:
             raise ContinuationError(f"cannot load CLI compat helper: {path}")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
+    try:
+        from scripts.validation import _cli_compat
+
+        return _cli_compat
+    except ImportError as error:
+        raise ContinuationError(f"cannot load CLI compat helper: {path}") from error
+
+
+def _resolve_cli_entry_or_error(
+    repo_root: Path,
+    *,
+    role: str,
+    verified_files: set[str] | frozenset[str] | None = None,
+) -> tuple[str, Path]:
+    cli_compat = _load_cli_compat()
+    resolved_root = Path(repo_root).expanduser().resolve()
+    try:
+        module_name, cli_path = cli_compat.resolve_cli_entry(resolved_root)
+    except FileNotFoundError as error:
+        raise ContinuationError(f"{role} has no valid Astrolabe CLI entry: {error}") from error
+    if verified_files is not None:
+        rel_path = cli_path.resolve().relative_to(resolved_root).as_posix()
+        if rel_path not in verified_files:
+            raise ContinuationError(
+                f"{role} CLI entry is not in verified manifest: {rel_path}"
+            )
+    return module_name, cli_path
 
 
 def _resolve_cli_file_or_error(repo_root: Path, *, role: str) -> Path:
-    cli_compat = _load_cli_compat()
-    try:
-        return cli_compat.resolve_cli_file(repo_root)
-    except FileNotFoundError as error:
-        raise ContinuationError(f"{role} has no valid Astrolabe CLI entry: {error}") from error
+    _, path = _resolve_cli_entry_or_error(repo_root, role=role)
+    return path
 
 
 def _patched_cache_command(
     base_command: Sequence[str],
     *,
     continuation_root: Path,
+    expected_base_module: str | None = None,
 ) -> list[str]:
     cli_compat = _load_cli_compat()
     try:
         return cli_compat.rewrite_cli_module_command(
             base_command,
             target_repo_root=continuation_root,
+            expected_base_module=expected_base_module,
         )
     except (ValueError, FileNotFoundError) as error:
         raise ContinuationError(str(error)) from error
@@ -210,6 +237,7 @@ def _invoke_patched_cache(
     timeout_s: int,
     command: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    continuation_root = Path(continuation_root).expanduser().resolve()
     capture_dir = out_root / "evidence" / "requests" / "cache_resume"
     if capture_dir.exists() and any(capture_dir.iterdir()):
         raise ContinuationError(
@@ -230,12 +258,14 @@ def _invoke_patched_cache(
             continuation_root=continuation_root,
         )
     )
-    process = harness._run_process(
+    process = _load_cli_compat().run_process(
         resolved_command,
+        error_type=ContinuationError,
         environment=environment,
         stdout_path=out_root / "logs" / "cache.stdout.json",
         stderr_path=out_root / "logs" / "cache.stderr.log",
         timeout_s=timeout_s,
+        cwd=continuation_root,
     )
     summary = harness._parse_json_stdout(out_root / "logs" / "cache.stdout.json")
     requests = harness._request_evidence(capture_dir)
@@ -356,15 +386,28 @@ def run_continuation(
     item = frozen["manifest_item"]
     if Path(prepared["repo_root"]).resolve() != base_root:
         raise ContinuationError("prepared repository root differs from base capsule")
-    # Validate both capsule/bundle CLI paths and the frozen public command
-    # before writing continuation state or launching any baseline work.
-    base_cli_path = _resolve_cli_file_or_error(base_root, role="base capsule")
-    continuation_cli_path = _resolve_cli_file_or_error(
-        continuation_root, role="continuation bundle"
+    # Validate both capsule/bundle CLI paths against their verified manifests
+    # and check the frozen public command against the base entry before writing
+    # continuation state or launching any baseline work.
+    base_manifest_files = _read_json(base_root / "source_manifest.json")["files"]
+    verified_base_files = {Path(rel).as_posix() for rel in base_manifest_files}
+    verified_continuation_files = verified_base_files | {
+        Path(rel).as_posix() for rel in patch_record.get("added_files", {})
+    }
+    base_cli_module, base_cli_path = _resolve_cli_entry_or_error(
+        base_root,
+        role="base capsule",
+        verified_files=verified_base_files,
+    )
+    _continuation_cli_module, continuation_cli_path = _resolve_cli_entry_or_error(
+        continuation_root,
+        role="continuation bundle",
+        verified_files=verified_continuation_files,
     )
     cache_command = _patched_cache_command(
         prepared["commands"]["public_caller"],
         continuation_root=continuation_root,
+        expected_base_module=base_cli_module,
     )
     original_failure_path = out_root / "failure.json"
     original_failure = _read_json(original_failure_path)

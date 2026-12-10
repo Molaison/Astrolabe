@@ -12,7 +12,13 @@ import threading
 from astrolabe.evaluators.mol1_contract import (
     SOURCE_COMMIT, checkpoint_paths, configuration_errors, local_assets, selected_model,
 )
-from astrolabe.evaluators.worker_pool import GpuEvaluatorPool, resolve_workers_per_gpu
+from astrolabe.evaluators.worker_pool import (
+    GpuEvaluatorPool,
+    close_runner_pool_worker,
+    resolve_workers_per_gpu,
+    runner_shutdown_lock,
+    shutdown_runner_pool,
+)
 
 
 class Mol1Runner:
@@ -28,6 +34,7 @@ class Mol1Runner:
         self._workers_per_gpu = resolve_workers_per_gpu(None)
         self._pool: GpuEvaluatorPool | None = None
         self._pool_lock = threading.Lock()
+        self._shutdown_lock = threading.RLock()
         self._pool_cleanup_errors: list[BaseException] = []
         self._failed_pool_workers: list[object] = []
 
@@ -60,92 +67,10 @@ class Mol1Runner:
             return self._pool
 
     def _close_pool_worker(self, worker) -> None:
-        try:
-            worker.shutdown()
-        except BaseException as error:
-            pool_lock = getattr(self, "_pool_lock", None)
-            with pool_lock if pool_lock is not None else nullcontext():
-                self._cleanup_pending = True
-                errors = getattr(self, "_pool_cleanup_errors", None)
-                if errors is None:
-                    errors = []
-                    self._pool_cleanup_errors = errors
-                errors.append(error)
-                failed_workers = getattr(self, "_failed_pool_workers", None)
-                if failed_workers is None:
-                    failed_workers = []
-                    self._failed_pool_workers = failed_workers
-                if all(existing is not worker for existing in failed_workers):
-                    failed_workers.append(worker)
-            raise
+        close_runner_pool_worker(self, worker)
 
     def _shutdown_pool(self) -> tuple[list[BaseException], list[BaseException], bool]:
-        pool_close_errors: list[BaseException] = []
-        pool_worker_errors: list[BaseException] = []
-        pool_lock = getattr(self, "_pool_lock", None)
-
-        with pool_lock if pool_lock is not None else nullcontext():
-            pool = getattr(self, "_pool", None)
-            failed_workers = list(getattr(self, "_failed_pool_workers", None) or ())
-            if hasattr(self, "_failed_pool_workers"):
-                self._failed_pool_workers = []
-            prior_errors = list(getattr(self, "_pool_cleanup_errors", None) or ())
-            if hasattr(self, "_pool_cleanup_errors"):
-                self._pool_cleanup_errors = []
-            untracked_prior_errors = [] if failed_workers else prior_errors
-            if pool is not None or failed_workers or untracked_prior_errors:
-                self._cleanup_pending = True
-
-        if pool is not None:
-            try:
-                pool.close(wait=True)
-            except BaseException as error:
-                pool_close_errors.append(error)
-            else:
-                with pool_lock if pool_lock is not None else nullcontext():
-                    if getattr(self, "_pool", None) is pool:
-                        self._pool = None
-            with pool_lock if pool_lock is not None else nullcontext():
-                new_worker_errors = list(getattr(self, "_pool_cleanup_errors", None) or ())
-                if hasattr(self, "_pool_cleanup_errors"):
-                    self._pool_cleanup_errors = []
-            for error in new_worker_errors:
-                if all(error is not existing for existing in pool_close_errors):
-                    pool_worker_errors.append(error)
-
-        if untracked_prior_errors:
-            pool_worker_errors.extend(untracked_prior_errors)
-            with pool_lock if pool_lock is not None else nullcontext():
-                existing_errors = getattr(self, "_pool_cleanup_errors", None)
-                if existing_errors is None:
-                    self._pool_cleanup_errors = list(untracked_prior_errors)
-                else:
-                    existing_errors.extend(untracked_prior_errors)
-
-        still_failed_workers: list[object] = []
-        for worker in failed_workers:
-            try:
-                worker.shutdown()
-            except BaseException as error:
-                still_failed_workers.append(worker)
-                pool_worker_errors.append(error)
-        if still_failed_workers:
-            with pool_lock if pool_lock is not None else nullcontext():
-                existing_failed = getattr(self, "_failed_pool_workers", None)
-                if existing_failed is None:
-                    existing_failed = []
-                    self._failed_pool_workers = existing_failed
-                for worker in still_failed_workers:
-                    if all(item is not worker for item in existing_failed):
-                        existing_failed.append(worker)
-
-        with pool_lock if pool_lock is not None else nullcontext():
-            pool_unresolved = (
-                getattr(self, "_pool", None) is not None
-                or bool(getattr(self, "_failed_pool_workers", None))
-                or bool(getattr(self, "_pool_cleanup_errors", None))
-            )
-        return pool_close_errors, pool_worker_errors, pool_unresolved
+        return shutdown_runner_pool(self)
 
     @classmethod
     def from_config(cls, conf, *, constraint_hint=False):
@@ -268,25 +193,28 @@ class Mol1Runner:
         return target
 
     def shutdown(self):
-        pool_close_errors, pool_worker_errors, pool_unresolved = self._shutdown_pool()
-        daemon_errors: list[BaseException] = []
-        client = getattr(self, "_client", None)
-        if client is not None:
-            self._cleanup_pending = True
-            try:
-                client.shutdown()
-            except BaseException as error:
-                daemon_errors.append(error)
-            else:
-                self._client = self._owned_settings = None
-        self._cleanup_pending = (
-            pool_unresolved
-            or bool(daemon_errors)
-            or getattr(self, "_client", None) is not None
-        )
-        all_errors = [*pool_close_errors, *pool_worker_errors, *daemon_errors]
-        if all_errors:
-            if len(all_errors) == 1 and not pool_worker_errors:
-                raise all_errors[0]
-            details = "; ".join(f"{type(error).__name__}: {error}" for error in all_errors)
-            raise RuntimeError(f"Mol-1 runner cleanup failed: {details}") from all_errors[0]
+        with runner_shutdown_lock(self):
+            pool_close_errors, pool_worker_errors, pool_unresolved = self._shutdown_pool()
+            daemon_errors: list[BaseException] = []
+            client = getattr(self, "_client", None)
+            if client is not None:
+                self._cleanup_pending = True
+                try:
+                    client.shutdown()
+                except BaseException as error:
+                    daemon_errors.append(error)
+                else:
+                    self._client = self._owned_settings = None
+            pool_lock = getattr(self, "_pool_lock", None)
+            with pool_lock if pool_lock is not None else nullcontext():
+                self._cleanup_pending = (
+                    pool_unresolved
+                    or bool(daemon_errors)
+                    or getattr(self, "_client", None) is not None
+                )
+            all_errors = [*pool_close_errors, *pool_worker_errors, *daemon_errors]
+            if all_errors:
+                if len(all_errors) == 1 and not pool_worker_errors:
+                    raise all_errors[0]
+                details = "; ".join(f"{type(error).__name__}: {error}" for error in all_errors)
+                raise RuntimeError(f"Mol-1 runner cleanup failed: {details}") from all_errors[0]

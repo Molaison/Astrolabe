@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+from types import SimpleNamespace
 from typing import Any, Protocol
 
 from omegaconf import OmegaConf, open_dict
@@ -30,7 +31,7 @@ from omegaconf import OmegaConf, open_dict
 from .legacy import LegacyContext
 from .native_mutation_state import (
     MutationContextPolicy,
-    native_mutation_segments,
+    validate_native_mutation_topology,
 )
 from .native_registry import NativeComponentContext, NativeOperationHooks
 from .native_scores import NATIVE_SCORES_ENVELOPE_CODEC
@@ -422,27 +423,44 @@ def _selected_component_payload(
             f"selected {family} term is missing _type"
         )
     raw_container = _mapping(container, name=family)
-    base_name = _component_base_name(type_name)
-    base_key = next(
-        (
-            name
-            for name in raw_container
-            if str(name).casefold() == base_name
-        ),
-        None,
-    )
-    base = None if base_key is None else container[base_key]
-    defaults = {}
-    if base is not None:
+    if family == "mutator":
+        from astrolabe.config.mutator_config import (
+            MUTATOR_DEFAULTS,
+            mutator_implementation,
+        )
+
+        raw_kind = mutator_implementation(term)
+        default_names = MUTATOR_DEFAULTS.get(raw_kind) or (
+            _component_base_name(type_name),
+        )
+    else:
+        default_names = (_component_base_name(type_name),)
+    matched_defaults: list[tuple[str, dict[str, Any]]] = []
+    seen_keys: set[str] = set()
+    for default_name in default_names:
+        target = str(default_name).casefold()
+        matched_key = next(
+            (
+                name
+                for name in raw_container
+                if str(name).casefold() == target
+            ),
+            None,
+        )
+        if matched_key is None or matched_key in seen_keys:
+            continue
+        seen_keys.add(matched_key)
         resolved = _resolved_node(
-            base,
-            path=f"{family}.{type_name}",
+            container[matched_key],
+            path=f"{family}.{matched_key}",
         )
         if not isinstance(resolved, Mapping):
             raise UnsupportedPortableNativeProfile(
                 f"selected {family} defaults must resolve to a mapping"
             )
-        defaults = dict(resolved)
+        matched_defaults.append((matched_key, dict(resolved)))
+    base_key = matched_defaults[-1][0] if matched_defaults else None
+    defaults = matched_defaults[-1][1] if matched_defaults else {}
     payload = {
         "alias": alias,
         "type": type_name,
@@ -450,6 +468,10 @@ def _selected_component_payload(
         "defaults": defaults,
         "term": dict(term),
     }
+    if len(matched_defaults) > 1:
+        payload["default_sections"] = {
+            key: section for key, section in matched_defaults
+        }
     if family == "mutator":
         context = {}
         for name in (
@@ -513,9 +535,28 @@ def _selected_component_config(
             f"selected {family} context must be a mapping"
         )
     terms_field = f"{family}_terms"
-    defaults_root = base_key or type_name
+    default_sections = component.get("default_sections")
+    selected_defaults: dict[str, Any] = {}
+    if default_sections is not None:
+        if not isinstance(default_sections, Mapping):
+            raise UnsupportedPortableNativeProfile(
+                f"selected {family} default_sections must be a mapping"
+            )
+        for section_key, section_value in default_sections.items():
+            if not isinstance(section_key, str) or not section_key:
+                raise UnsupportedPortableNativeProfile(
+                    f"selected {family} default_sections keys must be non-empty strings"
+                )
+            if not isinstance(section_value, Mapping):
+                raise UnsupportedPortableNativeProfile(
+                    f"selected {family} default_sections[{section_key!r}] must be a mapping"
+                )
+            selected_defaults[section_key] = dict(section_value)
+    else:
+        defaults_root = base_key or type_name
+        selected_defaults[defaults_root] = dict(defaults)
     selected = {
-        defaults_root: dict(defaults),
+        **selected_defaults,
         terms_field: {alias: dict(term)},
         "enabled_aliases": [alias],
         **dict(context),
@@ -1228,143 +1269,27 @@ def _supplemental_asset_paths(
     return selected
 
 
-def _asset_projection(
-    value: Any,
-    *,
-    path: str,
-    directory_keys: frozenset[str],
-    file_keys: frozenset[str],
-) -> dict[str, Any]:
-    """Resolve only fields consumed by configured-refinement's asset helper."""
-
-    result: dict[str, Any] = {}
-    if not isinstance(value, Mapping):
-        return result
-    entries = (
-        value.items_ex(resolve=False)
-        if OmegaConf.is_config(value)
-        else value.items()
-    )
-    for raw_name, child in entries:
-        name = str(raw_name)
-        normalized = name.casefold()
-        child_path = f"{path}.{name}"
-        if (
-            normalized in directory_keys
-            or normalized in file_keys
-            or normalized.startswith("checkpoint_")
-            or normalized in {"model_name", "experiment_path"}
-        ):
-            resolved = _resolved_node(child, path=child_path)
-            if resolved not in (None, "", "null", "None"):
-                result[normalized] = resolved
-        elif isinstance(child, Mapping):
-            result.update(
-                _asset_projection(
-                    child,
-                    path=child_path,
-                    directory_keys=directory_keys,
-                    file_keys=file_keys,
-                )
-            )
-    return result
-
-
 def _selected_portable_assets(args: Any):
     """Reuse configured refinement's selected-asset hash implementation."""
 
     from .configured_refinement import (
-        _ASSET_DIRECTORY_KEYS,
-        _ASSET_FILE_KEYS,
         _asset_manifest_identity,
         _asset_manifest_record,
-        _matching_component_base,
-        _merge_component_mapping,
         _selected_asset_manifest,
     )
 
     selected = _selected_scientific_payload(args)
-    evaluator_alias = selected["evaluator"]["alias"]
-    mutator_alias = selected["mutator"]["alias"]
-    evaluator_config = getattr(args, "evaluator", None)
-    mutator_config = getattr(args, "mutator", None)
-    evaluator_term = evaluator_config.evaluator_terms[evaluator_alias]
-    mutator_term = mutator_config.mutator_terms[mutator_alias]
-    evaluator_type = _resolved_child(
-        evaluator_term,
-        name="_type",
-        path=f"evaluator.evaluator_terms.{evaluator_alias}",
-    )
-    mutator_type = _resolved_child(
-        mutator_term,
-        name="_type",
-        path=f"mutator.mutator_terms.{mutator_alias}",
-    )
-    if not isinstance(evaluator_type, str) or not evaluator_type:
-        raise UnsupportedPortableNativeProfile(
-            "selected evaluator _type is missing"
-        )
-    if not isinstance(mutator_type, str) or not mutator_type:
-        raise UnsupportedPortableNativeProfile(
-            "selected mutator _type is missing"
-        )
-    evaluator_fields = _asset_projection(
-        _matching_component_base(evaluator_config, evaluator_type),
-        path=f"evaluator.{evaluator_type}",
-        directory_keys=_ASSET_DIRECTORY_KEYS,
-        file_keys=_ASSET_FILE_KEYS,
-    )
-    evaluator_fields.update(
-        _asset_projection(
-            evaluator_term,
-            path=f"evaluator.evaluator_terms.{evaluator_alias}",
-            directory_keys=_ASSET_DIRECTORY_KEYS,
-            file_keys=_ASSET_FILE_KEYS,
-        )
-    )
-    if evaluator_type.casefold() == "alphafold3":
-        evaluator = selected["evaluator"]
-        effective = _merge_component_mapping(evaluator["defaults"], evaluator["term"])
-        if effective.get("turboab") is not None:
-            evaluator_fields["turboab"] = effective["turboab"]
-            evaluator_fields["datapipeline"] = effective.get("datapipeline", {})
-    mutator_fields = _asset_projection(
-        _matching_component_base(mutator_config, mutator_type),
-        path=f"mutator.{mutator_type}",
-        directory_keys=_ASSET_DIRECTORY_KEYS,
-        file_keys=_ASSET_FILE_KEYS,
-    )
-    mutator_fields.update(
-        _asset_projection(
-            mutator_term,
-            path=f"mutator.mutator_terms.{mutator_alias}",
-            directory_keys=_ASSET_DIRECTORY_KEYS,
-            file_keys=_ASSET_FILE_KEYS,
-        )
-    )
     asset_view = OmegaConf.create(
         {
             "stages": {"default": selected["stage"]},
-            "evaluator": {
-                "enabled_aliases": [evaluator_alias],
-                "evaluator_terms": {
-                    evaluator_alias: {"_type": evaluator_type}
-                },
-                evaluator_type: {
-                    "_type": evaluator_type,
-                    **evaluator_fields,
-                },
-            },
-            "mutator": {
-                "enabled_aliases": [mutator_alias],
-                "mutator_terms": {
-                    mutator_alias: {"_type": mutator_type}
-                },
-                mutator_type: {
-                    "_type": mutator_type,
-                    **mutator_fields,
-                },
-            },
+            "evaluator": _selected_component_config(
+                selected["evaluator"],
+                family="evaluator",
+            ),
+            "mutator": _selected_component_config(
+                selected["mutator"],
+                family="mutator",
+            ),
             "initializer": selected["initializer"],
             "loss": selected["loss"],
         }
@@ -1745,6 +1670,25 @@ def _selected_third_party_sources(args: Any) -> Mapping[str, Any]:
     return sources
 
 
+def _is_builtin_default_pipeline_adapter(pipeline: Any) -> bool:
+    if not isinstance(pipeline, SimpleNamespace):
+        return False
+    from astrolabe.cli.argparser import parse_arguments
+    from astrolabe.runtime import pipeline_eval, pipeline_setup
+
+    expected = {
+        "parse_arguments": parse_arguments,
+        "prepare_pipeline_state": pipeline_setup.prepare_pipeline_state,
+        "load_pipeline_components": pipeline_setup.load_pipeline_components,
+        "perform_evaluation": pipeline_eval.perform_evaluation,
+        "_evaluate_trajectory_proposal": pipeline_eval._evaluate_trajectory_proposal,
+    }
+    attrs = vars(pipeline)
+    return set(attrs) == set(expected) and all(
+        attrs[name] is func for name, func in expected.items()
+    )
+
+
 def source_manifest(
     pipeline: Any | None = None,
     extra_paths: Mapping[str, Any] | Sequence[Any] | None = None,
@@ -1753,14 +1697,17 @@ def source_manifest(
 ) -> tuple[ContentRecord, ...]:
     from astrolabe import run_script_path
 
-    if pipeline is None:
+    if pipeline is None or _is_builtin_default_pipeline_adapter(pipeline):
         raw_path: Any = run_script_path()
     elif isinstance(pipeline, (str, os.PathLike)):
         raw_path = pipeline
     elif isinstance(pipeline, type(os)):
         raw_path = inspect.getsourcefile(pipeline) or inspect.getfile(pipeline)
     else:
-        raw_path = run_script_path()
+        raise UnsupportedPortableNativeProfile(
+            "custom non-module pipeline has no verifiable source identity; "
+            "pass None, a module, a source path, or the built-in default pipeline"
+        )
     run_path = Path(raw_path).resolve()
     selected = [
         _content_record("application/run", run_path),
@@ -2270,31 +2217,12 @@ def build_portable_native_recipe(
         raise ContractConflict(
             "legacy initializer state does not equal the durable prepared candidate"
         )
-    native_segments = native_mutation_segments()
-    native_segment_names = tuple(name for name, _segment in native_segments)
-    assignments = {
-        assignment.variable: assignment.value
-        for assignment in translation.candidate.assignments
-    }
-    polymer_occurrence_names = tuple(
-        dict.fromkeys(
-            occurrence.variable
-            for occurrence in translation.system.occurrences
-            if isinstance(assignments.get(occurrence.variable), SequenceEntity)
-        )
+    validate_native_mutation_topology(
+        system=translation.system,
+        candidate=translation.candidate,
+        unsupported_error=UnsupportedPortableNativeProfile,
+        conflict_error=UnsupportedPortableNativeProfile,
     )
-    if (
-        len(native_segment_names) != len(set(native_segment_names))
-        or not polymer_occurrence_names
-        or set(native_segment_names) != set(polymer_occurrence_names)
-    ):
-        raise UnsupportedPortableNativeProfile(
-            "portable native mutation topology requires one native polymer "
-            "context and one physical polymer occurrence for every managed "
-            "segment: "
-            f"segments={native_segment_names!r}, "
-            f"polymer_occurrences={polymer_occurrence_names!r}"
-        )
     bindings = NativeBindings(
         context=context,
         translation=translation,

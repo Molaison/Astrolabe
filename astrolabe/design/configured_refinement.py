@@ -27,7 +27,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from astrolabe.config.configuration import SearchAlgorithm, proposal_mutator_cycle, validate_execution_selection
+from astrolabe.config.configuration import SearchAlgorithm, beam_control_values, proposal_mutator_cycle, validate_execution_selection
 from astrolabe.config.loss_metadata import (
     CONTACT_PROBS_LOSSES,
     PAE_MATRIX_LOSSES,
@@ -332,10 +332,10 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
     resume = search.get("resume", False)
     if type(resume) is not bool:
         raise ValueError("cfg.search.resume must be boolean")
-    max_evaluations = _positive_int(
-        {"max_evaluations": search.get("max_evaluations", cfg.get("steps"))},
-        "max_evaluations",
-    )
+    controls = beam_control_values(search)
+    max_evaluations = controls.get("max_evaluations")
+    if max_evaluations is None:
+        max_evaluations = _positive_int({"max_evaluations": cfg.get("steps")}, "max_evaluations")
     max_generations = search.get("max_generations")
     if max_generations is not None and (type(max_generations) is not int or max_generations < 0):
         raise ValueError("cfg.search.max_generations must be null or a non-negative integer")
@@ -395,16 +395,9 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
             "search.execution.score_queue_size requires search.execution.mode='isolated' "
             "and search.execution.model_sharing='shared'"
         )
-    width = _positive_int({"width": search.get("width", 2)}, "width")
-    per_parent = _positive_int(
-        {"proposals_per_parent": search.get("proposals_per_parent", 2)},
-        "proposals_per_parent",
-    )
-    batch = search.get(
-        "proposal_batch_size", width * per_parent if mode == "isolated" else 1,
-    )
-    if type(batch) is not int or batch < 1:
-        raise ValueError("search.proposal_batch_size must be a positive integer")
+    width = controls.get("width", 2)
+    per_parent = controls.get("proposals_per_parent", 2)
+    batch = controls.get("proposal_batch_size", width * per_parent if mode == "isolated" else 1)
     prediction_rng = str(search.get(
         "prediction_rng", "fixed_request" if mode == "isolated" else "continuation",
     ))

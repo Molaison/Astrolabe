@@ -597,18 +597,25 @@ def _command(
 
 
 def _load_cli_compat():
-    try:
-        from scripts.validation import _cli_compat
-
-        return _cli_compat
-    except ModuleNotFoundError:
-        path = Path(__file__).resolve().with_name("_cli_compat.py")
+    path = Path(__file__).resolve().with_name("_cli_compat.py")
+    existing = sys.modules.get("scripts.validation._cli_compat")
+    if existing is not None:
+        existing_file = getattr(existing, "__file__", None)
+        if existing_file and Path(existing_file).resolve() == path:
+            return existing
+    if path.is_file():
         spec = importlib.util.spec_from_file_location("_validation_cli_compat", path)
         if spec is None or spec.loader is None:
             raise ParallelAcceptanceError(f"cannot load CLI compat helper: {path}")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
+    try:
+        from scripts.validation import _cli_compat
+
+        return _cli_compat
+    except ImportError as error:
+        raise ParallelAcceptanceError(f"cannot load CLI compat helper: {path}") from error
 
 
 def _public_command(
@@ -1837,12 +1844,14 @@ def _run_public_with_precollect_cut(
     stderr_path = out_root / "logs/public_actual.stderr.log"
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
     started_unix_s = time.time()
+    repo_root = Path(prepared["repo_root"]).expanduser().resolve()
     with stdout_path.open("w", encoding="utf-8") as stdout, (
         stderr_path.open("w", encoding="utf-8")
     ) as stderr:
         process = subprocess.Popen(
             prepared["commands"]["public_actual_workers2"],
             env=environment,
+            cwd=str(repo_root),
             stdout=stdout,
             stderr=stderr,
             text=True,
@@ -1973,6 +1982,7 @@ def _invoke_cache(
         stdout_path=stdout_path,
         stderr_path=stderr_path,
         timeout_s=timeout_s,
+        cwd=Path(prepared["repo_root"]).expanduser().resolve(),
     )
     summary = harness._parse_json_stdout(stdout_path)
     expected = {
@@ -2638,6 +2648,7 @@ def _run_daemon_preflights(
             completed = subprocess.run(
                 command,
                 env=environment,
+                cwd=str(Path(prepared["repo_root"]).expanduser().resolve()),
                 capture_output=True,
                 text=True,
                 timeout=timeout_s,

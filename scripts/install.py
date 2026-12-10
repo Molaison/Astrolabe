@@ -29,6 +29,8 @@ from typing import Iterable
 import urllib.parse
 import urllib.request
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
@@ -45,6 +47,7 @@ for _helper_dir in SCRIPT_HELPER_DIRS:
 
 from installation.software_catalog import (
     SOFTWARE,
+    SOFTWARE_PROFILES as CATALOG_PROFILES,
     print_catalog,
     resolve_software,
     selected_host_envs,
@@ -63,6 +66,12 @@ from installation.asset_prefetch import (
 
 
 DEFAULT_ROOT = Path.home() / ".gh_envs"
+SOFTWARE_PROFILES = {
+    **CATALOG_PROFILES,
+    "protein": ("alphafold2", "ligandmpnn"),
+    "layered-all": (),  # Resolved from the layered catalog in the source checkout.
+}
+NATIVE_SOFTWARE = frozenset({"alphafold2", "ligandmpnn", "prody", "alphafold3"})
 DEFAULT_CONTAINER_REPO_ROOT = "/opt/Astrolabe"
 DEFAULT_CONTAINER_PYTHON = "python"
 APPTAINER_BOOTSTRAP_ENV = "_gh_apptainer"
@@ -3175,15 +3184,15 @@ def _asset_markers(
     hf_cache: Path,
     rhofold_checkpoint: Path,
     opendde_assets: Path,
-    rapidock_weights: Path,
+    rapidock_weights: Path | None,
     surfdesign_python: Path | None,
-    surfdesign_repo: Path,
+    surfdesign_repo: Path | None,
     surfdesign_experiment: Path | None,
     surfpro_python: Path | None,
-    surfpro_repo: Path,
+    surfpro_repo: Path | None,
     surfpro_msms: Path | None,
     surfpro_pdb_to_xyzrn: Path | None,
-    surfpro_checkpoint: Path,
+    surfpro_checkpoint: Path | None,
     rf3_checkpoint: Path | None,
     rfd3_checkpoint: Path | None,
     carbondesign_repo: Path | None,
@@ -3242,7 +3251,7 @@ def _asset_markers(
         "opendde": list(dict.fromkeys(
             [opendde_assets / rel_path for rel_path in opendde_asset_rel_paths] + list(opendde_site_files)
         )),
-        "rapidock": [rapidock_weights / name for name in RAPIDOCK_ASSETS],
+        "rapidock": [rapidock_weights / name for name in RAPIDOCK_ASSETS] if rapidock_weights else [],
         "surfdesign": (
             [
                 surfdesign_experiment / ".hydra" / "config.yaml",
@@ -3274,7 +3283,7 @@ def _asset_markers(
                 if surfpro_pdb_to_xyzrn is not None
                 else []
             ),
-        ],
+        ] if surfpro_repo and surfpro_checkpoint else [],
         "rf3": [rf3_checkpoint] if rf3_checkpoint is not None else [],
         "rfd3": [rfd3_checkpoint] if rfd3_checkpoint is not None else [],
         "carbondesign": (
@@ -4058,6 +4067,19 @@ def _ensure_haddock3_from_wheel(
     return haddock3_bin
 
 
+def _validated_overlay_args(sif: Path, overlays: list[Path], backend: str, *, base_manifest=None) -> list[str]:
+    if not overlays:
+        return []
+    if backend != "apptainer":
+        raise SystemExit("Overlay layers require --runner-backend apptainer.")
+    from overlay_layers import validate_and_build_overlay_args
+
+    try:
+        return validate_and_build_overlay_args(sif, overlays, base_manifest=base_manifest)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise SystemExit(f"Invalid overlay layers: {exc}") from exc
+
+
 def _write_site_profile(
     path: Path,
     *,
@@ -4074,6 +4096,7 @@ def _write_site_profile(
     runner_backend: str,
     docker_bin: str | None,
     docker_image: str,
+    overlays: Iterable[Path] = (),
     dry_run: bool = False,
 ) -> None:
     if dry_run:
@@ -4095,6 +4118,9 @@ def _write_site_profile(
         "env_defaults": env_defaults,
         "env_prepends": [{"key": key, "value": value} for key, value in env_prepends],
     }
+    overlay_paths = [str(_expand(item)) for item in overlays]
+    if overlay_paths:
+        payload["overlays"] = overlay_paths
     _write_json(path, payload)
     print(f"Wrote site profile: {path}")
 
@@ -4107,26 +4133,556 @@ def _write_runner_from_profile(profile_path: Path, *, dry_run: bool) -> None:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
     import apptainer_build
 
+    overlays = profile.get("overlays", [])
+    if not isinstance(overlays, list) or any(not isinstance(item, str) or not item for item in overlays):
+        raise SystemExit("Site profile overlays must be a list of paths.")
+    sif_path = profile["sif"]
+    overlay_options = {}
+    if overlays:
+        sif_path = _expand(sif_path)
+        overlay_options["overlay_args"] = _validated_overlay_args(
+            sif_path, [_expand(item) for item in overlays],
+            profile.get("runner_backend", "apptainer"),
+            base_manifest=_expand(profile["base_manifest"]) if profile.get("base_manifest") else None,
+        )
+
     apptainer_build.write_python_runner(
         profile["runner"],
         apptainer=profile["apptainer_bin"],
         runner_backend=profile.get("runner_backend", "apptainer"),
         docker_bin=profile.get("docker_bin") or "docker",
         docker_image=profile.get("docker_image") or apptainer_build.DEFAULT_DOCKER_APPTAINER_IMAGE,
-        sif_path=profile["sif"],
+        sif_path=sif_path,
         container_repo_root=profile["container_repo_root"],
         binds=profile["binds"],
         env_defaults=profile["env_defaults"],
         env_prepends=[(x["key"], x["value"]) for x in profile["env_prepends"]],
         container_python=profile["container_python"],
         use_nv=bool(profile["use_nv"]),
+        **overlay_options,
     )
+
+
+def _resolve_install_software(values: Iterable[str], *, layered: bool) -> tuple[str, ...]:
+    tokens = tuple(token.strip().lower() for value in values for token in value.split(",") if token.strip())
+    if not layered and "layered-all" in tokens:
+        raise ValueError("layered-all requires --runner-backend layered-host.")
+    if layered:
+        from installation.layered_runtime import canonical_layer_software, load_layered_catalog
+
+        tokens = tuple(canonical_layer_software(token) for token in tokens)
+        if "layered-all" in tokens:
+            compatible = tuple(
+                name for name, spec in load_layered_catalog(REPO_ROOT).items()
+                if spec["classification"] in {"thin_layer", "base_v1_consolidated", "bundled_tool"}
+                and name != "pyrosetta"
+            )
+            tokens = tuple(name for token in tokens for name in (compatible if token == "layered-all" else (token,)))
+    expanded = tuple(
+        name for token in tokens for name in
+        (SOFTWARE_PROFILES["protein"] if token == "protein" else (token,))
+    )
+    return resolve_software(expanded)
+
+
+def _validate_layered_flags(args):
+    for name in (
+        "sif", "from_sif", "fakeroot", "fakeroot_bin", "remote", "skip_build", "no_nv",
+        "apptainer_bin", "container_build_cache", "oci_base_archive", "overlay_layer",
+        "extra_bind", "runner", "site_profile", "host_env_skip_commands", "srun",
+        "prepend_env", "docker_bin", "docker_base_image", "software_manifest",
+        "rapidock_python", "rapidock_repo", "rapidock_weights", "surfdesign_python",
+        "surfdesign_repo", "surfdesign_experiment", "surfpro_python", "surfpro_repo",
+        "surfpro_msms", "surfpro_pdb_to_xyzrn", "surfpro_checkpoint", "submodule_set",
+        "dplm_python", "dplm_repo", "nampnn_python", "nampnn_repo", "rpxdock_repo",
+        "rpxdock_python", "willutil_repo", "esmfold2_python", "opendde_python",
+        "af3_ccd_pickle", "af3_chemical_component_sets_pickle", "af3_components_cif",
+        "doctor_task", "haddock3_wheel", "rosetta_root", "host_env_yes",
+    ):
+        if getattr(args, name, None):
+            raise SystemExit(f"--{name.replace('_', '-')} is not supported with --runner-backend layered-host.")
+    if args.surfpro_model != "cath42":
+        raise SystemExit("--surfpro-model belongs to the existing SurfPro installation route, not layered-host.")
+    if args.host_env_jobs != 1 or args.host_env_profile != "needed_softwares":
+        raise SystemExit("--host-env-jobs and --host-env-profile configure the existing host recipe, not layered-host.")
+    if (args.container_builder != "apptainer" or args.bootstrap_apptainer != "auto"
+            or args.container_python != DEFAULT_CONTAINER_PYTHON
+            or args.container_repo_root != DEFAULT_CONTAINER_REPO_ROOT):
+        raise SystemExit("Container build and bootstrap options require a container backend.")
+    if min(args.asset_download_jobs, args.submodule_jobs) < 1:
+        raise SystemExit("Asset download and submodule job counts must be positive.")
+
+
+# These are the existing native consumers' environment variables, not install destinations.
+_LAYERED_SITE_PATHS = {
+    "mol1": ("GH_MOL1_PYTHON", "GH_MOL1_REPO", "MOL_ROOT_DIR"),
+    "rf3": ("GH_RF3_PYTHON", "GH_RF3_REPO", "GH_WEIGHT_RF3"),
+    "rfd3": ("GH_RF3_PYTHON", "GH_RF3_REPO", "GH_WEIGHT_RFD3"),
+    "rfd4": ("ASTROLABE_RFD4_PYTHON", "ASTROLABE_RFD4_SOURCE", "ASTROLABE_RFD4_MODEL"),
+    "nupack": ("GH_NUPACK_SITE_PACKAGES",),
+    "carbondesign": ("GH_CARBONDESIGN_REPO",),
+    "rosetta": ("GH_MOLFILE_TO_PARAMS",),
+    "ananas": ("GH_ANANAS",),
+    "haddock3": ("GH_HADDOCK3_BIN",),
+    "autodock-gpu": ("GH_AUTODOCK_GPU", "GH_AUTOGRID4"),
+    "vdm_ligand": ("GH_VDM_LIGAND_LIBRARY",),
+    "vdm_pair": ("GH_VDM_PAIR_LIBRARY",),
+}
+
+
+def _layered_site_tools(groups, args, provided):
+    paths = {
+        "GH_RF3_PYTHON": args.rf3_python, "GH_RF3_REPO": args.rf3_repo,
+        "GH_WEIGHT_RF3": args.rf3_checkpoint, "GH_WEIGHT_RFD3": args.rfd3_checkpoint,
+        "GH_NUPACK_SITE_PACKAGES": args.nupack_site_packages, "GH_CARBONDESIGN_REPO": args.carbondesign_repo,
+        "GH_MOLFILE_TO_PARAMS": args.molfile_to_params, "GH_ANANAS": args.ananas_bin,
+        "GH_HADDOCK3_BIN": args.haddock3_bin, "GH_AUTODOCK_GPU": args.autodock_gpu,
+        "GH_AUTOGRID4": args.autogrid4_bin,
+    }
+    for name, spec in groups.items():
+        expected = _LAYERED_SITE_PATHS.get(name, ())
+        supplied = {
+            key: Path(os.path.abspath(os.path.expanduser(os.path.expandvars(raw))))
+            for key in expected if (raw := paths.get(key) or provided.get(key) or os.environ.get(key))
+        }
+        def usable(key):
+            path = supplied.get(key)
+            if path is None:
+                return False
+            if key.endswith(("_PYTHON", "_BIN")) or key in {"GH_ANANAS", "GH_AUTODOCK_GPU", "GH_AUTOGRID4"}:
+                return path.is_file() and os.access(path, os.X_OK)
+            if key.startswith("GH_WEIGHT_RF") or key == "GH_MOLFILE_TO_PARAMS":
+                return path.is_file()
+            return path.exists()
+
+        missing = [key for key in expected if not usable(key)]
+        if expected and not missing:
+            provided.update({key: str(path) for key, path in supplied.items()})
+            spec.update(status="site-configured", site_paths={key: str(path) for key, path in supplied.items()})
+        else:
+            spec.update(status="not-installed", missing_site_paths=missing)
+
+
+def _install_layered_host(
+    args: argparse.Namespace, selected: tuple[str, ...], *, selection: dict | None, argv: list[str],
+) -> int:
+    """Compose one install from the Track 1 builders and the host export spec."""
+    from installation import env_setup, layered_runtime
+    from containers import overlay_layers
+
+    preview = args.dry_run or args.plan or args.json
+    root = _expand(args.root)
+    groups = layered_runtime.plan_layered_software(selected, repo_root=REPO_ROOT)
+    consolidated = groups["base_v1_consolidated"]
+    tools = {spec["tool"]: spec for group in ("base_v1_thin_layers", "base_v2_thin_layers")
+             for spec in groups[group].values()}
+    bases = sorted({spec["assigned_base"] for spec in (*consolidated.values(), *tools.values())})
+    managed = set(consolidated) | set(groups["base_v1_thin_layers"]) | set(groups["base_v2_thin_layers"])
+    managed.update(groups["bundled_tools"])
+    site = groups["isolated_external"] | groups["manual_or_licensed"]
+    provided = dict(_parse_assignment(raw, "--env-default") for raw in args.env_default)
+    if "HF_TOKEN" in provided or "HUGGING_FACE_HUB_TOKEN" in provided:
+        raise SystemExit("Export the Hugging Face token in the shell, not through --env-default (saved to receipts).")
+    reserved = {"PYTHONPATH", "PYTHONHOME", "ASTROLABE_AF3_PYTHON"} & provided.keys()
+    if reserved:
+        raise SystemExit(f"Layered host manages the interpreter boundary for {', '.join(sorted(reserved))}.")
+    _layered_site_tools(site, args, provided)
+    if args.libgfortran3:
+        directory = _expand(args.libgfortran3)
+        _require_path(directory / "libgfortran.so.3", label="libgfortran.so.3")
+        current = provided.get("LD_LIBRARY_PATH", os.environ.get("LD_LIBRARY_PATH", ""))
+        provided["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (str(directory), current)))
+    external_assets = {}
+    if "proton_pottsmpnn" in managed:
+        weights_raw = (
+            provided.get("GH_WEIGHT_PROTON_POTTSMPNN")
+            or os.environ.get("GH_WEIGHT_PROTON_POTTSMPNN")
+        )
+        weights = Path(os.path.abspath(os.path.expanduser(os.path.expandvars(
+            weights_raw or REPO_ROOT / "vendor/proton_pottsmpnn/checkpoints"
+        ))))
+        hbplus_raw = provided.get("GH_PROTON_POTTSMPNN_HBPLUS") or os.environ.get("GH_PROTON_POTTSMPNN_HBPLUS")
+        hbplus = (
+            Path(os.path.abspath(os.path.expanduser(os.path.expandvars(hbplus_raw))))
+            if hbplus_raw else None
+        )
+        missing = []
+        if not weights.is_dir() or not any(weights.iterdir()):
+            missing.append("GH_WEIGHT_PROTON_POTTSMPNN")
+        if hbplus is None or not hbplus.is_file() or not os.access(hbplus, os.X_OK):
+            missing.append("GH_PROTON_POTTSMPNN_HBPLUS")
+        if "GH_WEIGHT_PROTON_POTTSMPNN" in provided:
+            provided["GH_WEIGHT_PROTON_POTTSMPNN"] = str(weights)
+        if "GH_PROTON_POTTSMPNN_HBPLUS" in provided and hbplus is not None:
+            provided["GH_PROTON_POTTSMPNN_HBPLUS"] = str(hbplus)
+        external_assets["proton_pottsmpnn"] = {
+            "status": "configured" if not missing else "missing",
+            "weights": str(weights), "hbplus": str(hbplus) if hbplus else None,
+            "missing": missing,
+        }
+    if set(args.site_software) - site.keys():
+        raise SystemExit("--site-software on layered-host must name selected external or manual software.")
+    accepted = {license_id.strip().lower() for raw in args.accept_license for license_id in raw.split(",")
+                if license_id.strip()}
+    known_licenses = {spec.license_id.lower() for spec in SOFTWARE.values() if spec.license_id}
+    if accepted - known_licenses:
+        raise SystemExit(f"Unknown license IDs: {', '.join(sorted(accepted - known_licenses))}")
+    configured_site = {name for name, spec in site.items() if spec["status"] == "site-configured"}
+    licensed = (managed | configured_site) & SOFTWARE.keys()
+    required = {SOFTWARE[name].license_id.lower() for name in licensed
+                if SOFTWARE[name].license_id and SOFTWARE[name].license_id != "af3-terms"}
+    missing_licenses = sorted(required - accepted)
+    af3_weights, _ = _expand_arg_or_env(args.af3_weights or provided.get("GH_WEIGHT_AF3"), "GH_WEIGHT_AF3")
+    missing_af3 = "alphafold3" in tools and not (
+        af3_weights is not None and (af3_weights / "af3.bin").is_file()
+    )
+    source_paths = sorted({path for spec in (*consolidated.values(), *tools.values()) for path in spec["submodules"]})
+    uv_cache = root / ".uv-cache"
+    base_manifests = {name: str(root / "bases" / name / "base-manifest.json") for name in bases}
+    layer_manifests = {name: str(root / "envs" / name / "layer-manifest.json") for name in tools}
+    install_args = argv[:argv.index("--command")] if "--command" in argv else argv
+    command_args = argv[len(install_args):]
+    record = {
+        "schema_version": 1, "backend": "layered-host", "source": str(REPO_ROOT), "root": str(root),
+        "status": "planned", "software": list(selected), "inference_executed": False,
+        "argv": [sys.executable, __file__, *[arg for arg in install_args if arg not in ("--plan", "--dry-run", "--json")],
+                 *command_args],
+        "layered_plan": {"bases": bases, **groups},
+        "bases": bases, "thin_layers": {name: spec["assigned_base"] for name, spec in tools.items()},
+        "consolidated_tools": sorted(consolidated), "isolated_external": groups["isolated_external"],
+        "manual_or_licensed": groups["manual_or_licensed"], "submodules": source_paths,
+        "base_inputs": {
+            name: {key: str(value) if isinstance(value, Path) else value
+                   for key, value in layered_runtime.load_base_spec(name, repo_root=REPO_ROOT).items()
+                   if key in {"lock_file", "core_file", "python_version", "python_platform", "extra_index_urls"}}
+            for name in bases
+        },
+        "host_recipe": str(REPO_ROOT / "config/third_party_envs.yaml"),
+        "base_manifests": base_manifests, "layer_manifests": layer_manifests,
+        "uv_cache_dir": str(uv_cache), "uv_bin": None,
+        "licenses": {"accepted": sorted(accepted), "missing": missing_licenses},
+        "af3_weights": str(af3_weights) if af3_weights else None,
+        "af3_weights_missing": missing_af3, "assets": "skipped" if args.skip_assets else "selected",
+        "external_assets": external_assets,
+        "command_requirements": (selection or {}).get("command_requirements"),
+    }
+    if preview:
+        print(json.dumps(record, indent=2, sort_keys=True))
+        return 0
+    if missing_licenses:
+        raise SystemExit("Explicit license acceptance required: " + ", ".join(
+            f"--accept-license {license_id}" for license_id in missing_licenses
+        ))
+    if missing_af3 and (af3_weights is not None or not args.allow_missing_af3):
+        raise SystemExit("AlphaFold 3 requires --af3-weights containing authorized af3.bin.")
+    if record["command_requirements"] and record["command_requirements"]["unresolved"]:
+        raise SystemExit("\n".join(record["command_requirements"]["unresolved"]))
+    if record["command_requirements"]:
+        _check_command_inputs(record["command_requirements"], dry_run=False)
+    missing_site = [name for name, spec in site.items() if spec["status"] == "not-installed"]
+    if missing_site and (selection is not None or not (managed or len(missing_site) < len(site))
+                         or set(missing_site).intersection(args.site_software)):
+        raise SystemExit("Layered host cannot provision selected site dependencies: " + "; ".join(
+            f"{name}: {site[name]['guidance']}" for name in missing_site
+        ))
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    record_path = root / "assets/layered-host-install.json"
+    with (root / ".layered-host-install.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise SystemExit(f"Another layered-host installation owns {root}.") from exc
+        try:
+            record.update(status="installing")
+            _write_json(record_path, record)
+            if bases and not (REPO_ROOT / ".git").exists():
+                _prepare_source_archive(dry_run=False)
+            if source_paths and not args.skip_submodules and args.setup_host_envs:
+                _validate_submodule_indexes(dry_run=False, selected_paths=source_paths)
+                _run(_submodule_update_command(submodule_set="runtime", depth=args.submodule_depth,
+                     jobs=args.submodule_jobs, extra_paths=source_paths, selected_only=True), cwd=REPO_ROOT)
+                _validate_submodule_indexes(dry_run=False, selected_paths=source_paths)
+                _apply_vendor_patches(dry_run=False, selected_paths=source_paths)
+            env_specs = env_setup._load_env_yaml(REPO_ROOT / "config/third_party_envs.yaml", resolve=False)
+            specs = {spec["name"]: spec for spec in env_specs["layered_envs"]}
+            if bases:
+                if not args.setup_host_envs:
+                    if args.force or not all(Path(path).is_file() for path in
+                                              (*base_manifests.values(), *layer_manifests.values())):
+                        raise SystemExit("--no-setup-host-envs requires existing base and layer manifests without --force.")
+                uv_bin = layered_runtime.ensure_uv(root / ".bin")
+                record["uv_bin"] = str(uv_bin)
+                context = {"root_prefix": root, "bin_dir": root / ".bin", "clone_root": root / "repos",
+                           "substitutions": {"ROOT_PREFIX": str(root), "REPO_ROOT": str(REPO_ROOT)}}
+                build_specs, _ = env_setup._uv_build_specs([specs[name] for name in (*bases, *tools)], context)
+                for base in bases:
+                    options = build_specs[base]["options"] | {"uv_bin": uv_bin, "uv_cache_dir": uv_cache}
+                    if base == "base-v1":
+                        options["install_rpxdock"] = "rpxdock" in managed
+                        if "pyrosetta" in managed:
+                            options["pyrosetta_wheel"] = _stage_pyrosetta_wheel_cache(
+                                root=root, build_cache=root / "cache/layered-build",
+                                wheel=args.pyrosetta_wheel or os.environ.get("GH_PYROSETTA_WHEEL"), dry_run=False,
+                            )
+                    overlay_layers.build_host_base_runtime(base, repo_root=REPO_ROOT, force=args.force, **options)
+                for tool, spec in tools.items():
+                    options = build_specs[tool]["options"] | {"uv_bin": uv_bin, "uv_cache_dir": uv_cache}
+                    overlay_layers.build_catalog_host_thin_layer(
+                        tool, repo_root=REPO_ROOT, base_prefix=root / "bases" / spec["assigned_base"],
+                        layer_prefix=root / "envs" / tool, force=args.force, **options,
+                    )
+            python = root / "bases" / bases[0] / "bin/python" if bases else Path(sys.executable).absolute()
+            runtime_env, extra_exports = _prepare_layered_host_assets(
+                args, root=root, selected=managed, python=python, tools=tools, af3_weights=af3_weights,
+                selection=selection or {}, provided=provided,
+            )
+            if not args.skip_import_smoke:
+                _smoke_layered_host(root, bases, tools, consolidated, runtime_env)
+            record.update(
+                import_smoke=("skipped" if args.skip_import_smoke else "passed" if bases else "not-applicable"),
+                source_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip(),
+            )
+            _publish_layered_host(root, bases, tools, specs, python, runtime_env, extra_exports, args, record)
+            incomplete_external = any(
+                asset["status"] != "configured" for asset in external_assets.values()
+            )
+            record.update(status="partial" if (
+                missing_site or missing_af3 or args.skip_assets or incomplete_external
+            ) else "installed")
+            _write_json(record_path, record)
+        except BaseException as exc:
+            record.update(status="failed", error=str(exc), error_type=type(exc).__name__)
+            _write_json(record_path, record)
+            if isinstance(exc, (OSError, ValueError, RuntimeError, subprocess.CalledProcessError)):
+                raise SystemExit(str(exc)) from exc
+            raise
+    for name in missing_site:
+        print(f"Not installed: {name}. {site[name]['guidance']}")
+    print(f"Layered host: {record['status']}; receipt: {record_path}. Inference was not executed.")
+    return 0
+
+
+def _prepare_layered_host_assets(args, *, root, selected, python, tools, af3_weights, selection, provided):
+    def path(option, env_key, default):
+        return _expand_arg_or_env(getattr(args, option) or provided.get(env_key), env_key)[0] or default
+
+    assets = root / "assets"
+    af2 = _normalize_af2_data_dir(str(path("af2_params", "GH_WEIGHT_AF2", assets / "alphafold2")))
+    ligand = path("ligandmpnn_params", "GH_WEIGHT_LIGANDMPNN", assets / "ligandmpnn")
+    protenix = path("protenix_assets", "PROTENIX_ROOT_DIR", assets / "protenix")
+    boltz = path("boltz_cache", "GH_WEIGHT_BOLTZ", assets / "boltz")
+    chai = path("chai_cache", "CHAI_DOWNLOADS_DIR", assets / "chai1")
+    torch = path("torch_cache", "TORCH_HOME", root / "cache/torch")
+    hf = path("hf_cache", "HF_HOME", root / "cache/huggingface")
+    rhofold = path("rhofold_assets", "GH_RHOFOLD_CHECKPOINT", assets / "rhofold/checkpoint.pt")
+    if rhofold.is_dir() or rhofold.suffix not in {".pt", ".pth", ".ckpt"}:
+        rhofold /= "checkpoint.pt"
+    opendde = path("opendde_assets", "OPENDDE_ROOT_DIR", assets / "opendde")
+    protenix_paths = {
+        relative: _expand(provided.get(key) or os.environ[key])
+        for relative, key in PROTENIX_ENV_BY_REL_PATH.items() if provided.get(key) or os.environ.get(key)
+    }
+    protenix_files = tuple(
+        name for name, key in PROTENIX_CONFIG_BY_REL_PATH.items()
+        if not selection or key in selection.get("required_env_keys", ())
+    )
+    opendde_files = OPENDDE_ASSET_REL_PATHS
+    runtime = {
+        "PYTHONNOUSERSITE": "1", "PYTHONPATH": "",
+        "MPLCONFIGDIR": str(root / "cache/matplotlib"), "NUMBA_CACHE_DIR": str(root / "cache/numba"),
+        "JAX_COMPILATION_CACHE_DIR": str(root / "cache/jax"),
+        "XDG_CACHE_HOME": str(root / "cache/xdg"), "TORCH_HOME": str(torch), "HF_HOME": str(hf),
+        "HUGGINGFACE_HUB_CACHE": str(hf / "hub"),
+    }
+    for option, key in (
+        ("fpocket_bin", "GH_FPOCKET"), ("hmmer_bin_dir", "GH_HMMER_DIR"),
+        ("dssp_bin", "GH_DSSP"), ("usalign_bin", "GH_USALIGN"), ("obabel_bin", "GH_OBABEL"),
+        ("vina_bin", "GH_VINA"), ("meeko_python", "GH_MEEKO_PYTHON"),
+        ("meeko_pythonpath", "GH_MEEKO_PYTHONPATH"),
+    ):
+        if value := getattr(args, option):
+            runtime[key] = str(Path(os.path.expandvars(os.path.expanduser(value))).absolute())
+    tool_assets = {
+        "alphafold2": ("GH_WEIGHT_AF2", af2, "weight_path.alphafold"),
+        "ligandmpnn": ("GH_WEIGHT_LIGANDMPNN", ligand, "weight_path.ligandmpnn"),
+        "boltz": ("GH_WEIGHT_BOLTZ", boltz, "weight_path.boltz"),
+        "chai1": ("CHAI_DOWNLOADS_DIR", chai, None),
+        "rhofold": ("GH_RHOFOLD_CHECKPOINT", rhofold, "rhofold.checkpoint"),
+        "opendde": ("OPENDDE_ROOT_DIR", opendde, "weight_path.opendde"),
+        "protenix": ("PROTENIX_ROOT_DIR", protenix, None),
+    }
+    runtime.update({env: str(target) for name, (env, target, _) in tool_assets.items() if name in selected})
+    if "alphafold3" in selected and af3_weights is not None:
+        runtime["GH_WEIGHT_AF3"] = str(af3_weights)
+    if "alphafold3" in tools:
+        runtime["ASTROLABE_AF3_PYTHON"] = str(root / "envs/alphafold3/bin/python")
+        runtime["XLA_FLAGS"] = "--xla_gpu_enable_triton_gemm=false"
+    if "protenix" in selected:
+        for relative, key in PROTENIX_ENV_BY_REL_PATH.items():
+            runtime[key] = str(_protenix_asset_path(protenix, relative, protenix_paths))
+    for name, key in (("esm3", "GH_ESM3_MODEL_SNAPSHOT"), ("dplm", "GH_DPLM_MODEL_SNAPSHOT"),
+                      ("esmfold2", "GH_ESMFOLD2_1_MODEL_SNAPSHOT")):
+        if name in selected:
+            runtime[key] = str(hf_runtime_snapshot_path(hf, name))
+    if "esmfold2" in selected:
+        runtime["ESMCFOLD_CCD_PATH"] = str(hf_runtime_snapshot_path(hf, "esmfold2-ccd") / "ccd.pkl")
+    if not args.skip_assets:
+        markers = _asset_markers(
+            af3_weights=af3_weights, af2_data_dir=af2, ligandmpnn_dir=ligand, protenix_dir=protenix,
+            protenix_env_paths=protenix_paths, boltz_cache=boltz, chai_cache=chai, torch_cache=torch,
+            rapidock_weights=None, surfdesign_python=None, surfdesign_repo=None, surfdesign_experiment=None,
+            surfpro_python=None, surfpro_repo=None, surfpro_msms=None, surfpro_pdb_to_xyzrn=None, surfpro_checkpoint=None,
+            hf_cache=hf, rhofold_checkpoint=rhofold, opendde_assets=opendde, rf3_checkpoint=None,
+            rfd3_checkpoint=None, carbondesign_repo=None, rosetta_root=None, molfile_to_params=None,
+            haddock3_bin=None, autodock_gpu=None, autogrid4_bin=None, ananas_bin=None,
+            protenix_asset_rel_paths=protenix_files, opendde_asset_rel_paths=opendde_files,
+        )
+        _preflight_hf_credentials(
+            selected=selected, markers=markers, hf_cache=hf, download_assets=True, dry_run=False,
+        )
+        _download_public_assets(
+            root=root, af2_data_dir=af2, ligandmpnn_dir=ligand, protenix_dir=protenix,
+            protenix_env_paths=protenix_paths, protenix_asset_rel_paths=protenix_files,
+            rhofold_checkpoint=rhofold, opendde_assets=opendde, opendde_asset_rel_paths=opendde_files,
+            selected=selected, jobs=args.asset_download_jobs, dry_run=False,
+        )
+        for name in sorted(selected & (CONTAINER_PREFETCH_SOFTWARE | HOST_PREFETCH_SOFTWARE)):
+            if name in ("esm2", "esmif", "esmfold", "esm3", "dplm", "esmfold2", "boltz", "chai1"):
+                layer = "esmif" if name == "esm2" else name
+                executable = root / "envs" / layer / "bin/python" if layer in tools else python
+                _run_prefetch_command(
+                    args, python=executable, selected=(name,), boltz_cache=boltz, chai_cache=chai,
+                    torch_cache=torch, hf_cache=hf, container_paths=False,
+                )
+        validation_set = selected - {"alphafold3"} if af3_weights is None else selected
+        _validate_selected_assets(
+            validation_set, markers, protenix_asset_rel_paths=protenix_files, opendde_asset_rel_paths=opendde_files,
+        )
+        if "af3-turboab" in selected:
+            databases = selection.get("turboab_databases", {})
+            if provided.get("ASTROLABE_TURBOAB_DB"):
+                if databases:
+                    databases = {
+                        name: {**database, "path": database.get("path") or provided["ASTROLABE_TURBOAB_DB"]}
+                        for name, database in databases.items()
+                    }
+                else:
+                    from astrolabe.evaluators.af3_turboab_assets import SUBSETS
+
+                    databases = {"site": {"path": provided["ASTROLABE_TURBOAB_DB"], "subsets": SUBSETS}}
+            binds, defaults, _ = _prepare_turboab_databases(
+                root, databases, clone_root=args.clone_root, dry_run=False,
+            )
+            for key, destination in defaults.items():
+                runtime[key] = next(
+                    bind.removesuffix(f":{destination}:ro") for bind in binds if bind.endswith(f":{destination}:ro")
+                )
+    runtime.update(provided)
+    extra_exports = {key: runtime[env] for name, (env, _, key) in tool_assets.items() if key and name in selected}
+    if "GH_WEIGHT_AF3" in runtime:
+        extra_exports["weight_path.alphafold3"] = runtime["GH_WEIGHT_AF3"]
+    if "protenix" in selected:
+        for relative, key in PROTENIX_CONFIG_BY_REL_PATH.items():
+            extra_exports[key] = runtime[PROTENIX_ENV_BY_REL_PATH[relative]]
+    if "dalphaball" in selected:
+        source = Path(runtime.get("GH_DALPHABALL") or os.environ.get("GH_DALPHABALL")
+                      or REPO_ROOT / "astrolabe/assets/DAlphaBall.gcc").expanduser().absolute()
+        _require_path(source, label="DAlphaBall executable", executable=True)
+        target = root / "tools/DAlphaBall.gcc"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+            staged = Path(staging) / target.name
+            shutil.copy2(source, staged)
+            os.replace(staged, target)
+        runtime["GH_DALPHABALL"] = str(target)
+    return runtime, extra_exports
+
+
+def _smoke_layered_host(root, bases, tools, consolidated, runtime_env):
+    env = ["env", "-u", "PYTHONPATH", "-u", "PYTHONHOME", "CUDA_VISIBLE_DEVICES=", "JAX_PLATFORMS=cpu"]
+    env.extend(f"{key}={value}" for key, value in runtime_env.items() if key != "PYTHONPATH")
+    for base in bases:
+        modules = {"astrolabe", "numpy", "torch"}
+        if base == "base-v1":
+            modules.update({module for name in consolidated for module in SOFTWARE_IMPORT_SMOKE_MODULES.get(name, ())})
+            modules.add("jax")
+            if "rpxdock" in consolidated:
+                modules.update(("rpxdock", "willutil"))
+            base_receipt = json.loads((root / "bases" / base / "base-manifest.json").read_text())
+            if "triton" in base_receipt["core_packages"]:
+                _run([*env, str(root / "bases" / base / "bin/python"), "-I", "-c",
+                      "import importlib.metadata as m; assert m.version('triton') == '3.3.1'"],
+                     cwd=REPO_ROOT)
+        _run([*env, str(root / "bases" / base / "bin/python"), "-I", "-c",
+              "import " + ", ".join(sorted(modules))], cwd=REPO_ROOT)
+    for name in tools:
+        modules = SOFTWARE_IMPORT_SMOKE_MODULES.get(name, {
+            "dplm": ("byprot", "torch"), "esmfold2": ("esm.models.esmfold2", "torch"),
+            "opendde": ("opendde", "torch"), "proton_pottsmpnn": ("foundry", "torch"),
+        }.get(name, ("torch",)))
+        _run([*env, str(root / "envs" / name / "bin/python"), "-I", "-c",
+              "import " + ", ".join(modules)], cwd=REPO_ROOT)
+        if name == "alphafold3":
+            _run([*env, str(root / "envs" / name / "bin/python"), "-I", "-c",
+                  "import importlib.metadata as m; from triton.runtime.jit import JITFunction; "
+                  "assert m.version('triton') == '3.1.0'; assert hasattr(JITFunction, '_get_config')"],
+                 cwd=REPO_ROOT)
+
+
+def _publish_layered_host(root, bases, tools, specs, python, runtime_env, extra_exports, args, record):
+    from astrolabe.cli.dev_wrapper import write_astrolabe_python_hint
+    from installation.env_setup import _resolve_export_entry, _set_nested_key, _write_text_atomic
+    from omegaconf import OmegaConf
+    from containers.overlay_layers import _site_packages
+
+    exports = {}
+    for name in (*bases, *tools):
+        prefix = root / ("bases" if name in bases else "envs") / name
+        substitutions = {"REPO_ROOT": str(REPO_ROOT), "ROOT_PREFIX": str(root),
+                         "PREFIX": str(prefix), "PYTHON_BIN": str(prefix / "bin/python")}
+        for key, entry in specs[name].get("export", {}).items():
+            if key.startswith("subprocess_envs.rpxdock.") and "rpxdock" not in record["consolidated_tools"]:
+                continue
+            value, _ = _resolve_export_entry(key, entry, substitutions, {**os.environ, **runtime_env})
+            if value is not None:
+                exports[key] = value
+    exports.update(extra_exports)
+    exports["subprocess_envs.astrolabe.python_bin"] = str(python)
+    mapping = {}
+    for key, value in exports.items():
+        _set_nested_key(mapping, key, value)
+
+    # Legacy in-process consumers are not subprocess dispatchers. Expose their
+    # audited base-v1 packages, never an alternate base or AF3's Triton.
+    parent_tools = ("alphafold2", "esmfold", "esmif", "esm3", "rhofold", "boltz", "chai1", "protenix")
+    inherited_sites = [str(_site_packages(root / "envs" / name)) for name in parent_tools if name in tools]
+    runtime_env["PYTHONPATH"] = os.pathsep.join(inherited_sites)
+    profile = {
+        "version": 1,
+        "profiles": [{"command": command.split(), "backend": "native", "python": str(python), "env": runtime_env}
+                     for command in ("run", "env", "doctor", "config", "refold", "design", "posthoc", "paper")],
+    }
+    content = OmegaConf.create(mapping)
+    output = root / "config/env"
+    _write_text_atomic(output / "env_local.yaml", "# @package _global_\n\n" + OmegaConf.to_yaml(content))
+    _write_json(output / "runtime_local.json", profile)
+    record.update(
+        env_local=str(output / "env_local.yaml"), runtime_local=str(output / "runtime_local.json"),
+        activated_checkout=args.activate_checkout, runtime_profile=profile,
+    )
+    if args.activate_checkout:
+        config_env = REPO_ROOT / "config/env"
+        target = config_env / "env_local.yaml"
+        if target.is_file() and not target.is_symlink():
+            content = OmegaConf.merge(OmegaConf.load(target), content)
+        _write_text_atomic(target, "# @package _global_\n\n" + OmegaConf.to_yaml(content))
+        _write_json(config_env / "runtime_local.json", profile)
+        write_astrolabe_python_hint(REPO_ROOT, str(python))
 
 
 def _install_native_protein(args: argparse.Namespace, selected: tuple[str, ...]) -> int:
     """Reuse host environment preparation, asset downloads and native consumers."""
-    expected = {"alphafold2", "ligandmpnn", "prody", "alphafold3"}
-    if set(selected) != expected:
+    if set(selected) != NATIVE_SOFTWARE:
         raise SystemExit(
             "The native runtime currently supports --software protein,alphafold3. "
             "Other software selections are not yet supported without containers."
@@ -4500,7 +5056,7 @@ def _run_import_smoke(
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Bootstrap Astrolabe on the current server.")
-    p.add_argument("--profile", help="Site profile name. Defaults to a command-specific profile with --command.")
+    p.add_argument("--profile", help="Site profile name, or software profile protein, all or layered-all for layered-host.")
     p.add_argument("--root", default=str(DEFAULT_ROOT), help="Bootstrap root, default: ~/.gh_envs.")
     p.add_argument("--apptainer-bin", default=None, help="Explicit apptainer/singularity executable.")
     p.add_argument(
@@ -4532,7 +5088,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--site-profile", default=None, help="Site profile JSON path, default: <root>/sites/<profile>.json.")
     p.add_argument(
         "--activate-checkout",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help=(
             "After bootstrap validation succeeds, switch this checkout to container mode: "
             "point config/env/env_local.yaml at env_container.yaml and write the generated "
@@ -4547,6 +5104,8 @@ def build_parser() -> argparse.ArgumentParser:
              "Defaults to GH_NUPACK_SITE_PACKAGES.",
     )
     p.add_argument("--no-nv", action="store_true", help="Generate a CPU/non-GPU runner.")
+    p.add_argument("--overlay-layer", action="append", default=[], metavar="PATH",
+                   help="Read-only overlay for a prebuilt SIF; may be repeated.")
     p.add_argument("--skip-build", action="store_true", help="Do not build SIF; generate config/runner only.")
     p.add_argument("--force", action="store_true", help="Force SIF rebuild.")
     p.add_argument("--fakeroot", action="store_true", help="Build SIF with Apptainer --fakeroot.")
@@ -4596,12 +5155,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--runner-backend",
-        choices=("apptainer", "docker-apptainer", "native"),
+        choices=("apptainer", "docker-apptainer", "native", "layered-host"),
         default="apptainer",
         help=(
             "Generated runner backend. 'docker-apptainer' runs Apptainer inside "
             "Docker for hosts where SIF exec cannot run directly. 'native' prepares "
-            "protein,alphafold3 in a user-owned micromamba environment without containers."
+            "protein,alphafold3 in a user-owned micromamba environment. 'layered-host' "
+            "installs shared locked bases and tool-specific Python layers without containers."
         ),
     )
     p.add_argument(
@@ -4621,6 +5181,8 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument("--dry-run", action="store_true", help="Print the plan without executing commands.")
+    p.add_argument("--json", action="store_true", help="Print a layered-host installation plan as JSON.")
+    p.add_argument("--skip-assets", action="store_true", help="Build layered-host dependencies without model assets.")
     p.add_argument("--task", help="Derive software from the named Astrolabe run template.")
     p.add_argument("--config", metavar="PATH",
                    help="Derive software from a standalone configuration, as in run --standalone.")
@@ -4653,7 +5215,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME[,NAME...]",
         help=(
             "Select software explicitly. Repeat or use comma-separated names; "
-            "profiles core, language, rna, docking, symmetry, surface, public and all are accepted. "
+            "profiles core, language, rna, docking, symmetry, surface, public, protein, all and layered-all are accepted "
+            "(layered-all requires layered-host). "
             "Default: core."
         ),
     )
@@ -4870,10 +5433,23 @@ def _parse_assignment(raw: str, option_name: str) -> tuple[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    source_argv = list(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(source_argv)
     if args.list_software or args.list_software_json:
         print_catalog(as_json=bool(args.list_software_json))
         return 0
+    overlays = [_expand(item) for item in args.overlay_layer]
+    if overlays and args.runner_backend != "apptainer":
+        raise SystemExit("Overlay layers require --runner-backend apptainer.")
+    layered = args.runner_backend == "layered-host"
+    if layered:
+        _validate_layered_flags(args)
+    elif args.profile == "layered-all":
+        raise SystemExit("--profile layered-all requires --runner-backend layered-host.")
+    elif args.json or args.skip_assets:
+        raise SystemExit("--json and --skip-assets on scripts/install.py require --runner-backend layered-host.")
+    if args.activate_checkout is None:
+        args.activate_checkout = layered
     args.task_requirements = None
     selection = None
     runner_commands: dict[str, str] = {}
@@ -4893,11 +5469,16 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--command, --task/--config, --software and --needed-softwares full are alternative selection modes.")
     if from_config and args.submodule_set is not None:
         raise SystemExit("Task-driven setup does not allow an unrelated --submodule-set.")
-    if args.plan and not from_config:
+    if layered and args.profile in SOFTWARE_PROFILES:
+        if args.software or from_config or full_needed:
+            raise SystemExit("Use only one of --profile, --software or --command/--task/--config.")
+        args.software = [args.profile]
+    if args.plan and not from_config and not layered:
         raise SystemExit("--plan requires --command, --task or --config.")
     try:
-        from astrolabe.config.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
-        from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
+        if not layered:
+            from astrolabe.config.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
+            from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
 
         if from_config:
             from omegaconf.errors import OmegaConfBaseException
@@ -4985,11 +5566,12 @@ def main(argv: list[str] | None = None) -> int:
                 os.chdir(caller_directory)
             selected_software = tuple(selection["software"])
         else:
-            selected_software = resolve_software(
-                args.software or (LEGACY_FULL_SOFTWARE if full_needed else ("core",))
-            )
+            values = args.software or (LEGACY_FULL_SOFTWARE if full_needed else ("core",))
+            selected_software = _resolve_install_software(values, layered=layered)
     except ImportError as exc:
-        if not args.plan and not args.dry_run and isinstance(exc, ModuleNotFoundError):
+        if layered:
+            raise SystemExit(f"Layered setup needs the Astrolabe CPU installation (pip install -e .): {exc}") from exc
+        if not overlays and not (args.plan or args.dry_run or args.json) and isinstance(exc, ModuleNotFoundError):
             from astrolabe.cli.onboarding import prepare_cpu_runtime
 
             python = prepare_cpu_runtime(_expand(args.root), source=REPO_ROOT)
@@ -5004,6 +5586,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(str(exc)) from exc
     if args.runner_backend == "native":
         return _install_native_protein(args, selected_software)
+    if layered:
+        return _install_layered_host(args, selected_software, selection=selection, argv=source_argv)
     args.partial_runtime = from_config or bool(args.software) or bool(args.from_sif)
     command_deps = (selection or {}).get("command_requirements")
     unresolved_command_inputs = command_deps["unresolved"] if command_deps else []
@@ -5311,6 +5895,10 @@ def main(argv: list[str] | None = None) -> int:
     sif = _expand(args.sif) if args.sif else root / "images" / default_sif_name
     if reuse_parent:
         sif = parent_sif
+    if overlays:
+        if host_command_only or not (args.skip_build or reuse_parent):
+            raise SystemExit("Overlay layers require a prebuilt SIF: pass --skip-build --sif or reuse a parent without rebuilding.")
+        _validated_overlay_args(sif, overlays, args.runner_backend)
     if args.plan:
         for name in site_software:
             selection["components"][name]["install"] = "site"
@@ -5484,6 +6072,7 @@ def main(argv: list[str] | None = None) -> int:
         or (not args.skip_import_smoke)
         or (not args.skip_doctor)
         or container_prefetch_selected
+        or bool(overlays)
     )
     if args.activate_checkout and not runner_needed:
         raise SystemExit("--activate-checkout requires a generated container runner.")
@@ -6842,6 +7431,7 @@ def main(argv: list[str] | None = None) -> int:
         runner_backend=args.runner_backend,
         docker_bin=args.docker_bin_resolved,
         docker_image=args.runner_docker_image,
+        overlays=overlays,
         dry_run=args.dry_run,
     )
     if runner_needed:

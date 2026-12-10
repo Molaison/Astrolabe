@@ -1,0 +1,3 @@
+# alphafold2, base-v1. Incremental wheels only; see relaxations.yaml.
+openmm[cuda12]==8.2.0
+pdbfixer==1.12.0

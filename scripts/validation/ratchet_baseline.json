@@ -12,7 +12,7 @@
   "mpnn_mutator_classes": 8,
   "mutator_registry_ast_parse": 0,
   "normalize_construction_config_callsites": 1,
-  "portable_native_loc": 5461,
+  "portable_native_loc": 5057,
   "refinement_owner_files": 1,
   "retired_config_markers": 0,
   "run_module_reverse_importers": 1,

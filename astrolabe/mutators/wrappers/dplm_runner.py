@@ -19,20 +19,13 @@ from astrolabe.mutators.runtime_stages import device_guard
 from astrolabe.core.generation import NativeGenerator
 from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 from astrolabe.runtime.model_execution import record_native_proposal_receipt
+from astrolabe.runtime.process_lifetime import spawn_managed_process, terminate_process_tree
 from astrolabe.runtime.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
 
 
 def _terminate_process(proc: subprocess.Popen) -> None:
     """Best-effort cleanup for a DPLM daemon without retaining the runner."""
-    try:
-        if proc.poll() is not None:
-            return
-    except Exception:
-        return
-    try:
-        proc.terminate()
-    except Exception:
-        pass
+    terminate_process_tree(proc, process_group=True)
 
 
 class DPLMInitializerLease:
@@ -313,8 +306,8 @@ class DPLMRunner(NativeGenerator[DPLMGenerationRequest, tuple]):
 
         env = self._build_host_subprocess_env()
 
-        proc = subprocess.Popen(
-            args=cmd,
+        proc = spawn_managed_process(
+            cmd,
             cwd=str(self.repo_path),
             env=env,
             stdin=subprocess.PIPE,

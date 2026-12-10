@@ -1,5 +1,18 @@
 # Architecture convergence implementation ledger
 
+## Six-package architecture integration (2026-12-10)
+
+Base: local main `ae871673` (already contains the evaluator journal layout fix
+`416ba466`). The pre-existing WIP trees were used as read-only sources.
+This is not blanket native backend, scientific-equivalence or throughput qualification.
+
+| Owner / commit | Exercised behavior on f102 | Gate evidence and limits |
+|---|---|---|
+| Storage / `794c09f2` | SQLite and directory stores refused compaction of malformed delivered Raw receipts. Concurrent publication created one object for 32 equal writes; three writers retained 30/30 checkpoints after compaction and cold reopen. A transitional prepared RNA record written by `17260d44` cold-read successfully. | B1/B4, C6/C7, D6/D7, F1–F3/F5/F6, G1–G3/G5/G6 PASS for the controlled CPU cases. `/tmp/zpzeng/arch-storage-1210-ODB8Ff/{05_commands.txt,06_gates.tsv}`. F4: retired SequenceEvaluator recovery documentation corrected in `aa911043`. Neither an unknown original GPU call nor a lost live Pose was reissued. |
+| Native contracts / `2175dd02` | Four pooled wrappers drained in-flight CPU requests for both concurrent shutdown callers. Two independently owned CPU daemons reported distinct request identities, remained usable after lease release and each loaded once. Warm and cold native configuration selected the same 32,711,181-byte asset. | A3, B1/B4, C1/C2/C6, F1–F3/F5/F6, G1–G4/G6 PASS at CPU scope; GPU C3 not established. Exact commands, interpreter and outputs: `/tmp/zpzeng/arch-remaining-native-1210-evidence/08_acceptance.tsv`. |
+| Installation / `f9a90a8f` | New CPU venv ran installer CLI, doctor and demo. Installed DAlphaBall measured a unit sphere (area 12.56637, volume 4.18879); an actual PROPKA layer imported Bio from its selected base without system site packages. SquashFS packing succeeded, not a mount. | B1/B3–B5, C6, D1/D2/D5–D7, F1–F6, G1–G4/G6 PASS for the exercised installation subset. `/tmp/zpzeng/worktrees/arch-remaining-install-1210/.install-acceptance/{01_acceptance.md,02_overlay_admission.md}`. Full GPU environment/overlay execution BLOCKED: no verified matching full base-v1 SIF with a build-issued manifest; partial AF3 SIFs are not equivalent. |
+| Beam and posthoc / `117da8e7` | Generic, protein and RNA planners share width, per-parent supply, evaluation budget and proposal batch width. Incompatible old/new fields fail at entry. RNA ran to a prepared candidate and reopened it, not a final selection. Posthoc retained interpreter flags and rejected unregistered/isolated launch paths. | `/tmp/zpzeng/arch-handoffs-1210.Xnb3tV/25_acceptance.txt` gives per-row checks, original CLI inputs and environment. Do not infer scientific equivalence of the three Beam protocols from equal budgets. |
+
 ## Configured refinement retention, Beam refill and evaluator handles (2026-12-10)
 
 **Scope.** f102 CPU only; real local-source `python -m astrolabe --config-dir "$PWD/config" run --task beam_refinement --no-chdir`, seed 17, no GPU/Slurm submission. The old serial baseline was extracted with `git archive 257482d5 -- astrolabe config run.py scripts/astrolabe`; no other worktree was used. The two-slot timing control used the same modified code on both sides, restoring only the old zero-ready predicate. Historical production runs were not resumed or reclassified.

@@ -35,8 +35,9 @@ class DynamicMPNNMutator(Mutator):
     )
 
     def __init__(self, sequence_model_runner, **kwargs):
-        if "grouped" in kwargs:
-            raise ValueError("DynamicMPNNMutator does not support options ['grouped']")
+        grouped = kwargs.pop("grouped", False)
+        if bool(grouped):
+            raise ValueError(f"{type(self).__name__} does not support grouped execution")
         self.runner = sequence_model_runner
         self._feature_helper = LigandMPNNMutator(
             sequence_model_runner=_NoSequenceRunner(), **kwargs

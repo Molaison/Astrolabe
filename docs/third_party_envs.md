@@ -1,9 +1,9 @@
 # Host-side third-party environments (resume + interactive)
 
-For a new installation follow [README](../README.md): an isolated CPU package
-for configuration/post-processing, and `scripts/install.py` for model
-inference. This page also retains the host environment manager for existing
-non-container deployments; it is not the default installation route.
+Start with the [CPU package](../README.md#install) for configuration and
+post-processing. For a container-free model runtime, follow
+[layered host setup](getting_started.md#install-on-a-layered-host). This page
+covers the lower-level host environment manager.
 
 Some third-party tools are best kept in **separate Python environments**, especially when they are invoked via `subprocess` and have conflicting dependency stacks.
 
@@ -128,11 +128,35 @@ intentional.
 ## Quickstart
 
 Create the runtime environments under `~/.gh_envs`, merge their exported paths
-into the ignored `config/env/env_local.yaml`, and verify those paths:
+into the ignored `config/env/env_local.yaml`, and verify those paths. The
+direct Python command needs no `just`:
+
+```bash
+python scripts/installation/env_setup.py --profile runtime -y --jobs 1 \
+  --write-env-yaml config/env/env_local.yaml --verify-env-yaml
+```
+
+The optional shortcut is:
 
 ```bash
 just env-setup
 ```
+
+For the shared locked bases and selected thin layers, initialize the requested
+sources and use the layered profile directly:
+
+```bash
+git submodule update --init --recursive --depth 1 --jobs 4 \
+  vendor/rpxdock vendor/willutil vendor/boltz
+python scripts/installation/env_setup.py --profile layered \
+  --only base-v1,boltz -y --jobs 1 \
+  --write-env-yaml config/env/env_local.yaml --verify-env-yaml
+python scripts/installation/env_setup.py --profile layered --only base-v1,ligandmpnn --plan
+```
+
+Use `astrolabe setup --runner-backend layered-host` for model assets and a
+command-scoped runtime profile. The direct manager builds and exports
+dependencies; it does not fetch model weights or run inference.
 
 Then run with Hydra override:
 
@@ -399,11 +423,50 @@ python3 scripts/installation/env_confirm.py --out decisions.json
 python3 scripts/installation/env_setup.py --decisions decisions.json -y --jobs 2
 ```
 
+## Build layered dependencies without assets
+
+For dependency builds and configuration export, use the lower-level env
+manager directly from the activated Astrolabe venv:
+
+```bash
+git submodule update --init --recursive --depth 1 --jobs 4 \
+  vendor/rpxdock vendor/willutil vendor/boltz
+python scripts/installation/env_setup.py --profile layered \
+  --only base-v1,boltz -y --jobs 1 \
+  --write-env-yaml "$HOME/.gh_envs/layered-deps.yaml" --verify-env-yaml
+```
+
+In the built-in layered recipe, selecting `--only proteinmpnn,ligandmpnn`
+selects one environment. The compatibility export
+`subprocess_envs.proteinmpnn.python_bin` and the `ligandmpnn` export point to
+that same environment. Custom site recipe names are not rewritten.
+Host thin layers inherit the explicitly selected base's site-packages
+without enabling system-site packages in the layer venv; deduplicating
+the install does not authorize a different base interpreter.
+
+This is a partial build, not an install of every layer. Use
+`astrolabe setup --runner-backend layered-host` to prepare model assets and
+activate a runtime. The Python commands do not require just. The optional `just env-setup`
+recipe below uses the older `runtime` profile, not `layered`.
+
+For Protenix, supply `--protenix-assets /path/to/assets` to setup if the
+selected upstream weights need to be provided at your site. The root must
+contain `release_model` and `release_data`. Proton is separate: it uses its
+own weights and HBPLUS. Its source receipt records the committed Git tree;
+a legacy raw snapshot can have a different identity and is not a substitute
+for the recorded tree.
+
 ## From-scratch runtime bootstrap
 
 The default new-server path is the runtime profile. It skips optional/heavy
 backends such as DPLM, RAPiDock, RPXDock/WillUtil, OpenFold ESMFold, NA-MPNN,
 and RhoDesign unless you explicitly enable them for a task:
+
+```bash
+python scripts/installation/env_setup.py --profile runtime -y --jobs 1
+```
+
+The optional shortcut is:
 
 ```bash
 just env-setup

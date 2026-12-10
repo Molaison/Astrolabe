@@ -30,15 +30,20 @@ import tempfile
 import time
 import uuid
 
+from astrolabe.config.configuration import (
+    BEAM_CONTROL_FIELDS,
+    beam_control_values,
+    native_beam_limits,
+    load_composed_config as load_config,
+    selected_search_target,
+    validate_execution_selection,
+)
 from astrolabe.profiling import event as profile_event, profiled, span
 
 METRICS = ("interface_ipae", "interface_ipsae", "interface_sc", "interface_holes", "interface_buns")
 _RUNTIME = None
 PRESERVE_FIXED_TARGET_HOMOLOGY = True
 PROTEIN_BEAM_SEARCH_ALGORITHM = "protein_beam"
-_COMMON_BEAM_CONTROLS = (
-    "width", "proposals_per_parent", "max_evaluations", "proposal_batch_size",
-)
 _EXECUTION_FIELDS = frozenset(
     {
         "socket_path",
@@ -53,7 +58,7 @@ _SEARCH_FIELDS = frozenset(
         "algorithm",
         "execution",
         "summary_format",
-        *_COMMON_BEAM_CONTROLS,
+        *BEAM_CONTROL_FIELDS,
     }
 )
 
@@ -68,11 +73,7 @@ def validate_pae_matrices(matrices, expected_residues):
 
 from astrolabe.design.io import atomic_json
 from astrolabe.design.retention import PersistenceLayout
-from astrolabe.config.configuration import (
-    load_composed_config as load_config,
-    selected_search_target,
-    validate_execution_selection,
-)
+
 
 
 def event(path, kind, **fields):
@@ -225,27 +226,13 @@ def _beam_settings(cfg):
     native = cfg.protein_beam
     search = cfg.get("search") or {}
     fields = OmegaConf.to_container(native, resolve=False)
-    controls = {}
-    for name in _COMMON_BEAM_CONTROLS:
-        if name in search:
-            value = search[name]
-            if type(value) is not int or value < 1:
-                raise ValueError(f"search.{name} must be a positive integer")
-            if name in native and native[name] != value:
-                raise ValueError(
-                    f"Conflicting search.{name} and protein_beam.{name}; "
-                    f"move the intended value to search.{name} and remove "
-                    f"protein_beam.{name}"
-                )
-            controls[name] = value
-        elif name in native:
-            controls[name] = native[name]
+    controls = beam_control_values(search, historical=native, historical_path="protein_beam")
     # Keep native field order stable and preserve the task's interpolation root.
     resolved = copy.deepcopy(cfg)
     with read_write(resolved), open_dict(resolved):
         resolved.protein_beam = {
             **{name: value for name, value in fields.items()
-               if name not in _COMMON_BEAM_CONTROLS},
+               if name not in BEAM_CONTROL_FIELDS},
             **controls,
         }
     return resolved.protein_beam
@@ -511,7 +498,7 @@ def _canonical_replay_config(
             del replay.repeat_plan
         canonical_search = {
             "algorithm": PROTEIN_BEAM_SEARCH_ALGORITHM,
-            **{name: settings[name] for name in _COMMON_BEAM_CONTROLS
+            **{name: settings[name] for name in BEAM_CONTROL_FIELDS
                if name in settings},
             "execution": {
                 "socket_path": (
@@ -528,7 +515,7 @@ def _canonical_replay_config(
         }
         if summary_format is not None:
             canonical_search["summary_format"] = summary_format
-        for name in _COMMON_BEAM_CONTROLS:
+        for name in BEAM_CONTROL_FIELDS:
             if name in settings:
                 replay.protein_beam[name] = "${search." + name + "}"
         replay.search = canonical_search
@@ -948,12 +935,14 @@ def execution_plan_settings(cfg):
 
 
 def _branching_policy_settings(settings, workers):
-    return dict(
+    limits = native_beam_limits(
         width=int(settings["width"]),
         proposals_per_parent=int(settings["proposals_per_parent"]),
         max_evaluations=int(settings["max_evaluations"]),
-        proposal_cap=int(settings["max_evaluations"]) * 10,
         proposal_batch_size=int(settings.get("proposal_batch_size", workers)),
+    )
+    return dict(
+        **limits,
         selection=str(settings.get("selection", "weighted")),
         holes_ranking=str(settings.get("holes_ranking", "raw_sum")),
     )

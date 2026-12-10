@@ -1,7 +1,8 @@
 # Astrolabe container guide
 
-Use this route for model inference. The [CPU installation](../README.md#install)
-needs neither a container nor model weights. The container isolates CUDA/Python
+Use this route for containerized model inference. For installation without
+a container, see [layered host setup](../docs/getting_started.md#install-on-a-layered-host).
+The [CPU installation](../README.md#install) needs neither a container nor model weights. The container isolates CUDA/Python
 dependencies; large model weights stay on the host and are mounted at runtime.
 
 ## Requirements
@@ -18,6 +19,40 @@ dependencies; large model weights stay on the host and are mounted at runtime.
 
 Do not use an HPC login node for model inference. Build/run within the site's
 approved allocation; the exact scheduler/account/partition is site-specific.
+
+## Mount a tool layer on a full SIF
+
+Use a full built-in `base-v1` SIF with its matching base manifest. Partial/task-driven
+images are not overlay bases, and this workflow does not build a `base-v2` SIF.
+The installer can bootstrap Apptainer with `--bootstrap-apptainer auto`;
+the site must still support the required kernel features and fakeroot for
+local builds. Packaging the overlay also requires squashfs-tools.
+
+From the checkout, with a full built-in image and its adjacent manifest:
+
+```bash
+export BASE_SIF="$HOME/.astrolabe/images/base.sif"
+export TOOL=ligandmpnn
+export OVERLAY="$HOME/.astrolabe/layers/$TOOL.sqsh"
+python scripts/containers/apptainer_build.py --build-overlay-layer \
+  --overlay-tool "$TOOL" \
+  --overlay-base-manifest "$BASE_SIF.base-manifest.json" \
+  --overlay-output "$OVERLAY"
+
+astrolabe setup --sif "$BASE_SIF" --skip-build --overlay-layer "$OVERLAY" \
+  --software "$TOOL"
+```
+
+Explicitly select the software: mounting an overlay does not dispatch a tool.
+For a compatible non-AF3 parent profile that should use the mounted layer's
+interpreter, add `--container-python "/opt/astrolabe-layers/$TOOL/bin/python"`
+to **setup only**. The overlay builder's interpreter is the existing Python
+inside the base SIF (by default `/alphafold3_venv/bin/python`); do not point
+it back at the layer being built. The overlay packer requires `mksquashfs`, but a preinstalled
+Apptainer is not needed for packing. Setup bootstraps Apptainer when the host
+supports it; kernel user namespaces, fakeroot, and mount policy remain site
+requirements. Overlay packaging and runner argument checks do not establish
+that a real mount or GPU inference works at your site.
 
 ## Task-driven partial images
 

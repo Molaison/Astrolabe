@@ -1,0 +1,2 @@
+# alphafold3, base-v1. Incremental wheels only; see relaxations.yaml.
+triton==3.1.0

@@ -2115,10 +2115,14 @@ def _shared_models(owner, enabled):
     if not enabled:
         yield
         return
+    from contextlib import ExitStack
+    from tempfile import NamedTemporaryFile
+
     from astrolabe.runtime.model_execution import NativeModelClient
     from astrolabe.evaluators.dummy import DummyEvaluator
 
-    wrapped = owner.models.get().evaluator
+    loaded = owner.models.get()
+    wrapped = loaded.evaluator
     evaluator = getattr(wrapped, "value", wrapped)
     seen, clients, lifecycle = set(), {}, {}
 
@@ -2127,15 +2131,15 @@ def _shared_models(owner, enabled):
             return
         seen.add(id(value))
         if isinstance(value, NativeModelClient):
-            daemon = value.owner
-            socket_path = getattr(daemon, "socket_path", None)
-            if socket_path is None:
-                raise ValueError("Shared evaluator models require daemon execution")
-            identity = daemon.identity
-            clients[identity] = {
-                "backend": daemon.spec.backend, "socket": str(socket_path),
-            }
-            lifecycle[identity] = value.metadata.get("runtime_lifecycle", {})
+            identity = value.owner.identity
+            entry = value.resident_registry_entry()
+            if identity in clients and clients[identity] != entry:
+                raise ValueError(f"Conflicting resident endpoints for model identity {identity!r}")
+            clients[identity] = entry
+            lifecycle[identity] = (
+                {"endpoints": entry["endpoints"]} if "endpoints" in entry
+                else value.metadata.get("runtime_lifecycle", {})
+            )
             return
         if isinstance(value, Mapping):
             children = value.values()
@@ -2162,30 +2166,47 @@ def _shared_models(owner, enabled):
         )
     root = owner.worker_output
     root.mkdir(parents=True, exist_ok=True)
-    registry = root / "resident_models.json"
-    # Endpoint paths are per-process. A resumed run publishes its new owner;
-    # paid job receipts remain bound to immutable scientific request identities.
-    temporary = registry.with_suffix(".tmp")
-    temporary.write_text(json.dumps({
-        "schema": "astrolabe.resident-model-registry/v1",
-        "broker_socket": os.environ.get("ASTROLABE_RESOURCE_SOCKET"),
-        "models": clients,
-    }, sort_keys=True), encoding="utf-8")
-    temporary.chmod(0o600)
-    temporary.replace(registry)
-    previous = os.environ.get("ASTROLABE_RESIDENT_MODEL_REGISTRY")
-    os.environ["ASTROLABE_RESIDENT_MODEL_REGISTRY"] = str(registry)
-    owner.spec.event(
-        "resident_models_shared", model_count=len(clients),
-        models=list(clients), lifecycle=lifecycle,
-    )
-    try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop("ASTROLABE_RESIDENT_MODEL_REGISTRY", None)
+    # Workers inherit this pointer at spawn. Publish a complete private file;
+    # never replace an outer publisher's live manifest or a previous run's file.
+    broker = os.environ.get("ASTROLABE_RESOURCE_SOCKET")
+    registry_env = "ASTROLABE_RESIDENT_MODEL_REGISTRY"
+    with ExitStack() as scope:
+        temporary = scope.enter_context(NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=root, prefix="resident_models-", suffix=".json",
+        ))
+        json.dump({
+            "schema": "astrolabe.resident-model-registry/v1",
+            "broker_socket": str(Path(broker).expanduser().resolve()) if broker else None,
+            "models": clients,
+        }, temporary, sort_keys=True)
+        temporary.flush()
+        registry = root / "resident_models.json"
+        try:
+            os.link(temporary.name, registry)
+        except FileExistsError:
+            registry = Path(temporary.name)
         else:
-            os.environ["ASTROLABE_RESIDENT_MODEL_REGISTRY"] = previous
+            scope.callback(registry.unlink)
+        previous = os.environ.get(registry_env)
+        os.environ[registry_env] = str(registry.resolve())
+        try:
+            owner.spec.event(
+                "resident_models_shared", model_count=len(clients),
+                endpoint_count=sum(len(entry["endpoints"]) if "endpoints" in entry else 1
+                                   for entry in clients.values()),
+                models=list(clients), lifecycle=lifecycle,
+            )
+            # On an error the process-pool join is outside this environment
+            # scope. Already-spawned workers may still need to attach. Retire
+            # their file with the loaded residents, after that join.
+            loaded._cleanup.add(scope.pop_all(), "refinement.resident_registry")
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop(registry_env, None)
+            else:
+                os.environ[registry_env] = previous
+
 
 
 class _PredictionPool:
