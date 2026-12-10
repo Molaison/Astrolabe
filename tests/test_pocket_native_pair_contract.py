@@ -1,4 +1,5 @@
 """Native pair geometry controls for lazy sequence projection and reference budgets."""
+import copy
 import json
 from pathlib import Path
 import tempfile
@@ -11,7 +12,7 @@ from Bio.PDB.Chain import Chain
 from Bio.PDB.Residue import Residue
 from Bio.PDB.Atom import Atom
 from Bio.SeqUtils import seq3
-from astrolabe.mutators.vdm_geometry import propose_pair, propose_pair_inventory
+from astrolabe.mutators.vdm_geometry import propose_pair, propose_pair_inventory, _selected_library
 
 
 class NativePairContracts(unittest.TestCase):
@@ -77,6 +78,29 @@ class NativePairContracts(unittest.TestCase):
         self.assertEqual(result['designed_sequence'], 'K')
         self.assertEqual(result['metadata']['edits'], [])
         self.assertTrue(result['candidate_bank'])
+
+    def test_batched_validation_preserves_first_invalid_pair(self):
+        degenerate=copy.deepcopy(self.pair)
+        degenerate['first']['backbone'].update(N=[0.,0.,0.],CA=[1.,0.,0.],C=[2.,0.,0.])
+        later=copy.deepcopy(self.pair)
+        del later['first']['sidechain']['NZ']
+        self.library.write_text(json.dumps(dict(schema_version=2,pairs=[self.pair,degenerate,later])))
+        with self.assertRaisesRegex(ValueError,'invalid library pair 1: degenerate'):
+            _selected_library(self.library,{'pair_types':'all'})
+
+    def test_batched_validation_rejects_nonfinite_coordinate(self):
+        invalid=copy.deepcopy(self.pair)
+        invalid['second']['sidechain']['OD1']=[0.,float('nan'),1.]
+        self.library.write_text(json.dumps(dict(schema_version=2,pairs=[self.pair,invalid])))
+        with self.assertRaisesRegex(ValueError,'invalid library pair 1: coordinates must be finite'):
+            _selected_library(self.library,{'pair_types':'all'})
+
+    def test_batched_validation_checks_chunk_boundary(self):
+        pairs=[self.pair]*1024+[copy.deepcopy(self.pair)]
+        pairs[-1]['first']['backbone'].update(N=[0.,0.,0.],CA=[1.,0.,0.],C=[2.,0.,0.])
+        self.library.write_text(json.dumps(dict(schema_version=2,pairs=pairs)))
+        with self.assertRaisesRegex(ValueError,'invalid library pair 1024: degenerate'):
+            _selected_library(self.library,{'pair_types':'all'})
 
 if __name__ == '__main__':
     unittest.main()

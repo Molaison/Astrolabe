@@ -259,6 +259,19 @@ def _selected_library(path, params=None, *, validate_geometry=True):
     selected = {}
     total = 0
     available = Counter()
+    pending = []
+    def flush_geometry():
+        if not pending:
+            return
+        backbones=np.asarray([bb for _,_,bbs in pending for bb in bbs])
+        ranks=np.linalg.matrix_rank(backbones-backbones.mean(axis=1,keepdims=True))
+        invalid=np.flatnonzero(ranks<2)
+        if len(invalid):
+            index=pending[int(invalid[0])//len(roles)][0]
+            raise ValueError(f'invalid library pair {index}: degenerate library backbone')
+        for index,pair,_ in pending:
+            selected[index]=pair
+        pending.clear()
     for index, pair in enumerate(records):
         total += 1
         try:
@@ -279,21 +292,25 @@ def _selected_library(path, params=None, *, validate_geometry=True):
                     continue
             if not validate_geometry:
                 continue
+            backbones=[]
             for role in roles:
                 unit = pair[role]
                 if set(unit['sidechain']) != set(SIDECHAINS[unit['aa']]):
                     raise ValueError('library requires complete canonical heavy sidechains')
-                for atom in BACKBONE:
-                    _xyz(unit['backbone'][atom])
-                for coord in unit['sidechain'].values():
-                    _xyz(coord)
-                bb = np.array([unit['backbone'][a] for a in BACKBONE])
-                if np.linalg.matrix_rank(bb-bb.mean(0)) < 2:
-                    raise ValueError('degenerate library backbone')
+                values=[unit['backbone'][atom] for atom in BACKBONE]+list(unit['sidechain'].values())
+                coordinates=np.asarray(values,dtype=float)
+                if coordinates.shape!=(len(values),3) or not np.isfinite(coordinates).all():
+                    raise ValueError('coordinates must be finite 3-vectors')
+                backbones.append(coordinates[:len(BACKBONE)])
             _edges(pair)
-            selected[index] = pair
+            pending.append((index,pair,backbones))
         except (KeyError, TypeError, ValueError) as exc:
+            # Earlier delayed rank failures retain their original pair index.
+            flush_geometry()
             raise ValueError(f'invalid library pair {index}: {exc}') from exc
+        if len(pending)>=1024:
+            flush_geometry()
+    flush_geometry()
     return selected, digest, total, available
 
 
@@ -581,7 +598,8 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
             if query_fits is not None:
                 indexed = query_fits(target, params['max_backbone_rmsd'],
                     site_types=[([actual] if spec['sequence']=='fixed' else spec['residue_type'])
-                                for spec,actual in zip(specs,actual_types)],site_keys=keys)
+                                for spec,actual in zip(specs,actual_types)],site_keys=keys,
+                    mutable_endpoints=[spec['sequence']=='mutable' for spec in specs])
                 counts.update(indexed['counts'])
                 fitted_records = indexed['fits']
             else:
