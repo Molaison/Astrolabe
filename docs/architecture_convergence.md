@@ -110,6 +110,25 @@ missing. No model or receipt-writer error became a confirmed failure.
 See `/tmp/zpzeng/arch-remaining-evidence-1210/{group-terminal-integrated.log,group-slot-output-conflict}`;
 same SIF and ordinary CLI as above, E2 structure_dir set to the fixture directory.
 
+**Ordinary retry and Pose (C7).** At `c162af3f` the public ordinary CPU
+MCMC recovery entry dispatched exactly one linked replacement only after
+explicit approval of the original ID and native daemon terminal proof.
+An interruption after the replacement was committed caused zero duplicate
+issues; all five decision rows matched the uninterrupted control. With missing
+proof or missing old mapping explicit approval added no sends. Commands, exit
+codes and cold receipts: `/tmp/zpzeng/ordinary-mcmc-86-diAHfS/04_handoff.txt`;
+public flag and exclusions in [reproducibility](reproducibility.md#explicit-retry-of-an-ordinary-cpu-mcmc-proposal).
+This is not retry permission for unknown model requests.
+
+Live Pose recovery remains BLOCKED. Two registered images at the original
+PyRosetta revision `5e498f1409` require a serialization-enabled build for
+native pickle/PackedPose. A real 48-atom two-chain control retained coordinates
+on binary reopen but lost its one AtomPairConstraint, reset the energy-updated
+flag and changed the cached total from 70.1695 to 0. No lossy substitute was
+integrated. Evidence: `/tmp/zpzeng/arch-storage-native-1210-oD1iME/04_handoff.txt`.
+The registered historical fixture path was missing; this is a reconstruction
+of its contract, not the original run or proof of the next Decision.
+
 ## Configured refinement retention, Beam refill and evaluator handles (2026-12-10)
 
 **Scope.** f102 CPU only; real local-source `python -m astrolabe --config-dir "$PWD/config" run --task beam_refinement --no-chdir`, seed 17, no GPU/Slurm submission. The old serial baseline was extracted with `git archive 257482d5 -- astrolabe config run.py scripts/astrolabe`; no other worktree was used. The two-slot timing control used the same modified code on both sides, restoring only the old zero-ready predicate. Historical production runs were not resumed or reclassified.

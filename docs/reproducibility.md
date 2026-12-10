@@ -177,3 +177,28 @@ new work in a new output directory. Resume existing work with its original
 qualified source unless the native compatibility check and explicit comparison
 both succeed; do not edit receipts, bypass an unknown outcome, or change RNG
 protocols to make a checkpoint load.
+
+### Explicit retry of an ordinary CPU MCMC proposal
+
+Default resume does not retry a failed or unknown proposal. For a **previously
+opened durable ordinary trajectory** using the private CPU MCMC proposal owner,
+keep the original run command, configuration and output directory. Only when
+you intend to authorize one technical retry, add:
+
+```text
+++recovery.owner=trajectory ++recovery.mode=durable ++recovery.resume=true ++recovery.retry_failed_attempt=<original-attempt-id>
+```
+
+Use the attempt ID from that run’s `execution.json`, not a task ID, step number
+or socket name. Before issuing a replacement, the owner cold-reads the bound
+daemon generation/request and its terminal `failed` proof. One replacement uses
+the original input and RNG, retains the failed record, and consumes no extra
+scientific budget. Repeating the same approval after a committed replacement
+reuses its result. Missing binding, unknown terminal, a different owner or a
+fresh run cannot authorize a dispatch. This is not a general
+`retry_interrupted` switch or reconstruction of older records.
+
+Ordinary recovery cannot reconstruct a live, scored PyRosetta Pose from
+coordinates. The checked original revision’s binary archive lost constraints
+and cached energies on reopen; no recomputed or coordinate-only pose is
+substituted. See the [integration ledger](architecture_convergence.md#six-package-architecture-integration-2026-12-10).
