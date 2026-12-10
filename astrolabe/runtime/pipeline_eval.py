@@ -786,7 +786,9 @@ def perform_evaluation(
             oligo_names,
             loss_computer,
         )
-        result_items = execute_fn(args, work_items, loss_computer, capture=capture)
+        from .evaluator_journal import local_evaluation
+        with local_evaluation(getattr(args, "out_dir", None), step):
+            result_items = execute_fn(args, work_items, loss_computer, capture=capture)
         return merge_fn(result_items)
 
 

@@ -969,8 +969,8 @@ class DurableNativeRefinementOwner:
             raise TypeError("spec must be a NativeRefinementSpec")
         if not isinstance(runtime, Runtime):
             raise TypeError("runtime must be an astrolabe.design.Runtime")
-        if runtime.root is None:
-            raise ValueError("durable native refinement requires a rooted Runtime")
+        if runtime.root is None and runtime.retention_mode != "normal":
+            raise ValueError("recoverable native refinement requires a rooted Runtime")
         if runtime.data is not spec.data:
             raise ValueError("Runtime.data must be the exact DataStore owned by spec.data")
         if not isinstance(protocol, Key):
@@ -980,6 +980,13 @@ class DurableNativeRefinementOwner:
 
         self.spec = spec
         self.runtime = runtime
+        from .branch_checkpoint import BranchCheckpointStore
+        from .control_journal import _CHECKPOINT
+        checkpoint = runtime.load("control/state", _CHECKPOINT)
+        self.control_store = BranchCheckpointStore(spec.data)
+        if checkpoint is not None and checkpoint.state.codec != self.control_store.codec.identity:
+            # Preserve the issued request identity when reopening legacy runs.
+            self.control_store = spec.data
         self.data = spec.data
         self.protocol = protocol
         self.layout = PersistenceLayout.for_output(spec.output)
@@ -1429,7 +1436,8 @@ class DurableNativeRefinementOwner:
         )
         loaded = self.models.get()
         try:
-            with self._activate(proposal.candidate):
+            from astrolabe.runtime.evaluator_journal import executing
+            with executing(self.spec.output, job.identity, job.id, "local"), self._activate(proposal.candidate):
                 scores = self.spec.evaluate(
                     loaded.evaluator,
                     proposal.candidate,
@@ -1442,7 +1450,8 @@ class DurableNativeRefinementOwner:
                 if type(scores) is not Scores:
                     raise TypeError("native evaluator must return Scores unchanged")
                 scores_blob = snapshot_scores(scores, self.data, **self.snapshot_options)
-                self.data.persist((scores_blob,))
+                if self.runtime.root is not None:
+                    self.data.persist((scores_blob,))
         except BaseException as error:
             self.spec.event(
                 "evaluation_failed",
@@ -1491,7 +1500,8 @@ class DurableNativeRefinementOwner:
             )
             measured_scores = snapshot_scores(scores, self.data, **self.snapshot_options)
             after_rng = self.runtime._capture_rng()
-            self.data.persist((measured_scores, after_rng))
+            if self.runtime.root is not None:
+                self.data.persist((measured_scores, after_rng))
             return ScoreReceipt(
                 self._scoring_identity(request), prediction.scores, self.protocol,
                 measured_scores, measurement, after_rng,
@@ -1552,7 +1562,8 @@ class DurableNativeRefinementOwner:
             _json_metric(dict(measurement.metrics)),
             _METRICS_CODEC,
         )
-        self.data.persist((measured_scores_blob,))
+        if self.runtime.root is not None:
+            self.data.persist((measured_scores_blob,))
         record = RefinementMemberRecord(
             candidate=prediction.candidate,
             scores=measured_scores_blob,
@@ -1968,6 +1979,21 @@ class DurableNativeRefinementOwner:
         self._shutdown = True
 
 
+def _drive_refinement(policy, owner, initial, runtime, codec):
+    from astrolabe.cli.app import Astrolabe
+    from .composition import ControlRun
+
+    if runtime.root is None:
+        # The operation owner still needs a work binding for attempt identity.
+        # Do not serialize growing BranchActions for a run that cannot resume.
+        with runtime.bind("native-refinement/live", History(key_for(()), ())):
+            return Astrolabe(ControlRun(policy, owner, initial)).run()
+    return Astrolabe(ControlRun(
+        policy, owner, initial, runtime, codec,
+        branch_codec(BranchAction), branch_codec(BranchEvent), owner.control_store,
+    )).run()
+
+
 def run_durable_native_refinement(
     spec: NativeRefinementSpec,
     *,
@@ -1977,9 +2003,7 @@ def run_durable_native_refinement(
     retention_policy: RetentionPolicy | None = None,
     required_pair_metrics: tuple[str, ...] | None = None,
 ) -> NativeRefinementResult:
-    from astrolabe.cli.app import Astrolabe
 
-    from .composition import ControlRun
 
     owner = DurableNativeRefinementOwner(
         spec,
@@ -1998,21 +2022,11 @@ def run_durable_native_refinement(
         persisted = runtime.load("control/state", _CHECKPOINT)
         if persisted is not None:
             owner.checkpoint(
-                runtime.data.get(persisted.state, state_codec),
+                owner.control_store.get(persisted.state, state_codec),
                 request=None,
                 report=False,
             )
-        final = Astrolabe(
-            ControlRun(
-                policy,
-                owner,
-                initial,
-                runtime,
-                state_codec,
-                branch_codec(BranchAction),
-                branch_codec(BranchEvent),
-            )
-        ).run()
+        final = _drive_refinement(policy, owner, initial, runtime, state_codec)
         selected = getattr(final, "frontier", None)
         if not isinstance(selected, tuple):
             raise TypeError("BranchingPolicy.selected must return branching state")
@@ -2185,6 +2199,9 @@ class _PredictionPool:
 
     def submit(self, worker, task):
         if task["kind"] == "evaluate":
+            from astrolabe.runtime.evaluator_journal import record
+            record(self.owner.spec.output, task["_request_hash"], task["id"], "worker",
+                   task["_request_hash"], "issued")
             if self.owner.root_prediction_import is not None and task["id"] == 0:
                 from .refinement_worker import import_root_prediction
                 imported = import_root_prediction(
@@ -2268,7 +2285,8 @@ class _PredictionPool:
                     return False
             reference = self.owner.data.put(proposal, self.owner.proposal_codec)
             rng = runtime._capture_rng()
-            self.owner.data.persist((reference, rng))
+            if self.owner.runtime.root is not None:
+                self.owner.data.persist((reference, rng))
             live["future"].set_result({
                 **live["task"], "proposal": asdict(reference), "after_rng": asdict(rng),
             })
@@ -2548,11 +2566,13 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
             report=self._report,
             before_wait=prediction_pool.advance, ordered_results=True,
             waiter=prediction_pool.wait, progress=prediction_pool.progress,
+            confirmed_failure=self._confirmed_failure,
         )
 
     def _task(self, job):
         reference = self.data.put(job, self.job_codec)
-        self.data.persist((reference,))
+        if self.runtime.root is not None:
+            self.data.persist((reference,))
         task = dict(
             id=job.id, kind=job.phase, generation=job.generation,
             parent_id=None if job.parent is None else job.parent.id,
@@ -2583,6 +2603,10 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
             )
         return task
 
+    def _confirmed_failure(self, task):
+        from astrolabe.runtime.evaluator_journal import worker_failure
+        return worker_failure(self.spec.output, task["_request_hash"])
+
     def _probe(self, job, task):
         if job.phase == "propose":
             # Runtime.call below can recover a completed proposal and refuses
@@ -2604,6 +2628,10 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
                 **task, "proposal": asdict(reference),
                 "after_rng": asdict(receipt.after),
             }
+        failure = self._confirmed_failure(task)
+        if failure is not None:
+            from .runtime import RecordedFailure
+            raise RecordedFailure(f"{task['_request_hash']}: {failure}")
         path = self.worker_output / "receipts" / (task["_request_hash"] + ".score.json")
         if not path.is_file():
             raw_path = path.with_name(task["_request_hash"] + ".json")
@@ -2827,13 +2855,11 @@ def run_parallel_native_refinement(
     or support the root_score_only pool. Cleanup confirms only these resident
     process sentinels, not arbitrary descendant processes or external jobs.
     """
-    from astrolabe.cli.app import Astrolabe
-    from .composition import ControlRun
     from .control_journal import _CHECKPOINT
     from .refinement_worker import execute, initialize, ready
 
-    if runtime.root is None or spec.data.root is None:
-        raise ValueError("Isolated refinement requires rooted runtime and data")
+    if spec.data.root is None:
+        raise ValueError("Isolated refinement requires a shared worker data store")
     effective_retention = (
         retention_policy
         if retention_policy is not None
@@ -2951,7 +2977,7 @@ def run_parallel_native_refinement(
             persisted = runtime.load("control/state", _CHECKPOINT)
             if persisted is not None:
                 owner.checkpoint(
-                    runtime.data.get(persisted.state, codec), request=None, report=False,
+                    owner.control_store.get(persisted.state, codec), request=None, report=False,
                 )
             with _shared_models(owner, share_models):
                 if score_pool is not None:
@@ -2979,10 +3005,7 @@ def run_parallel_native_refinement(
                             "CPU Score initialization failed before candidate dispatch; "
                             "inspect the worker startup traceback and repair its runtime"
                         ) from error
-                final = Astrolabe(ControlRun(
-                    policy, owner, initial, runtime, codec,
-                    branch_codec(BranchAction), branch_codec(BranchEvent),
-                )).run()
+                final = _drive_refinement(policy, owner, initial, runtime, codec)
             owner.checkpoint(final, request=None, report=False)
             return NativeRefinementResult(final.frontier, final, owner)
     finally:

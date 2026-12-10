@@ -229,6 +229,8 @@ def _process_epoch(pid):
 
 def _request_evidence(event, owner, metadata, **fields):
     """Optional host-only association of consumers, owners and native stages."""
+    from .evaluator_journal import model_event
+    model_event(event, getattr(owner, "pid", None), fields)
     target = os.environ.get("ASTROLABE_MODEL_REQUEST_TRACE_PATH")
     if not target:
         return

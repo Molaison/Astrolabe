@@ -1,5 +1,51 @@
 # Architecture convergence implementation ledger
 
+## Configured refinement retention, Beam refill and evaluator handles (2026-12-10)
+
+**Scope.** f102 CPU only; real local-source `python -m astrolabe --config-dir "$PWD/config" run --task beam_refinement --no-chdir`, seed 17, no GPU/Slurm submission. The old serial baseline was extracted with `git archive 257482d5 -- astrolabe config run.py scripts/astrolabe`; no other worktree was used. The two-slot timing control used the same modified code on both sides, restoring only the old zero-ready predicate. Historical production runs were not resumed or reclassified.
+
+**Serial, 20 generations.** One root + 20 evaluations, 20 proposals, one worker and one in-flight item. The explicit synthetic evaluator assigned `0.25 + 0.02 * step`; all 21 ordered candidate identities, parents, generations, scores and selection matched. Single-run elapsed time includes SIF/Python startup. Persistence time measures the body of `DataStore._persist_references`, not every filesystem write.
+
+| Mode | Wall s | Closure calls / seconds | First / last 5 complete dispatch intervals (s) |
+|---|---:|---:|---:|
+| 257482d5 normal | 20.11 | 710 / 2.942 | 0.479 / 0.908 |
+| New normal | 14.89 | 1 / 0.018, at final delivery | 0 / 0 |
+| New explicit resume, uninterrupted | 18.55 | 710 / 1.575 | 0.374 / 0.381 |
+
+Default configured refinement never creates a framework directory. A separate two-worker `Dummy.write_structure=true` run delivered all 21 advertised coordinate paths under `structures/by-sha256`; no exchange directory remained. The packed recovery path visited 3,405 members (including 2,122 proof hits) instead of the old 25,619 member visits. The store can stop at a verified *immutable subtree* rather than re-enqueuing every descendant. The branch state references immutable vector prefixes; the action references the state instead of containing another full copy. Storage still grows with new attempts/scores; these timings do not prove an asymptotic bound for every policy or backend.
+
+**Interruption.** The controller was interrupted after committing evaluation 7 (8 including root), exit 130. Reopening the same output issued evaluation IDs 8–20 only, exit 0. The final Python, NumPy and CPU Torch RNG states, seeds, scores and selection matched the uninterrupted run. Wall times for the two invocations were 14.85 and 16.60 seconds; this is one interrupted trajectory, not two independent samples.
+
+**Beam.** Two isolated CPU workers; 90 proposals, 32 evaluations including root on both sides. Synthetic frozen proposal transport: 18 ms per proposal plus 660 ms at the start of each six-proposal batch; dummy infer: 430 ms. Compare adjacent nonempty proposal batches within the same generation after both workers have completed an inference. Gap is max(0, earliest new-batch infer start minus latest prior-batch infer end), using actual start/end timestamps, not the sleep requested. At starts 31/37/43/49/85 the old ready depths were all zero; new depths were 1/2/0/0/1. Old gaps: 286/282/576/331/335 ms; new: 0/0/563/329/102 ms. The median fell from 331 to 102 ms. An empty supply or a genuine generation barrier can still leave idle time; this is not GPU utilization evidence.
+
+**Failure and ownership.** A synthetic CPU handler failed inside the real OwnedModelDaemon via the isolated configured CLI. Evaluation 0, worker PID 3118674, outer request `227a69d4c12b1df8751547218af163211dfb7ee6be37028446cf885eec91fbbc`. `.trajectory/evaluators.sqlite` recorded issued/running/failed; `daemon_handles` mapped the attempt to daemon PID 3118979, generation `5f3c6e1ba8124a3fba704e04f69a5db6`, RPC `62439c9196ed40b599818fceda8821f2`. The daemon committed `failed` in its own socket-directory outcomes DB before response delivery. The process exited. Reopening returned `RecordedFailure` and did not submit a second RPC. Missing native terminal proof remains uncertain, never an automatic retry. No inner Slurm submitter exists on this code path.
+
+**Repeat the runs.** Exact f102 runners, frozen base, raw CLI stdout and timestamp streams: `/tmp/zpzeng/astrolabe-root-cause.aoz4sg`. Set a **fresh** label for each new initial output. The wrappers use the existing Astrolabe SIF and local config, not the system CLI shim pointing at a different worktree. The explicit acceptance-only timing/fault adapter is retained at `verification/runtime_recovery/01_configured_refinement_cpu/`; place this directory on the CLI interpreter's PYTHONPATH **only for these runs**. For Apptainer set the variables using its APPTAINERENV_ prefix.
+
+```bash
+D=/tmp/zpzeng/astrolabe-root-cause.aoz4sg
+S=(search.execution.mode=serial search.execution.workers=1 search.execution.in_flight=1
+   search.width=1 search.proposals_per_parent=1 search.proposal_batch_size=1 search.proposal_cap=20)
+export APPTAINERENV_ARENA_STEP_SCORE=1 APPTAINERENV_ARENA_TRACE="$D/repro-normal.jsonl"
+"$D/run_metrics" repro-normal "${S[@]}"                    # run_base_metrics: pinned baseline
+export APPTAINERENV_ARENA_TRACE="$D/repro-cut.jsonl" APPTAINERENV_ARENA_CUT=1
+"$D/run_metrics" repro-cut "${S[@]}" +search.execution.retention=resume  # expected 130
+unset APPTAINERENV_ARENA_CUT
+"$D/run_metrics" repro-cut "${S[@]}" +search.execution.retention=resume search.resume=true \
+    out_dir="$D/repro-cut/out/beam_refinement/001_run"
+unset APPTAINERENV_ARENA_STEP_SCORE
+B=(search.width=2 search.proposals_per_parent=18 search.proposal_batch_size=6
+   search.proposal_cap=90 search.max_evaluations=50 +search.execution.async_mutator=true)
+export APPTAINERENV_ARENA_PROPOSE=0.018 APPTAINERENV_ARENA_BATCH_DELAY=0.66 APPTAINERENV_ARENA_INFER=0.43
+APPTAINERENV_ARENA_OLD=1 APPTAINERENV_ARENA_TRACE="$D/repro-zero.jsonl" "$D/run_final" repro-zero "${B[@]}"
+APPTAINERENV_ARENA_TRACE="$D/repro-low.jsonl" "$D/run_final" repro-low "${B[@]}"
+unset APPTAINERENV_ARENA_PROPOSE APPTAINERENV_ARENA_BATCH_DELAY APPTAINERENV_ARENA_INFER
+APPTAINERENV_ARENA_DAEMON=1 APPTAINERENV_ARENA_TRACE="$D/repro-daemon.jsonl" \
+    "$D/run_daemon" repro-daemon +search.execution.retention=resume    # expected failure
+```
+
+Gate C2/C5/C7, D1/D2/D6, E1/E2/E5 and G3/G5: PASS at the CPU configured CLI scope above. No unit/hash tests, model/GPU numerical validation, live Slurm, historical unknown reconciliation, or cross-version checkpoint migration. Standalone architecture-ratchet execution was excluded by the entry-only verification restriction.
+
 ## TMP15-RF3Pocket.v1 · ZBV CPU preflight (2026-12-09)
 
 **Result:** the tmp15 CCD input reaches the configured Foundry constructor and native

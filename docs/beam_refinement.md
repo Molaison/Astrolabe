@@ -34,8 +34,13 @@ BioEmu2 的 `isolated_refinement` 字段公开支持的模式和 daemon 归属�
 
 raw、Score 与成员分别提交。完整 raw 可以恢复 CPU Score；已发出但缺少可信
 完成证据的预测保留为 unknown。请求、数据或 sidecar 不一致时拒绝恢复。
-运行输出包括 `01_evaluations.jsonl`、`03_final_beam.json`、`.framework`
-和 `.prediction_workers/receipts`。
+默认保留配置、身份、`01_evaluations.jsonl`、`03_final_beam.json`、分数证据和交付坐标。控制状态只在内存中：不创建 `.framework`，不能把这种运行改为断点续跑。隔离 worker 的临时交换目录在成功交付后回收。
+
+需要续跑时，从**首次启动**就指定 `+search.execution.retention=resume`
+（或 `ASTROLABE_RETENTION_MODE=resume`）。此时 `.framework` 保存控制前沿、分数与 RNG，隔离运行另保留 worker 回执。显式 `durable` 还保留详细历史。
+同代 ready 队列剩余不超过 `in_flight` 个候选时可以补下一批；父代仍在整代评分结束后选定。
+
+新运行的 `.trajectory/evaluators.sqlite` 中，`events` 按 attempt 记录签发、worker PID/启动时刻标识和本地终态；`allocation` 是外层 Slurm allocation，不是内层提交号。模型 daemon 的真实 RPC 由 `daemon_handles` 映射到原生 outcomes 库，按 `(generation,request)` 查询。该库由 daemon 在回送响应前提交；未确认的送达、进程消失或单独一条 issued 记录都不是计算失败或重投许可。
 
 恢复时保留原任务、seed、评分和搜索配置，设置 `search.resume=true`，并将
 `out_dir` 指向上述文件所在的实际 run 目录，不是首次启动时的输出父目录。

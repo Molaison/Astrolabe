@@ -121,6 +121,7 @@ def _validate_extension_name(name: Any) -> str:
 class NativeScoresFieldCodec:
     """Canonical JSON codec for tagged field values and array references."""
 
+    immutable_checkpoint_references = True
     identity = _FIELDS_SCHEMA
 
     def encode(self, value: Any) -> bytes:
@@ -207,6 +208,7 @@ class NativeScoresFieldCodec:
 class NativeStructureBytesCodec:
     """Owner codec for immutable selected-structure bytes."""
 
+    immutable_checkpoint_references = True
     identity = "astrolabe.design.native-structure-bytes/v1"
 
     def encode(self, value: bytes) -> bytes:

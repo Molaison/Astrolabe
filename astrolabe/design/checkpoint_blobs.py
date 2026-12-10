@@ -13,14 +13,14 @@ def _is_checkpoint_root(root):
     return (
         root is not None
         and root.name in {"data", "data.sqlite"}
-        and root.parent.name == ".framework"
+        and root.parent.name in {".framework", "score-evidence"}
     )
 
 
 def _logical_root(root):
     if root is None:
         return None
-    if root.name == "data.sqlite" and root.parent.name == ".framework":
+    if root.name == "data.sqlite" and root.parent.name in {".framework", "score-evidence"}:
         return root.with_name("data")
     return root
 
@@ -160,7 +160,8 @@ def existing(path, references):
             values = ",".join("(?,?)" for _ in chunk)
             parameters = [item for key in chunk for item in key]
             found.update(connection.execute(
-                f"SELECT codec, digest FROM objects WHERE (codec, digest) IN (VALUES {values})",
+                f"WITH wanted(c,d) AS (VALUES {values}) SELECT c,d FROM wanted "
+                "CROSS JOIN objects WHERE objects.codec=c AND objects.digest=d",
                 parameters,
             ))
     return {

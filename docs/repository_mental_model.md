@@ -512,7 +512,12 @@ Use affected-owner tests and real CPU boundary probes before broad checks. Decis
   resolve_retention_policy(). Runtime records its selected mode.
   Runtime.compact_storage() implements checkpoint closure compaction and
   preserves selected checkpoints, work and unresolved attempts. The active run
-  owner must call it after normal completion; Runtime.close() does not compact.
+  owner determines the retained roots; Runtime.close() does not compact.
+  Configured refinement uses an in-memory control journal in normal mode and
+  compacts only the separate score/worker exchange store. Recoverable native
+  Beam checkpoints share immutable vector prefixes and reference the admitted
+  state from the pending action. Evaluator execution handles are separate
+  from both the stored Scores and the recovery frontier.
   Existing historical run artifacts are never automatically deleted or
   migrated.
 - PersistenceLayout also owns the framework journal, checkpoint data, worker,

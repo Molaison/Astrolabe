@@ -43,7 +43,8 @@ class NativeBranchTrial:
     def __init__(self, pool, runtime, *, identity, worker, task_factory,
                  result_factory, probe, reserve=None, retry=None, report=None,
                  terminal_proposal_errors=True, charge_identity=None,
-                 before_wait=None, ordered_results=False, waiter=None, progress=None):
+                 before_wait=None, ordered_results=False, waiter=None, progress=None, confirmed_failure=None):
+        self.confirmed_failure = confirmed_failure
         self.runtime, self.data = runtime, runtime.data
         self.identity = identity
         self.worker, self.task_factory = worker, task_factory
@@ -137,6 +138,8 @@ class NativeBranchTrial:
         task = self.data.get(receipt.task, _JSON)
         uncertain = outcome_is_unknown(error)
         terminal = job.phase == "propose" and self.terminal_proposal_errors and not uncertain
+        if job.phase == "evaluate" and self.confirmed_failure is not None:
+            terminal = self.confirmed_failure(task) is not None
         self._save(job, task, "failed" if terminal else "unknown", error=repr(error))
 
     def _restore(self, job):

@@ -873,6 +873,10 @@ class _Server:
                 try:
                     # The transport owner is authoritative for daemon identity;
                     # an inner evaluator receipt has distinct IDs in its body.
+                    if item.get("retain_terminal"):
+                        from astrolabe.runtime.evaluator_journal import daemon_terminal
+                        daemon_terminal(self.socket_path, generation, request_id,
+                                        envelope["request_status"])
                     frame = _frame({**response, **envelope}, self.max_frame_bytes)
                 except Exception as error:
                     successful = False
@@ -1037,6 +1041,7 @@ class _Server:
                 "client_sequence": client_sequence,
                 "device": request.get("device"),
                 "done": threading.Event(),
+                "retain_terminal": request.get("retain_terminal") is True,
                 "connection": connection,
             }
             with self.admission:
@@ -1700,6 +1705,11 @@ class OwnedModelDaemon:
             "generation": self.generation,
             **request,
         }
+
+        if request.get("type") == "infer":
+            from astrolabe.runtime.evaluator_journal import daemon_issued
+            if daemon_issued(self._socket_path, self.generation, request_id, self.pid):
+                message["retain_terminal"] = True
 
         def mark_unknown(error, response=None):
             error.daemon_request_id = request_id

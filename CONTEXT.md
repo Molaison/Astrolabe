@@ -45,8 +45,9 @@ Astrolabe-4o9.12 defines normal as the default retention policy. Its contract ke
 effective configuration and input/component identities, per-attempt statuses,
 scores and decisions, the final selection, and one content-addressed copy of
 each delivered structure under structures/by-sha256. New framework checkpoints
-use packed SQLite. The normal-mode contract calls for object-closure compaction
-after successful finish.
+use packed SQLite. Configured refinement does not create .framework in normal
+mode; its shared score-evidence store is compacted to advertised score roots
+on success. Request handles remain inspectable independently of checkpoints.
 Normal mode omits per-step proposal and measurement input copies, duplicate
 structures, legacy score projections, and unrequested full PAE or contact
 matrices. resume retains the recovery frontier. durable retains full

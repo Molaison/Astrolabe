@@ -58,6 +58,7 @@ class ControlRun(Generic[S]):
     state_codec: object | None = None
     request_codec: object | None = None
     result_codec: object | None = None
+    checkpoint_store: object | None = None
 
     def run(self):
         from . import coordinator

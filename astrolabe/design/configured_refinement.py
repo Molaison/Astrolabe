@@ -33,7 +33,6 @@ from astrolabe.config.loss_metadata import (
     PDE_MATRIX_LOSSES,
 )
 from astrolabe.design.refinement_execution import refinement_model_sharing
-from astrolabe.design.refinement_worker import delivered_root_raw_receipt_blobs
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.owner import SCIENTIFIC_OWNER
 from astrolabe.design.retention import PersistenceLayout, resolve_retention_policy
@@ -1583,6 +1582,7 @@ def measure_configured_scores(
     sample_plan=None, sample_request_id=None,
     candidate_id=None, proposal_id=None, request_id=None, system_id=None,
     comparison_context=None, producer=None,
+    deliver_to: Path | None = None,
 ) -> NativeMeasurement:
     """Keep registry order, reductions and the configured expression unchanged."""
     from contextlib import ExitStack
@@ -1621,6 +1621,13 @@ def measure_configured_scores(
         if view is not scores and any(value is not None for value in binding.values()):
             loss_computer.publish_results(scores, terms, score, **binding, source_scores=view)
     score_paths = _structure_paths(scores, assemblies)
+    if deliver_to is not None:
+        from .retention import materialize_structure
+        for assembly, path in score_paths.items():
+            source = Path(path)
+            target, _ = materialize_structure(deliver_to, source.read_bytes(), suffix=source.suffix)
+            scores.complex_paths[assembly] = target
+            score_paths[assembly] = str(target)
     metrics = {
         "structure_paths": score_paths,
         "loss": _loss_context(loss_computer, terms, assemblies),
@@ -2586,14 +2593,16 @@ def _run_configured_refinement_locked(
         )
 
         layout = PersistenceLayout.for_output(output)
-        runtime_root = layout.framework_root
+        checkpointed = retention_policy.mode != "normal"
+        runtime_root = layout.framework_root if checkpointed else None
         if not search.resume:
-            runtime_root.mkdir(parents=True, exist_ok=True)
+            if checkpointed:
+                runtime_root.mkdir(parents=True, exist_ok=True)
             _write_json_atomic(
-                layout.assets_manifest_path,
+                layout.assets_manifest_path if checkpointed else output / "assets.json",
                 _asset_manifest_record(selected_assets),
             )
-        data = DataStore(layout.checkpoint_data_root)
+        data = DataStore(layout.checkpoint_data_root if checkpointed else layout.score_data_root)
         data.reuse_durable_closures = search.reuse_durable_closures
         if search.prediction_artifact == _FROZEN_AF3 or sample_plan.metrics:
             from .configured_frozen_af3 import CONFIGURED_FROZEN_AF3_CODECS
@@ -3060,6 +3069,7 @@ def _run_configured_refinement_locked(
                 candidate_id=candidate.identity.digest, system_id=candidate.system.digest,
                 request_id=job.identity,
                 comparison_context=protocol.digest, producer=evaluator_alias,
+                deliver_to=None if checkpointed else layout.dedup_structures_root,
             )
 
         policy = BranchingPolicy(
@@ -3201,14 +3211,18 @@ def _run_configured_refinement_locked(
                     retention_policy=retention_policy,
                     required_pair_metrics=required_pair_metrics,
                 )
+                worker_output = layout.worker_root
                 if search.execution_mode == "isolated":
+                    if not checkpointed:
+                        import tempfile
+                        worker_output = Path(tempfile.mkdtemp(prefix=".worker-exchange-", dir=output))
                     result = run_parallel_native_refinement(
                         spec, policy=policy, protocol=protocol, runtime=runtime,
                         config_yaml=_worker_config_yaml(run_cfg),
                         workers=search.workers,
                         score_workers=search.score_workers,
                         score_startup_timeout_s=search.score_startup_timeout_s,
-                        worker_output=layout.worker_root,
+                        worker_output=worker_output,
                         model_sharing=search.model_sharing,
                         score_queue_size=search.score_queue_size,
                         prediction_width=search.evaluation_width,
@@ -3410,30 +3424,21 @@ def _run_configured_refinement_locked(
                         },
                     )
                 if retention_policy.compact_on_finish:
-                    keep_checkpoints = {
-                        "configured_refinement/prepare",
-                        "control/contract",
-                        "control/state",
-                        "parallel-refinement/loss-order",
-                    }
-                    extra_blobs: list[Blob] = []
-                    for _, member in result.member_items():
-                        extra_blobs.append(member.scores)
-                        extra_blobs.append(member.metrics)
-                    for step in proposal_score_evidence:
-                        checkpoint_name = f"configured-refinement/producer-scores/{step}"
-                        keep_checkpoints.add(checkpoint_name)
-                        reference = runtime.load(checkpoint_name)
-                        if isinstance(reference, Blob):
-                            extra_blobs.append(reference)
-                    extra_blobs.extend(
-                        delivered_root_raw_receipt_blobs(layout.worker_root)
+                    # The controller has no durable journal in normal mode.
+                    # The shared store also transported isolated-worker inputs;
+                    # retain only the evidence advertised by the public result.
+                    retained = [member.scores for _, member in result.member_items()]
+                    retained.extend(
+                        runtime.load(f"configured-refinement/producer-scores/{step}")
+                        for step in proposal_score_evidence
                     )
-                    runtime.compact_storage(
-                        keep_checkpoints=keep_checkpoints,
-                        extra_blobs=extra_blobs,
-                    )
+                    if raw_retention is not None:
+                        retained.extend(raw_retention.references)
+                    data.persist(tuple(retained))
+                    data.compact(tuple(retained))
                     _cleanup_ephemeral_native_scratch(layout)
+                    if search.execution_mode == "isolated":
+                        shutil.rmtree(worker_output)
             except BaseException as error:
                 event("search_failed", {"error": repr(error)})
                 raise

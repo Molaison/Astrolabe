@@ -756,12 +756,13 @@ class BranchingPolicy:
 
     def _can_issue_proposals(self, state: BranchingState) -> bool:
         # A pipeline may stage one proposal batch ahead of running evaluations.
-        # Refill when the previous batch's ready jobs have all been dispatched,
-        # while the last jobs from that batch can still be running.
+        # Refill a Beam batch with one dispatch window still ready. The
+        # generation barrier continues to own changes to the parent set.
+        watermark = self.evaluation_width if self.algorithm == "beam" else 0
         return (
             state.generation > 0
             and not state.batch
-            and (not self.pipeline or not state.queued)
+            and (not self.pipeline or len(state.queued) <= watermark)
             and self._proposal_batch_capacity(state) > 0
             and not self._proposal_phase_complete(state)
         )
@@ -1133,7 +1134,7 @@ class BranchingPolicy:
                     generation=state.generation,
                     proposal_ids=tuple(job.id for job in jobs),
                     parent_ids=tuple(job.parent.id for job in jobs),
-                    evaluations_pending=len(state.pending),
+                    evaluations_pending=len(state.pending), evaluations_ready=len(state.queued),
                     capacity=self.proposal_batch_size,
                 )
         else:

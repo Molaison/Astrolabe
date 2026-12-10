@@ -894,6 +894,7 @@ class _DurableMember:
 
 @dataclass(frozen=True)
 class _CheckpointMember:
+    complete_closure: bool
     codec: Codec[Any]
     compatibility: Any
     children: tuple[Blob, ...]
@@ -957,6 +958,13 @@ class _MemoryCache(OrderedDict):
             self[key] = value
 
 
+def _immutable_checkpoint_codec(codec):
+    # Opt-in applies only to the implementing class, never inherited by an
+    # unreviewed subclass overriding decode/references.
+    return (type(codec) in (JSONCodec, ArrayCodec, DataclassCodec)
+            or type(codec).__dict__.get("immutable_checkpoint_references") is True)
+
+
 class DataStore:
     """Content-addressed storage with memory-only and optional durable modes."""
 
@@ -990,6 +998,7 @@ class DataStore:
         self._durable_directories: OrderedDict[Path, tuple[int, ...]] = OrderedDict()
         self._checkpoint_members: OrderedDict[Blob, _CheckpointMember] = OrderedDict()
         self._put_children: OrderedDict[Blob, tuple[Codec[Any], Any, tuple[Blob, ...]]] = OrderedDict()
+        self._checkpoint_proof_lock = threading.RLock()
         self._checkpoint_scope: tuple[int, Path] | None = None
         self._durable_scope: tuple[int, Path] | None = None
         self.reuse_durable_closures = reuse_durable_closures
@@ -1394,7 +1403,8 @@ class DataStore:
             if self._checkpoint_db is None:
                 self._persist_reusing(references)
             else:
-                self._persist_checkpoint_reusing(references)
+                with self._checkpoint_proof_lock:
+                    self._persist_checkpoint_reusing(references)
             return
 
         queue = list(references)
@@ -1472,7 +1482,7 @@ class DataStore:
                 raise ValueError(
                     "Process-local resources cannot be persisted, including through another value"
                 )
-            reusable = type(codec) in (JSONCodec, ArrayCodec, DataclassCodec)
+            reusable = _immutable_checkpoint_codec(codec)
             if not reusable:
                 unsupported += 1
                 self._checkpoint_members.pop(reference, None)
@@ -1483,7 +1493,8 @@ class DataStore:
                 if codec is proof.codec and compatibility == proof.compatibility:
                     served += 1
                     self._checkpoint_members.move_to_end(reference)
-                    queue.extend(proof.children)
+                    if not proof.complete_closure:
+                        queue.extend(proof.children)
                     continue
                 self._checkpoint_members.pop(reference, None)
 
@@ -1508,11 +1519,34 @@ class DataStore:
 
         # Publish proof only after the packed transaction and parent-directory
         # barrier succeed. Custom codecs remain fully revalidated every time.
+        # Do not seal a path containing a custom codec: its references may
+        # change even when its encoded bytes do not. Propagate this boundary
+        # upwards; immutable built-in subgraphs can be skipped as a whole.
+        parents = {}
+        unsealed = set()
+        for reference in seen:
+            if reference in pending:
+                _, codec, _, children = pending[reference]
+                if not _immutable_checkpoint_codec(codec):
+                    unsealed.add(reference)
+            else:
+                proof = self._checkpoint_members[reference]
+                if proof.complete_closure:
+                    continue
+                children = proof.children
+            for child in children:
+                parents.setdefault(child, []).append(reference)
+        boundary = list(unsealed)
+        while boundary:
+            for parent in parents.get(boundary.pop(), ()):
+                if parent not in unsealed:
+                    unsealed.add(parent)
+                    boundary.append(parent)
         for reference, (_, codec, compatibility, children) in pending.items():
-            if type(codec) not in (JSONCodec, ArrayCodec, DataclassCodec):
+            if not _immutable_checkpoint_codec(codec):
                 continue
             self._checkpoint_members[reference] = _CheckpointMember(
-                codec, compatibility, children,
+                reference not in unsealed, codec, compatibility, children,
             )
             self._checkpoint_members.move_to_end(reference)
         while len(self._checkpoint_members) > self._PROOF_LIMIT:

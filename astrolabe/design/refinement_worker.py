@@ -584,7 +584,7 @@ class _Worker:
                 score_raw = self.root / "measurements" / task["_request_hash"] / "raw_model_results"
                 if receipt["score_raw_dir"] != str(score_raw) or not score_raw.is_dir():
                     raise ValueError("invalid Score output directory")
-                if _json(receipt["score_sidecars"]) != _json(_sidecars(score_raw)):
+                if _json(receipt["score_sidecars"]) != _json(_sidecars(score_raw.resolve())):
                     raise ValueError("Score sidecars changed after completion")
                 pending.append(reference)
             while pending:
@@ -633,11 +633,21 @@ class _Worker:
         # A retry starts from immutable raw evidence, never a half-written view.
         if root.exists():
             shutil.rmtree(root)
-        raw = root / "raw_model_results"
-        shutil.copytree(raw_receipt["job_raw_dir"], raw)
-        scores = restore_scores(_blob(raw_receipt["raw_scores"]), self.data, root / "structures")
-        envelope = self.data.get(_blob(raw_receipt["raw_scores"]), NATIVE_SCORES_ENVELOPE_CODEC)
         raw_source = Path(raw_receipt["job_raw_dir"])
+        transient = self.deduplicate_structures and not self.sync_sidecars
+        # A non-resumable run has one Score consumer and does not publish its
+        # worker exchange. Use its raw input in place; durable raw receipts
+        # remain immutable, with a private writable Score view.
+        raw = root / "raw_model_results"
+        if transient:
+            root.mkdir(parents=True)
+            raw.symlink_to(raw_source, target_is_directory=True)
+        else:
+            shutil.copytree(raw_source, raw)
+        scores = restore_scores(_blob(raw_receipt["raw_scores"]), self.data,
+                                self.structure_store if transient else root / "structures",
+                                deduplicate_structures=transient, sync_files=self.sync_sidecars)
+        envelope = self.data.get(_blob(raw_receipt["raw_scores"]), NATIVE_SCORES_ENVELOPE_CODEC)
         structure_source = raw_source.parent / "structures"
         for structure in envelope.structures:
             original = Path(structure.original_path)
@@ -658,17 +668,21 @@ class _Worker:
             if (original == source_root
                     or not original.resolve().is_relative_to(source_root.resolve())
                     or not target.resolve().is_relative_to(private_root.resolve())
-                    or not target.resolve().is_relative_to(root.resolve())
+                    or (not transient and not target.resolve().is_relative_to(root.resolve()))
                     or target.resolve() == private_root.resolve()):
                 raise ContractConflict(f"Score native structure escapes private directory: {original}")
             restored = scores.complex_paths.get(structure.assembly)
-            if restored != root / "structures" / structure.restored_name:
+            if not transient and restored != root / "structures" / structure.restored_name:
                 raise ContractConflict(f"Score native structure assembly mismatch: {structure.assembly}")
             if mirror:
                 # Restore provenance, not raw-native CIF bytes: the exact alias
                 # and filename locate confidence in the private copied raw tree.
                 target.parent.mkdir(parents=True, exist_ok=True)
-                _write_exact(target, restored.read_bytes())
+                if transient:
+                    if not target.is_symlink() or target.resolve() != restored.resolve():
+                        target.symlink_to(restored)
+                else:
+                    _write_exact(target, restored.read_bytes())
             else:
                 if not target.is_file():
                     raise ContractConflict(f"Score native structure is missing: {target}")
@@ -714,6 +728,7 @@ class _Worker:
                             sample_plan=self.sample_plan, sample_request_id=request_id,
                             candidate_id=candidate.identity.digest, system_id=candidate.system.digest,
                             request_id=task["_request_hash"],
+                            deliver_to=self.structure_store if transient else None,
                         )
                     finally:
                         # Poses are process-local scratch, not transport state.
@@ -725,7 +740,7 @@ class _Worker:
                         Key(task["scoring_identity"]), measured, measurement, after_rng,
                     ), _SCORE_RECEIPT_CODEC)
                     self.data.persist((reference,))
-                    sidecars = _sidecars(raw, sync=self.sync_sidecars)
+                    sidecars = _sidecars(raw.resolve(), sync=self.sync_sidecars)
         receipt = {
             **raw_receipt, "score_receipt": asdict(reference),
             "score_worker_pid": self.pid, "score_raw_dir": str(raw),
@@ -799,6 +814,7 @@ class _Worker:
                 )
             except FileExistsError as error:
                 raise OutcomeUnknown(str(issued)) from error
+            prediction_returned = False
             try:
                 with self.context.activate(candidate, translation=self.translation, data=self.data):
                     with self._output(self.root / "requests" / request_hash, task["seed"]) as raw:
@@ -823,6 +839,7 @@ class _Worker:
                                     sync_files=self.sync_sidecars,
                                 ),
                             )
+                            prediction_returned = True
                         finally:
                             self.args.skip_complex_poses = skip_poses
                         after_rng = self.data.put(capture_random_state(), design_codec)
@@ -848,7 +865,12 @@ class _Worker:
                 }
                 _complete(complete, receipt)
             except Exception as error:
-                raise OutcomeUnknown(f"worker evaluation outcome unknown: {issued}") from error
+                if prediction_returned:
+                    # Computation returned but its immutable raw result was
+                    # not committed: a failure here cannot authorize replay.
+                    raise OutcomeUnknown(f"worker completion unpublished: {issued}") from error
+                # Preserve the transport/compute owner's own classification.
+                raise
             return (receipt if self.role == "prediction" else
                     self._score(task, receipt, scored))
 
@@ -905,7 +927,9 @@ def execute(task: dict) -> dict:
     """Evaluate and score, or resume only Score from verified raw evidence."""
     if _WORKER is None:
         raise RuntimeError("refinement worker initializer has not run")
-    return _WORKER.execute(task)
+    from astrolabe.runtime.evaluator_journal import executing
+    with executing(_WORKER.root.parent, task["_request_hash"], task["id"], _WORKER.role):
+        return _WORKER.execute(task)
 
 
 # The pool owner uses this spelling; keep initializer for direct callers.

@@ -83,7 +83,7 @@ def resolve_retention_policy(
 
     environment = os.environ if env is None else env
     if RETENTION_ENV in environment:
-        return _policy(parse_retention_mode(environment[RETENTION_ENV]))
+        return resolve_retention_policy(environment[RETENTION_ENV], resume=resume, env={})
     return _policy("resume" if resume else "normal")
 
 
@@ -98,6 +98,10 @@ class PersistenceLayout:
     @property
     def checkpoint_data_root(self) -> Path:
         return self.framework_root / "data"
+
+    @property
+    def score_data_root(self) -> Path:
+        return self.out_dir / "score-evidence" / "data"
 
     @property
     def journal_path(self) -> Path:

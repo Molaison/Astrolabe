@@ -37,6 +37,7 @@ class ControlRecovery:
 
 def run_recorded_control(composition):
     runtime, policy, trial = composition.runtime, composition.policy, composition.trial
+    control = composition.checkpoint_store or runtime.data
     state_codec, request_codec, result_codec = (
         composition.state_codec, composition.request_codec, composition.result_codec)
     if any(codec is None for codec in (state_codec, request_codec, result_codec)):
@@ -53,7 +54,7 @@ def run_recorded_control(composition):
     runtime.save("control/contract", contract)
     checkpoint = runtime.load("control/state", _CHECKPOINT)
     state = (composition.initial_state if checkpoint is None else
-             runtime.data.get(checkpoint.state, state_codec))
+             control.get(checkpoint.state, state_codec))
     if checkpoint is not None:
         if checkpoint.rng is None:
             raise ContractConflict("Control checkpoint has no scientific RNG state")
@@ -61,8 +62,8 @@ def run_recorded_control(composition):
 
     class RecordedTrial:
         def checkpoint(self, current, *, request):
-            state_ref = runtime.data.put(current, state_codec)
-            request_ref = None if request is None else runtime.data.put(request, request_codec)
+            state_ref = control.put(current, state_codec)
+            request_ref = None if request is None else control.put(request, request_codec)
             runtime.save("control/state", ControlCheckpoint(state_ref, request_ref,
                                                            runtime._capture_rng()), _CHECKPOINT)
             report = getattr(trial, "checkpoint", None)
@@ -76,7 +77,7 @@ def run_recorded_control(composition):
                     runtime._restore_rng(before)
 
         def perform(self, request):
-            request_ref = runtime.data.put(request, request_codec)
+            request_ref = control.put(request, request_codec)
             identity = key_for((contract, request_ref)).digest
             result_name = "control/result/" + identity
             issued_name = "control/issued/" + identity
@@ -122,7 +123,7 @@ def run_recorded_control(composition):
     # Re-deliver the exact admitted request after an interrupted transition.
     # State+pending-request commit atomically, so this is delivered once.
     if checkpoint is not None and checkpoint.request is not None:
-        request = runtime.data.get(checkpoint.request, request_codec)
+        request = control.get(checkpoint.request, request_codec)
         result = recorded.perform(request)
         state = transition(policy.tell, state, result)
         recorded.checkpoint(state, request=None)
