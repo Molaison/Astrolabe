@@ -1,0 +1,88 @@
+--- a/src/alphafold3/jax/attention/flash_attention.py
++++ b/src/alphafold3/jax/attention/flash_attention.py
+@@ -26,4 +26,26 @@
+ import triton.language as tl
+ import typeguard
++
++
++def _precision_tag(precision: precision_lib.DotPrecision) -> str:
++  if not triton_utils.is_precision_supported(precision):
++    raise ValueError(f'Unsupported dot precision: {precision}')
++  return precision.value
++
++
++@tl.core.extern
++def _single_pass_dot(a, b, precision, _builder):
++  # Resolve the original AF3 extern during lowering, not as a constexpr
++  # Python function whose representation includes a process-local address.
++  fn = triton_utils.get_tl_dot_fn(precision_lib.DotPrecision(precision.value))
++  return fn(a, b, _builder=_builder)
++
++
++@triton.jit
++def _dot(a, b, precision: tl.constexpr):
++  if precision == "tf32_f32_3x":
++    return triton_utils._dot_tf32_f32_3x(a, b)
++  else:
++    return _single_pass_dot(a, b, precision)
+
+
+@@ -55,6 +77,6 @@
+     k_boundary_check: tl.constexpr,
+     v_boundary_check: tl.constexpr,
+-    dot_fn_qk: tl.constexpr,
+-    dot_fn_kv: tl.constexpr,
++    qk_precision: tl.constexpr,
++    pv_precision: tl.constexpr,
+ ):
+   """Triton MHA forward kernel's inner loop."""
+@@ -78,5 +100,5 @@
+       bias = tl.load(bias_block_ptr)
+
+-    qk = dot_fn_qk(q.to(k.dtype), k)  # [block_q, block_k]
++    qk = _dot(q.to(k.dtype), k, qk_precision)  # [block_q, block_k]
+
+     if use_bias:
+@@ -119,5 +141,5 @@
+
+     # Add the new block of attention weights.
+-    acc += dot_fn_kv(p.to(v.dtype), v)
++    acc += _dot(p.to(v.dtype), v, pv_precision)
+
+     k_block_ptr = tl.advance(k_block_ptr, (0, block_k))
+@@ -204,6 +226,6 @@
+     bias_bcast_sq: tl.constexpr,
+     mask_bcast_sq: tl.constexpr,
+-    dot_fn_qk: tl.constexpr,
+-    dot_fn_kv: tl.constexpr,
++    qk_precision: tl.constexpr,
++    pv_precision: tl.constexpr,
+ ):
+   """Triton MHA forward kernel."""
+@@ -385,6 +407,6 @@
+       k_boundary_check,
+       v_boundary_check,
+-      dot_fn_qk,
+-      dot_fn_kv,
++      qk_precision,
++      pv_precision,
+   )
+
+@@ -419,6 +441,6 @@
+         k_boundary_check,
+         v_boundary_check,
+-        dot_fn_qk,
+-        dot_fn_kv,
++        qk_precision,
++        pv_precision,
+     )
+
+@@ -544,6 +566,6 @@
+       bias_bcast_sq=(bias.strides[-2] == 0),
+       mask_bcast_sq=(mask.strides[-2] == 0),
+-      dot_fn_qk=triton_utils.get_tl_dot_fn(q_k_dot_precision),
+-      dot_fn_kv=triton_utils.get_tl_dot_fn(weights_v_dot_precision),
++      qk_precision=_precision_tag(q_k_dot_precision),
++      pv_precision=_precision_tag(weights_v_dot_precision),
+   ).reshape(orig_q_shape)
+
