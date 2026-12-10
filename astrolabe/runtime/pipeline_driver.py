@@ -427,18 +427,18 @@ def _run_pipeline(
                     getattr(args.mutator, "proposal_batch", None) is not None
                     and not proposal_only
                 ):
-                    from astrolabe.config.mutator_config import ProposalBatchConfig
+                    from astrolabe.config.mutator_config import ProposalBatchConfig, trajectory_buffer_capacity
                     from astrolabe.mutators.proposal_batch import (
                         TrajectoryProposalSupply,
                     )
 
-                    prefetch = ProposalBatchConfig.parse(
-                        args.mutator.proposal_batch
-                    ).prefetch
-                    supply = TrajectoryProposalSupply(prefetch=prefetch)
+                    settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
+                    supply = TrajectoryProposalSupply(
+                        prefetch=settings.prefetch, buffer_capacity=trajectory_buffer_capacity(cfg, settings),
+                    )
                     ctx = resolve_runtime_context()
                     ctx.components.proposal_supply = supply
-                    if prefetch:
+                    if settings.prefetch:
                         # ResourceOwner closes in registration order. The supply
                         # must join its dispatcher before its lazy CPU client.
                         ctx.components.resource_owner.add(
@@ -603,13 +603,6 @@ def run_repeats(
     from astrolabe.runtime.session import resource_session
 
     active_hooks = _resolve_hooks(hooks)
-    from astrolabe.config.mutator_config import trajectory_buffer_batch
-
-    batch = trajectory_buffer_batch(base_cfg)
-    if batch != (base_cfg.get("mutator") or {}).get("proposal_batch"):
-        # Freeze the same canonical value for startup, both trajectory owners,
-        # the saved config and the recovery contract (no per-step env reads).
-        base_cfg = OmegaConf.merge(base_cfg, {"mutator": {"proposal_batch": batch}})
     validate_startup_config(base_cfg, require_inputs=True)
     execution = base_cfg.get("execution") if hasattr(base_cfg, "get") else None
     if OmegaConf.is_config(execution):

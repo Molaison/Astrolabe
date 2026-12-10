@@ -1754,7 +1754,11 @@ class TrajectoryProposalSupply:
     its calls and Decisions remain serial and within the configured run budget.
     """
 
-    def __init__(self, *, prefetch=False, daemons=None, supply_id=None):
+    def __init__(self, *, prefetch=False, daemons=None, supply_id=None, buffer_capacity=None):
+        if buffer_capacity is not None and (type(buffer_capacity) is not int or buffer_capacity < 1 or prefetch):
+            raise ValueError("buffer_capacity requires a positive capacity and synchronous batch supply")
+        self.buffer_capacity = buffer_capacity
+        self._in_flight_slots = 0
         if supply_id is not None and (not isinstance(supply_id, str) or not supply_id
                                       or supply_id in {".", ".."}
                                       or Path(supply_id).name != supply_id):
@@ -1802,6 +1806,55 @@ class TrajectoryProposalSupply:
     def ready_draws(self):
         return 0 if self.receipt is None else len(self.receipt["draw_attempts"]) - self.next_draw
 
+    @property
+    def _retained_slots(self):
+        # Even consumed draw positions remain in the immutable native receipt
+        # until refill/invalidation. Prepared sibling inputs are separate copies.
+        draws = 0 if self.receipt is None else len(self.receipt["draw_attempts"])
+        return draws + len(self.evaluations)
+
+    @contextmanager
+    def _reserve_slots(self, count, *, optional=False):
+        if self.buffer_capacity is None:
+            yield True
+            return
+        with self._slot_lock:
+            occupied = self._retained_slots + self._in_flight_slots
+            admitted = occupied + count <= self.buffer_capacity
+            if admitted:
+                self._in_flight_slots += count
+                if occupied + count > self.readiness.get("slot_high_water", 0):
+                    self.readiness["slot_high_water"] = occupied + count
+                    self.readiness["slot_peak"] = {
+                        "batch_draws": self._retained_slots - len(self.evaluations),
+                        "prepared_siblings": len(self.evaluations), "in_flight": self._in_flight_slots,
+                    }
+            elif optional:
+                self.readiness["preparation_deferrals"] = self.readiness.get("preparation_deferrals", 0) + 1
+            else:
+                raise ValueError(f"Cannot admit indivisible refill of {count} draws: "
+                                 f"{occupied}/{self.buffer_capacity} supply slots occupied")
+        try:
+            yield admitted
+        finally:
+            if admitted:
+                with self._slot_lock:
+                    self._in_flight_slots -= count
+                    self.readiness["retained_high_water"] = max(
+                        self.readiness.get("retained_high_water", 0), self._retained_slots,
+                    )
+
+    def prepare_sibling_if_space(self, step, build):
+        """One preparation lane; transfer its reservation to a retained input."""
+        with self._reserve_slots(1, optional=True) as admitted:
+            if admitted:
+                prepared = build()
+                if prepared is not None:
+                    self.evaluations[step] = prepared
+                    if self.buffer_capacity is not None:
+                        self.readiness["siblings_prepared"] = self.readiness.get("siblings_prepared", 0) + 1
+            return admitted
+
     def starvation_telemetry(self):
         """Snapshot anti-starvation counters and wait timings for this supply."""
         with self._slot_lock:
@@ -1826,7 +1879,7 @@ class TrajectoryProposalSupply:
             "parent_identity": self.parent_identity,
         }
         if self.prefetch is None:
-            return {**(pool or {}), "slot_records": self.slot_records,
+            return {**(pool or {}), "buffer_capacity": self.buffer_capacity, "slot_records": self.slot_records,
                     "readiness": self.readiness}
         serializable_requests = (
             tuple(asdict(request) for request in self.cpu_requests)
@@ -1839,6 +1892,8 @@ class TrajectoryProposalSupply:
                 "readiness": self.readiness}
 
     def restore_checkpoint(self, state, current_scores, *, final=False):
+        if state is not None and state.get("buffer_capacity") != self.buffer_capacity:
+            raise ContractConflict("Trajectory supply buffer_capacity changed on resume")
         if self.draw_window is not None:
             self.draw_window.invalidate("restore")
             self.draw_window.generation = (state or {}).get("draw_generation", 0)
@@ -1874,6 +1929,8 @@ class TrajectoryProposalSupply:
         if pool is None:
             return
         self.parent = pool["parent"]
+        if self.buffer_capacity is not None and len(pool["receipt"]["draw_attempts"]) > self.buffer_capacity:
+            raise ContractConflict("Checkpoint retains more draw slots than the trajectory buffer permits")
         self.receipt = pool["receipt"]
         self.selector_contexts = pool["selector_contexts"]
         self.next_draw = pool["next_draw"]
@@ -2166,6 +2223,15 @@ class TrajectoryProposalSupply:
                     for name in ("evaluator_windows", "handoffs", "preparation_failures", "invalidations")
                 },
             }
+            if self.buffer_capacity is not None:
+                metric["supply_slots"] = {
+                    "capacity": self.buffer_capacity,
+                    "high_water_including_in_flight": self.readiness.get("slot_high_water", 0),
+                    "peak": self.readiness.get("slot_peak"),
+                    "siblings_prepared": self.readiness.get("siblings_prepared", 0),
+                    "high_water_retained": self.readiness.get("retained_high_water", 0),
+                    "preparation_deferrals": self.readiness.get("preparation_deferrals", 0),
+                }
             payload = {
                 "metric": metric,
                 "evaluator_windows": self.readiness.get("evaluator_windows", ()),
@@ -2380,26 +2446,29 @@ class TrajectoryProposalSupply:
 
             from astrolabe.design.native_flow import native_proposal_refill
 
-            with observe_proposal_input_files() as input_files:
-                result = native_proposal_refill(
-                    refill, parent=parent, scores=scores, step=step
-                )
-            refill_wait_ns = time.monotonic_ns() - refill_started_ns
-            with self._slot_lock:
-                self.readiness["refill_count"] += 1
-                if windowed:
-                    claim = self.draw_window.last_claim
-                    # Journal replay has no local draw or producer wait.
-                    queue_empty = bool(live_refill and claim and claim["step"] == step and not claim["ready"])
-                    if live_refill and claim and claim["step"] == step:
-                        self.readiness["starvation_wait_ns"] += claim["wait_ns"]
-                        self.readiness["ready_hits"] += int(claim["ready"])
-                else:
-                    self.readiness["starvation_wait_ns"] += refill_wait_ns
-            self.input_files = (*parent_files, *input_files.values())
-            if not self.inputs_current():
-                raise RuntimeError("An external proposal input changed while preparing the batch")
-            self.receipt, self.selector_contexts = result[:2]
+            with self._reserve_slots(settings.count):
+                with observe_proposal_input_files() as input_files:
+                    result = native_proposal_refill(
+                        refill, parent=parent, scores=scores, step=step
+                    )
+                refill_wait_ns = time.monotonic_ns() - refill_started_ns
+                with self._slot_lock:
+                    self.readiness["refill_count"] += 1
+                    if windowed:
+                        claim = self.draw_window.last_claim
+                        # Journal replay has no local draw or producer wait.
+                        queue_empty = bool(live_refill and claim and claim["step"] == step and not claim["ready"])
+                        if live_refill and claim and claim["step"] == step:
+                            self.readiness["starvation_wait_ns"] += claim["wait_ns"]
+                            self.readiness["ready_hits"] += int(claim["ready"])
+                    else:
+                        self.readiness["starvation_wait_ns"] += refill_wait_ns
+                self.input_files = (*parent_files, *input_files.values())
+                if not self.inputs_current():
+                    raise RuntimeError("An external proposal input changed while preparing the batch")
+                self.receipt, self.selector_contexts = result[:2]
+                if self.buffer_capacity is not None and len(self.receipt["draw_attempts"]) > settings.count:
+                    raise ContractConflict("Refill returned more draws than its declared batch")
             self.last_refilled = True
             if self.prefetch is not None:
                 if not live_refill:
@@ -2415,7 +2484,7 @@ class TrajectoryProposalSupply:
                              if self.prefetch is not None and self.cpu_requests else {})
             self._publish(out / f"supply-{step:06d}.json", {
                 **parent_receipt, **self.receipt, **input_digests, "parent_batch_blockers": blockers,
-                "draw_capacity": settings.count, "retained_draws": len(self.receipt["draw_attempts"]),
+                "buffer_capacity": self.buffer_capacity, "draw_capacity": settings.count, "retained_draws": len(self.receipt["draw_attempts"]),
                 "dispatch_count": settings.dispatch_count,
                 **({"external_input_paths": list(input_files)} if input_files else {}),
             })

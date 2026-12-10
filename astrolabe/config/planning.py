@@ -276,10 +276,16 @@ def _repeat_facts(cfg, repeat):
                               f"The configured root prediction receipt is {_value(cfg.root_prediction_receipt)}; the execution owner validates it before importing the root."))
     facts.append(PlanFact("seqs / types",
                           f"Input sequence statements are {_value(cfg.get('seqs'))}; molecular types are {_value(cfg.get('types'))}."))
-    from astrolabe.config.mutator_config import trajectory_buffer_batch
+    from astrolabe.config.mutator_config import trajectory_buffer_capacity
 
-    batch = trajectory_buffer_batch(cfg)
+    batch = (cfg.get("mutator") or {}).get("proposal_batch")
     settings = ProposalBatchConfig.parse(batch) if batch is not None else None
+
+    capacity = trajectory_buffer_capacity(cfg, settings)
+    if capacity is not None:
+        facts.append(PlanFact("ASTROLABE_PROPOSAL_BUFFER_SIZE / TrajectoryProposalSupply",
+                              f"Limit retained and in-flight supply slots to {capacity}; "
+                              "reserve the intact batch before preparing optional sibling inputs."))
 
     manager = None
     if algorithm != SearchAlgorithm.RNA_BEAM:

@@ -144,10 +144,7 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     recovery = TrajectoryRecoveryPolicy(raw["mode"], raw["resume"], reevaluate_missing)
     if recovery.resume and (cfg.get("repeats", 1) != 1 or cfg.get("repeat_plan")):
         raise ValueError("ordinary trajectory recovery.resume requires one repeat")
-    from astrolabe.config.mutator_config import trajectory_buffer_batch
-
-    raw_batch = trajectory_buffer_batch(cfg)
-    batch = None if raw_batch is None else ProposalBatchConfig.parse(raw_batch)
+    batch = _batch_settings(cfg["mutator"])
     if batch is None:
         try:
             from astrolabe.config.mutator_config import ordinary_mutation_mode

@@ -478,37 +478,32 @@ def requested_proposal_buffer_size():
     return capacity
 
 
-def trajectory_buffer_batch(cfg):
-    """Bind the same-parent draw capacity only for an explicitly selected batch policy.
-
-    A serial mutator consumes trajectory RNG. Never convert it into a seeded
-    batch producer or increase a native batch count to satisfy a queue size.
-    """
-    raw = (cfg.get("mutator") or {}).get("proposal_batch")
+def trajectory_buffer_capacity(cfg, batch):
+    """Return only scheduling capacity; the native batch policy is read-only."""
     capacity = requested_proposal_buffer_size()
     if capacity is None:
-        return raw
-    if raw is None and capacity == 1:
         return None
-    if cfg.get("search") is not None or cfg.get("proposal_only"):
+    if batch is None:
         if capacity == 1:
-            return raw
-        raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE requires a scored ordinary trajectory")
-    if not isinstance(raw, Mapping):
-        raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE requires an explicit mutator.proposal_batch policy; "
-                         "will not switch a serial trajectory's RNG or create extra draws")
-    if "count" in raw and (type(raw["count"]) is not int or raw["count"] != capacity):
-        raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE conflicts with proposal_batch.count; "
-                         "will not change the declared number of draws")
-    return {**raw, "count": capacity}
+            return None
+        raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE cannot buffer a serial trajectory "
+                         "without changing its RNG; select an explicit proposal_batch policy")
+    if cfg.get("search") is not None or cfg.get("proposal_only") or batch.prefetch:
+        raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE supports synchronous scored trajectories "
+                         "only, not branch search, proposal-only or cross-batch prefetch")
+    if capacity < batch.count:
+        raise ValueError(f"ASTROLABE_PROPOSAL_BUFFER_SIZE={capacity} cannot hold an indivisible "
+                         f"proposal_batch.count={batch.count}; will not split or redraw the batch")
+    return capacity
 
 
 def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
                             effective_mutators=None, effective_evaluators=None):
     mutator = cfg.get("mutator") or {}
     ordinary_mutation_mode(mutator)
-    raw = trajectory_buffer_batch(cfg)
+    raw = mutator.get("proposal_batch")
     batch = None if raw is None else ProposalBatchConfig.parse(raw)
+    capacity = trajectory_buffer_capacity(cfg, batch)
     for alias, options in (effective_mutators or {}).items():
         mutator_sequence_visibility(options, alias=alias)
     validate_stack_pre_update_entropy(cfg, stages, effective_mutators or terms)
@@ -599,6 +594,14 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
         if not isinstance(stage, Mapping):
             continue
         effective = {**default_stage, **{key: value for key, value in stage.items() if value is not None}}
+        if capacity is not None:
+            aliases = effective.get("mutators") or []
+            aliases = [aliases] if isinstance(aliases, str) else aliases
+            term = (effective_mutators or terms).get(aliases[0], {}) if len(aliases) == 1 else {}
+            if (batch.mode != "unordered" or len(aliases) != 1
+                    or mutator_implementation(terms.get(aliases[0]) or {}) != "mcmc"
+                    or term.get("mode", "substitution") != "substitution"):
+                raise ValueError("Bounded trajectory supply requires one unordered MCMC substitution producer")
         references_in_use.update(
             _validate_batch_stage(
                 batch, mutator, effective, terms, evaluator_terms, effective_mutators or {},

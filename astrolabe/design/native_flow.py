@@ -36,7 +36,7 @@ from .types import (
 )
 
 from astrolabe.evaluators.scores import Scores
-from astrolabe.config.mutator_config import requested_proposal_buffer_size, trajectory_buffer_batch
+from astrolabe.config.mutator_config import requested_proposal_buffer_size, trajectory_buffer_capacity, ProposalBatchConfig
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.decision_maker import Decisions
 from astrolabe.evaluators.async_io import flush_default_writer
@@ -212,8 +212,13 @@ def _validate_proposal_buffer_request(*, buffer_state, batch_configured, batch=N
         capacity = requested_proposal_buffer_size()
         if capacity is not None and capacity != buffer_state.buffer.max_buffer_size:
             raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE differs from the callback capacity")
-    elif trajectory_buffer_batch({"mutator": {"proposal_batch": batch}}) != batch:
-        raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE was not bound to proposal_batch.count")
+    elif requested_proposal_buffer_size() is not None:
+        settings = None if batch is None else ProposalBatchConfig.parse(batch)
+        capacity = trajectory_buffer_capacity({}, settings)
+        if capacity is not None:
+            owner = resolve_runtime_context().components.proposal_supply
+            if getattr(owner, "buffer_capacity", None) != capacity:
+                raise ValueError("Requested proposal buffer capacity has no matching trajectory supply")
 
 
 def _trajectory_callback_buffer(args, *, recoverable=False):
