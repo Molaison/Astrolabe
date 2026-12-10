@@ -23,6 +23,26 @@ speedup. See the [registry/preset inventory and method boundaries](thirdparty_to
 them. An individual cached wheel or an installed site environment is **not** a
 complete new installation. No new full AF3 database download is part of setup.
 
+### First paired GPU measurements (f102, RTX 3090, existing installations)
+
+Each arrow is baseline → candidate on the **same physical card** for the same
+fixed list. The second pair was executed in reverse order. Times are end-to-end
+Uplift delivery, not just Python return or CUDA enqueue. Counts below describe
+original measured arms; startup/admission failures outside them remain in each
+package record and are not successful samples.
+
+| Model and fixed work per arm | Pair 1: seconds | Reverse pair: seconds | Observed numerical/performance boundary |
+|---|---:|---:|---|
+| AF3 original model, three single-chain states, seed 17, two diffusion samples/state, one selected coordinate/state | 147.78 → 150.96 | 165.73 → 166.98 | All four arms delivered 3/3. Native CCD reuse shortened warm completion intervals from 12.59–13.23 to 7.14–7.19 s, but pooled full delivery rate was 0.01914 → 0.01887 structures/s. In a separate two-seed comparison same-native-sample atom displacement reached 6.643 Å. Not a qualified default or end-to-end speedup. |
+| ESMFold2.1 Full, snapshot 3d5aa494, two single-chain states, seed 17, one loop/two steps/one sample per state | 117.26 → 80.04 | 82.51 → 74.87 | 8/8 delivered across the four arms; Structset recorded 40 measurements. The warmed second job took 0.3482 → 0.3399 s. Exact numerical comparison failed. For state A even baseline vs baseline had 0.345 Å aligned RMSD; this is not a waiver of the original criterion. |
+| OpenDDE v2 stock general-purpose checkpoint, two fixed ACDEFGHIK requests, seed 17, FP32, one sample each | 120.98 → 63.74 | 63.75 → 64.59 | 2/2 delivered per compared arm, 71 atoms/sample, max coordinate difference 0 Å and scores matched. The apparent first-pair 1.90× gain did not reproduce (reverse 0.987×); no accepted code speedup. |
+
+Per-run qualification, gate statuses, artifacts and actual commands:
+AF3 `/tmp/zpzeng/worktrees/astrolabe-qualified-af3-1210/verification/evaluator_unification/01_af3_native_ccd_throughput.md`;
+ESMFold2.1 `/tmp/zpzeng/worktrees/astrolabe-qualified-ef21-1210/outputs/ef21/14_qualification.md`;
+OpenDDE2 `/tmp/zpzeng/worktrees/astrolabe-qualified-dde2-1210/.dde2/04_acceptance.md`.
+These cases do not address long inputs, multi-GPU scaling or saturation of all three models together.
+
 ## Six-package architecture integration (2026-12-10)
 
 Base: local main `ae871673` (already contains the evaluator journal layout fix
