@@ -60,7 +60,7 @@ class DeclaredSourceAuthorization:
 class DeclaredStructureChemistry:
     """The task declares connectivity; the file supplies atoms and coordinates.
 
-    This never claims that the coordinate file recorded a cross-chain bond.
+    Any coordinate-encoded bonds must agree exactly with the declaration.
     USER_CCD retains the original named atoms, internal bonds and leaving atoms.
     """
     chains: tuple[DeclaredSourceChain, ...]
@@ -71,7 +71,8 @@ class DeclaredStructureChemistry:
         if not self.bonds:
             raise ValueError("Declared topology has no retained covalent declarations")
         specifications = tuple((chain.chain_id, chain.kind, chain.sequence) for chain in self.chains)
-        chains, atoms, components = _read_coordinates(path, specifications, self.user_ccd)
+        chains, atoms, components, encoded = _read_coordinates(path, specifications, self.user_ccd)
+        _validate_encoded_bonds(encoded, self.bonds)
         if chains != self.chains:
             raise ValueError("Declared topology no longer binds the complete physical chains")
         for bond in self.bonds:
@@ -173,8 +174,8 @@ def _read_coordinates(path, specifications, user_ccd):
     structure = gemmi.read_structure(str(path), merge_chain_parts=False)
     if len(structure) != 1:
         raise ValueError("Declared topology requires exactly one coordinate model")
-    if structure.connections or structure.conect_map:
-        raise ValueError("Coordinate-encoded bonds require a separate verified topology reader; declarations cannot override them")
+    if structure.conect_map:
+        raise ValueError("PDB CONECT topology requires a verified bond-order reader; declarations cannot override it")
     model = structure[0]
     expected = {row[0]: row for row in specifications}
     if len(model) != len(expected) or {chain.name for chain in model} != set(expected):
@@ -218,7 +219,58 @@ def _read_coordinates(path, specifications, user_ccd):
                 if any(atoms[chain_id, position, name].element != ccd_atoms[name][0] for name in names):
                     raise ValueError("Coordinate ligand elements differ from USER_CCD")
         chains.append(DeclaredSourceChain(chain_id, kind, sequence, labels))
-    return tuple(chains), atoms, components
+    return tuple(chains), atoms, components, _encoded_bonds(path, structure, atoms)
+
+
+def _encoded_bonds(path, structure, atoms):
+    """Resolve mmCIF connection records through Gemmi's physical atom addresses."""
+    import gemmi
+
+    if not structure.connections:
+        return None
+    if structure.input_format != gemmi.CoorFormat.Mmcif:
+        raise ValueError("Encoded covalent topology is qualified only for explicit mmCIF connections")
+    block = gemmi.cif.read_file(str(path)).sole_block()
+    rows = list(block.find(["_struct_conn.id", "_struct_conn.conn_type_id", "_struct_conn.pdbx_value_order"]))
+    if len(rows) != len(structure.connections):
+        raise ValueError("Encoded connections require explicit unique identities, types and bond orders")
+    identifiers = set()
+    for identifier, kind, order in rows:
+        if identifier in identifiers or kind.lower() != "covale" or order.lower() != "sing":
+            raise ValueError("Encoded connections require unique IDs and explicit covalent single bonds")
+        identifiers.add(identifier)
+    for partner in (1, 2):
+        symmetry = list(block.find_values(f"_struct_conn.ptnr{partner}_symmetry"))
+        if symmetry and (len(symmetry) != len(rows) or any(value not in {".", "?", "1_555"} for value in symmetry)):
+            raise ValueError("Encoded connections to symmetry-related atoms are unsupported")
+    physical = {(atom.chain_id, atom.author_number, atom.insertion_code, atom.component, atom.atom_name): atom
+                for atom in atoms.values()}
+    encoded = set()
+    for connection in structure.connections:
+        if connection.name not in identifiers or connection.type != gemmi.ConnectionType.Covale:
+            raise ValueError("Encoded connection identity or type differs from its mmCIF record")
+        endpoints = []
+        for partner in (connection.partner1, connection.partner2):
+            key = (partner.chain_name, partner.res_id.seqid.num, partner.res_id.seqid.icode.strip(),
+                   partner.res_id.name, partner.atom_name)
+            atom = physical.get(key)
+            if atom is None or partner.altloc not in {"\x00", " ", ".", "?"}:
+                raise ValueError("Encoded covalent endpoint does not bind a unique physical atom")
+            endpoints.append((atom.chain_id, atom.residue_index, atom.atom_name))
+        edge = frozenset(endpoints)
+        if len(edge) != 2 or edge in encoded:
+            raise ValueError("Duplicate or self-referential encoded covalent bonds are unsupported")
+        encoded.add(edge)
+    return encoded
+
+
+def _validate_encoded_bonds(encoded, bonds):
+    if encoded is None:
+        return
+    declared = {frozenset((atom.chain_id, atom.residue_index, atom.atom_name)
+                         for atom in (bond.first, bond.second)) for bond in bonds}
+    if encoded != declared:
+        raise ValueError("Coordinate-encoded covalent bonds differ from the declared endpoints")
 
 
 def _validate_bonds(bonds, components):
@@ -252,7 +304,7 @@ def _validate_bonds(bonds, components):
 
 def bind_declared_topology(path, folding_input):
     specifications, conditions = _input_specifications(folding_input)
-    chains, atoms, components = _read_coordinates(path, specifications, folding_input.user_ccd)
+    chains, atoms, components, encoded = _read_coordinates(path, specifications, folding_input.user_ccd)
     bonds = []
     for condition, required in conditions:
         try:
@@ -261,6 +313,7 @@ def bind_declared_topology(path, folding_input):
             raise ValueError(f"Declared covalent endpoint atom is absent: {error.args[0]}") from error
         bonds.append(DeclaredSourceBond(first, second, required, condition.order))
     _validate_bonds(tuple(bonds), components)
+    _validate_encoded_bonds(encoded, bonds)
     for bond in bonds:
         for endpoint in (bond.first, bond.second):
             if endpoint.component == "CYS" and (endpoint.chain_id, endpoint.residue_index, "HG") in atoms:
@@ -408,8 +461,13 @@ def validate_declared_source_config(cfg, evaluators, mutators, stages, *, record
             kind, options = options_by_mutator[alias]
             guided = str(kind).lower() == "membranempnn" or (
                 str(kind).lower() == "mpnn" and options.get("backend") == "membranempnn")
-            if not guided or not options.get("membrane_reference") or options.get("predocker"):
-                raise ValueError("Declared topology source currently requires guided MembraneMPNN without a Predocker")
+            ligand_vdm = str(kind).lower() == "vdm_ligand" and options.get("multi_site") is True
+            qualified = (guided and options.get("membrane_reference")) or ligand_vdm
+            if not qualified or options.get("predocker"):
+                raise ValueError(
+                    "Declared topology source requires guided MembraneMPNN or multi-site "
+                    "VDMLigand with locked endpoints, without a Predocker"
+                )
         paths = sources[active[0]].get("initial_structures") or {}
         for assembly in effective.get("oligo") or ():
             chains = []
@@ -424,6 +482,8 @@ def validate_declared_source_config(cfg, evaluators, mutators, stages, *, record
                         raise ValueError("Declared source preflight requires canonical complete protein sequences")
                     chains.append(ProteinChain(id=chain_id, sequence=sequence, ptms=()))
                 elif kind in {"c", "ccd"}:
+                    # Match the canonical fixed-literal segment syntax before CCD binding.
+                    sequence = sequence.removeprefix("+")
                     chains.append(Ligand(id=chain_id, ccd_ids=(sequence,)))
                 else:
                     raise ValueError("Declared source preflight supports proteins and single CCDs only")
@@ -445,5 +505,5 @@ def validate_declared_source_config(cfg, evaluators, mutators, stages, *, record
                                   f"{bond.second.chain_id}:{bond.second.residue_index}:{bond.second.atom_name} "
                                   f"required={bond.required} order={bond.order!r}" for bond in binding.bonds)
             reports.append(f"Declared source {name}/{assembly}: complete chains/CCD/atoms bound; {endpoints}; "
-                           "task-declared topology, not file-observed bonds; guided protein projection requires locked endpoints")
+                           "declared topology and any coordinate-encoded bonds verified; fixed-backbone projection requires locked endpoints")
     return reports
