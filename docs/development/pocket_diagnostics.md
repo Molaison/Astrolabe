@@ -146,3 +146,16 @@ canonical diagnosis CLI on a full S112A preview. It requires exact retention of
 all untouched heavy coordinates and records polar removal separately from
 directional repair, new BUNs, lost contacts and added void space. It is geometry
 evidence; RF3 validation remains a separate native-run obligation.
+
+Declared covalent bonds also carry independent coordinate evidence: endpoint
+elements, actual distance, RDKit covalent-radius sum and their ratio. A transparent
+0.8–1.2 times radius-sum envelope identifies gross short/long distance outliers.
+Its pass count is a radius sanity-screen count, not a chemically valid-model
+count. Geometry validity remains unestablished without appropriate bond-angle,
+torsion, constraint-residual or strain-energy evidence. No prediction output is
+removed and no evaluator acceptance condition is changed by this report.
+
+Comparison checks include polar and cavity protocols, membrane frame, original
+ligand CCD hash, protonation assignment and declared covalent bonds.
+cavity_grid_unchanged separately identifies whether voxel origins and dimensions
+are identical; a fixed-ligand preview should satisfy this check.

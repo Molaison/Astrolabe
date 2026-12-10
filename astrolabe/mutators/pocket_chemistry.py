@@ -99,6 +99,30 @@ def _ccd_molecule(path, residue, linked_names):
     return molecule.GetMol(), mapping, removed
 
 
+def covalent_geometry_evidence(atom_records, declared_bonds):
+    """Independent distance evidence; this broad screen is not chemical validity."""
+    from rdkit import Chem, rdBase
+    periodic=Chem.GetPeriodicTable()
+    by_id={a['id']:a for a in atom_records}
+    records=[]
+    for first,second in declared_bonds:
+        atoms=[by_id[first],by_id[second]]
+        elements=[a['element'].upper() for a in atoms]
+        reference=sum(periodic.GetRcovalent(periodic.GetAtomicNumber(element.capitalize())) for element in elements)
+        distance=float(np.linalg.norm(np.asarray(atoms[0]['coordinates'])-atoms[1]['coordinates']))
+        ratio=distance/reference
+        low,high=.8*reference,1.2*reference
+        within=low<=distance<=high
+        records.append(dict(atom_ids=[first,second],elements=elements,distance_A=distance,
+            covalent_radii_sum_A=reference,distance_to_radii_sum_ratio=ratio,
+            broad_radius_envelope_A=[low,high],radius_screen_pass=within,
+            screen_status='inside_broad_radius_envelope' if within else 'gross_distance_outlier',
+            screen_reference='RDKit PeriodicTable GetRcovalent sum; diagnostic envelope 0.8..1.2 times sum',
+            rdkit_version=rdBase.rdkitVersion,geometry_validated=False,
+            interpretation='independent coordinate sanity only; bond graph and radius screen do not establish chemically valid geometry'))
+    return records
+
+
 def bound_chemistry(structure_path, ligand_selection, ligand_ccd, covalent_bonds=()):
     """Return heavy atom records and an explicitly typed molecule with ideal H.
 
@@ -233,7 +257,15 @@ def bound_chemistry(structure_path, ligand_selection, ligand_ccd, covalent_bonds
         record['heavy_neighbors'] = [coordinates[n.GetIdx()].tolist() for n in atom.GetNeighbors() if n.GetAtomicNum() != 1]
         if record['hydrogens']:
             record['chemical_uncertainty'].append('idealized_hydrogen_coordinates_no_energy_optimization')
-    provenance = dict(protein_protonation='Asp/Glu -1; Lys/Arg +1; His neutral NE2-H; other residues neutral',
+    bond_geometry=covalent_geometry_evidence(atom_records,declared)
+    provenance = dict(covalent_geometry=bond_geometry,
+        covalent_geometry_validated=False,
+        covalent_radius_screen_pass_count=sum(b['radius_screen_pass'] for b in bond_geometry),
+        covalent_geometry_outlier_count=sum(not b['radius_screen_pass'] for b in bond_geometry),
+        covalent_geometry_limitations=('gross declared-bond distance outliers; polar/cavity metrics remain descriptive of these coordinates'
+            if any(not b['radius_screen_pass'] for b in bond_geometry) else
+            'no constraint residual, bond-angle, torsion, strain-energy or chemical geometry validation'),
+        protein_protonation='Asp/Glu -1; Lys/Arg +1; His neutral NE2-H; other residues neutral',
         ligand_protonation='supplied CCD formal charges and hydrogen counts',
         removed_leaving_hydrogens=removed_hydrogens, covalent_bonds=declared,
         hydrogen_coordinates='RDKit AddHs addCoords; heavy atoms fixed; no minimization',

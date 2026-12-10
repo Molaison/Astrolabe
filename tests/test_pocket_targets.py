@@ -1,6 +1,7 @@
 """Geometric controls, kept separate from the real TMP15 diagnostic evidence."""
 import unittest
 import numpy as np
+from astrolabe.mutators.pocket_chemistry import covalent_geometry_evidence
 from astrolabe.mutators.pocket_targets import atom_sasa, geometric_hbonds, compare_diagnoses, _boundary_connection_classes
 
 
@@ -86,6 +87,28 @@ class PocketGeometryControls(unittest.TestCase):
         grid[:]=False;grid[:,2,2]=True
         classes,_=_boundary_connection_classes(grid,points,mask.ravel(),frame)
         self.assertEqual(classes.tolist(),['open_membrane_boundary_only'])
+
+    def test_declared_covalent_topology_does_not_validate_geometry(self):
+        def report(distance):
+            atoms=[dict(id='A:13:SG',element='S',coordinates=[0.,0.,0.]),
+                   dict(id='B:1:CAB',element='C',coordinates=[distance,0.,0.])]
+            return covalent_geometry_evidence(atoms,[('A:13:SG','B:1:CAB')])[0]
+        for distance in (1.18,7.817):
+            record=report(distance)
+            self.assertEqual(record['screen_status'],'gross_distance_outlier')
+            self.assertFalse(record['geometry_validated'])
+            self.assertAlmostEqual(record['distance_A'],distance)
+        ordinary=report(1.955)
+        self.assertTrue(ordinary['radius_screen_pass'])
+        self.assertFalse(ordinary['geometry_validated'])
+
+    def test_voxel_protocol_change_prevents_unqualified_comparison(self):
+        parent=dict(atoms=[],targets=[],hydrogen_bonds=[],protocol={'interpretation':'test'},
+            cavities={'volume_A3':5.,'spacing_A':.6})
+        child=dict(parent,cavities={'volume_A3':4.,'spacing_A':1.2})
+        delta=compare_diagnoses(parent,child)
+        self.assertFalse(delta['protocol_unchanged'])
+        self.assertFalse(delta['cavity_grid_unchanged'])
 
 
 if __name__=='__main__':

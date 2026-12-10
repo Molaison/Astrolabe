@@ -257,6 +257,15 @@ def compare_diagnoses(parent, candidate):
     replaced_contacts={edge for edge in original_contacts&new_contacts if removed_set.intersection(edge)}
     new_buns=sorted(k for k,a in new.items() if a['geometric_bun'] and
         (k not in old or not old[k]['geometric_bun'] or k in removed_set))
+    cavity_keys=('spacing_A','probe_radius_A','shell_A','membrane')
+    checks=dict(
+        polar_protocol_unchanged=parent['protocol']==candidate['protocol'],
+        cavity_protocol_unchanged=all(parent['cavities'].get(k)==candidate['cavities'].get(k) for k in cavity_keys),
+        ligand_ccd_unchanged=parent.get('ligand_ccd_sha256')==candidate.get('ligand_ccd_sha256'),
+        chemical_assignment_unchanged=all(parent.get('chemistry',{}).get(k)==candidate.get('chemistry',{}).get(k)
+            for k in ('protein_protonation','ligand_protonation','covalent_bonds')))
+    grid_unchanged=all(parent['cavities'].get(k)==candidate['cavities'].get(k)
+        for k in ('grid_origin_A','grid_shape','spacing_A','shell_A','probe_radius_A'))
     return dict(repaired_original_targets=repaired, removed_polar_atoms=removed,
         removed_original_targets=sorted(removed_set&set(parent['targets'])),
         new_geometric_buns=new_buns,
@@ -266,5 +275,5 @@ def compare_diagnoses(parent, candidate):
         retained_geometry_replaced_chemical_contacts=sorted(replaced_contacts),
         gained_hydrogen_bonds=sorted((new_contacts-original_contacts)|replaced_contacts),
         cavity_volume_change_A3=candidate['cavities']['volume_A3']-parent['cavities']['volume_A3'],
-        protocol_unchanged=parent['protocol']==candidate['protocol'],
+        protocol_unchanged=all(checks.values()),comparison_checks=checks,cavity_grid_unchanged=grid_unchanged,
         chemistry_interpretation=parent['protocol']['interpretation'])
