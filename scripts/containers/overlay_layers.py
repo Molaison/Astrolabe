@@ -559,7 +559,7 @@ def _index_args(urls: Sequence[str]) -> list[str]:
 
 def _create_native_base(
     repo_root: Path, root: Path, prefix: Path, bin_dir: Path, python_version: str,
-    micromamba_bin: Path | None,
+    micromamba_bin: Path | None, mamba_root: Path | None = None, mamba_offline: bool = False,
 ) -> list[str]:
     import yaml
 
@@ -590,8 +590,8 @@ def _create_native_base(
     specs = [gh_specs.get(name, locked.get(name, name)) for name in requested]
     _run(
         "Create base-v1 native environment", micromamba, "create", "--no-rc",
-        "--root-prefix", root / ".mamba", "--prefix", prefix, "--yes", "--strict-channel-priority",
-        *channels, f"python={python_version}", *specs,
+        "--root-prefix", mamba_root or root / ".mamba", "--prefix", prefix, "--yes", "--strict-channel-priority",
+        *(("--offline",) if mamba_offline else ()), *channels, f"python={python_version}", *specs,
     )
     with tempfile.TemporaryDirectory(prefix=".usalign-build.", dir=root) as directory:
         source = Path(directory) / "usalign"
@@ -619,6 +619,9 @@ def build_host_base_runtime(
     extra_requirements: Sequence[Path] = (),
     install_conda_tools: bool = False,
     micromamba_bin: Path | None = None,
+    mamba_root: Path | None = None,
+    mamba_offline: bool = False,
+    local_wheels: dict[str, tuple[Path, str]] | None = None,
     force: bool = False,
     install_astrolabe: bool = True,
     lock_file: Path | None = None,
@@ -690,7 +693,7 @@ def build_host_base_runtime(
         with _build_prefix(prefix, manifest, force=force):
             if install_conda_tools:
                 desired["conda_packages"] = _create_native_base(
-                    repo_root, root, prefix, bin_dir, version, micromamba_bin,
+                    repo_root, root, prefix, bin_dir, version, micromamba_bin, mamba_root, mamba_offline,
                 )
             else:
                 _run(
@@ -700,6 +703,17 @@ def build_host_base_runtime(
             actual_version, base_paths = _python_layout(base_python)
             if actual_version != version:
                 raise ValueError(f"{base_python} runs Python {actual_version}; {base_id} requires {version}")
+            if local_wheels:
+                # Preinstall ONLY artifacts matched to this base and verified against
+                # its authoritative lock. Never send their package names to a remote resolver.
+                with tempfile.TemporaryDirectory(prefix=".wheel-lock.", dir=root) as tmp:
+                    local_input = Path(tmp) / "local.txt"
+                    local_input.write_text("".join(
+                        f"{path.as_uri()} --hash=sha256:{digest}\n" for path, digest in local_wheels.values()
+                    ))
+                    _run("Install verified local base wheels", uv, "--no-config", "--offline", "pip", "install",
+                         "--python", base_python, "--no-index", "--no-deps", "--require-hashes",
+                         "--link-mode=hardlink", "--cache-dir", cache, "-r", local_input)
             # uv checks embedded hashes when installing either authoritative lock.
             _run(
                 "Install base wheel locks", uv, "--no-config", "pip", "install",
@@ -930,6 +944,7 @@ def build_catalog_host_thin_layer(
     uv_bin: Path | None = None,
     install_vendor_source: bool = True,
     force: bool = False,
+    af3_components_cif: Path | None = None,
     extra_uv_args: Sequence[str] = (),
 ) -> dict:
     """Install only catalog increments in a private venv linked to a verified base."""
@@ -943,6 +958,10 @@ def build_catalog_host_thin_layer(
     base_python = base_prefix / "bin" / "python"
     paths, inherited = _inspect_catalog_base(base_python, spec)
     identity["inherited_distributions"] = inherited
+    if af3_components_cif:
+        if tool_name != "alphafold3":
+            raise ValueError("AF3 CCD input is only valid for the AlphaFold 3 layer.")
+        identity["af3_components_cif_sha256"] = _sha256(af3_components_cif)
     manifest = layer_prefix / LAYER_MANIFEST_FILENAME
     overrides = set(tool["allowlisted_core_overrides"])
     with _prefix_lock(layer_prefix):
@@ -975,7 +994,7 @@ def build_catalog_host_thin_layer(
                 vendor = repo_root / "vendor"
                 af3_env["CMAKE_ARGS"] = shlex.join([
                     "-DBUILD_TESTING=OFF", f"-DCMAKE_PREFIX_PATH={base_prefix};{vendor}",
-                    f"-DAF3_THIRD_PARTY_DIR={vendor}", "-DCIFPP_DOWNLOAD_CCD=ON",
+                    f"-DAF3_THIRD_PARTY_DIR={vendor}", f"-DCIFPP_DOWNLOAD_CCD={'OFF' if af3_components_cif else 'ON'}",
                     "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
                     f"-DFETCHCONTENT_SOURCE_DIR_LIBMCFP={vendor / 'libmcfp-source'}",
                     f"-DFETCHCONTENT_SOURCE_DIR_MY-EIGEN3={vendor / 'eigen-source'}",
@@ -992,6 +1011,13 @@ def build_catalog_host_thin_layer(
             if sources:
                 _install_catalog_sources(uv, cache, sources, source_args, "--python", layer_python, env=af3_env)
             if af3_env is not None:
+                if af3_components_cif:
+                    target = _site_packages(layer_prefix) / "share/libcifpp/components.cif"
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if target.exists() and _sha256(target) != identity["af3_components_cif_sha256"]:
+                        raise ValueError("Installed AF3 wheel contains a different CCD than the site input.")
+                    if not target.exists():
+                        target.symlink_to(af3_components_cif.resolve(strict=True))
                 _run("Build AF3 CCD data in the AF3 layer", layer_python, "-I", layer_prefix / "bin/build_data",
                      env=af3_env)
             _audit_catalog_layer(_site_packages(layer_prefix), base, tool, base_paths=paths)

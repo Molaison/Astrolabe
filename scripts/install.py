@@ -36,6 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+from astrolabe.config.software_catalog import af3_install_scope
 from astrolabe.utils.asset_download import download_url, validate_file
 SCRIPT_HELPER_DIRS = (
     REPO_ROOT / "scripts" / "installation",
@@ -2799,6 +2800,8 @@ def _run_prefetch_command(
     ]
     if args.dry_run:
         cmd.append("--dry-run")
+    if not container_paths and getattr(args, "hf_source_cache", None):
+        cmd.extend(["--hf-source-cache", str(_expand(args.hf_source_cache))])
     if container_paths:
         cmd = ["env", "HF_HUB_OFFLINE=0", "TRANSFORMERS_OFFLINE=0", *cmd]
     if container_paths and args.srun:
@@ -4118,6 +4121,8 @@ def _write_site_profile(
         "env_defaults": env_defaults,
         "env_prepends": [{"key": key, "value": value} for key, value in env_prepends],
     }
+    if "GH_WEIGHT_AF3" in env_defaults:
+        payload["af3_install_scope"] = af3_install_scope()
     overlay_paths = [str(_expand(item)) for item in overlays]
     if overlay_paths:
         payload["overlays"] = overlay_paths
@@ -4196,7 +4201,7 @@ def _validate_layered_flags(args):
         "surfpro_msms", "surfpro_pdb_to_xyzrn", "surfpro_checkpoint", "submodule_set",
         "dplm_python", "dplm_repo", "nampnn_python", "nampnn_repo", "rpxdock_repo",
         "rpxdock_python", "willutil_repo", "esmfold2_python", "opendde_python",
-        "af3_ccd_pickle", "af3_chemical_component_sets_pickle", "af3_components_cif",
+        "af3_ccd_pickle", "af3_chemical_component_sets_pickle",
         "doctor_task", "haddock3_wheel", "rosetta_root", "host_env_yes",
     ):
         if getattr(args, name, None):
@@ -4272,21 +4277,53 @@ def _install_layered_host(
 
     preview = args.dry_run or args.plan or args.json
     root = _expand(args.root)
+    from installation import qualified_setup
     groups = layered_runtime.plan_layered_software(selected, repo_root=REPO_ROOT)
     consolidated = groups["base_v1_consolidated"]
     tools = {spec["tool"]: spec for group in ("base_v1_thin_layers", "base_v2_thin_layers")
              for spec in groups[group].values()}
     bases = sorted({spec["assigned_base"] for spec in (*consolidated.values(), *tools.values())})
+    if args.prepare_base:
+        from installation import locked_archives
+        lock_base = args.prepare_base
+        if args.prepare_base == "pose-free-cli":
+            if not {"gemmi", "biotite"} <= set(selected):
+                raise SystemExit("pose-free-cli requires --software gemmi,biotite.")
+            lock_base = "base-v1"
+        release_owner = {"opendde-v2-deps": "opendde-v2", "esmfold2-release-deps": "esmfold2"}.get(lock_base)
+        if release_owner:
+            if release_owner not in selected or not args.download_cache:
+                raise SystemExit(f"{lock_base} requires --software {release_owner} and a dedicated --download-cache")
+            spec = {"lock_file": REPO_ROOT / "container/layers" / (lock_base + ".lock"), "python_version": "3.12"}
+            return locked_archives.prepare(args, spec, root, _expand(args.download_cache), REPO_ROOT, preview or args.preflight)
+        if lock_base not in bases or not args.download_cache:
+            raise SystemExit("--prepare-base requires a selected consumer and a dedicated --download-cache.")
+        if args.download_budget_bytes is not None and args.download_budget_bytes < 0:
+            raise SystemExit("--download-budget-bytes cannot be negative.")
+        return locked_archives.prepare(args, layered_runtime.load_base_spec(lock_base, repo_root=REPO_ROOT),
+                                       root, _expand(args.download_cache), REPO_ROOT, preview or args.preflight)
+    if args.download_budget_bytes is not None:
+        raise SystemExit("--download-budget-bytes is enforced by --prepare-base, not a full install.")
     managed = set(consolidated) | set(groups["base_v1_thin_layers"]) | set(groups["base_v2_thin_layers"])
     managed.update(groups["bundled_tools"])
     site = groups["isolated_external"] | groups["manual_or_licensed"]
     provided = dict(_parse_assignment(raw, "--env-default") for raw in args.env_default)
-    if "HF_TOKEN" in provided or "HUGGING_FACE_HUB_TOKEN" in provided:
-        raise SystemExit("Export the Hugging Face token in the shell, not through --env-default (saved to receipts).")
+    if any(re.search(r"TOKEN|PASSWORD|SECRET|CREDENTIAL|API_KEY|AUTHORIZATION", key, re.I) for key in provided):
+        raise SystemExit("Do not supply credentials via --env-default; installation receipts persist site settings.")
     reserved = {"PYTHONPATH", "PYTHONHOME", "ASTROLABE_AF3_PYTHON"} & provided.keys()
+    if "esmfold2" in tools:
+        reserved |= {"GH_ESMFOLD2_1_MODEL_SNAPSHOT", "ESMCFOLD_CCD_PATH", "GH_ESMFOLD2_PYTHON"} & provided.keys()
     if reserved:
         raise SystemExit(f"Layered host manages the interpreter boundary for {', '.join(sorted(reserved))}.")
     _layered_site_tools(site, args, provided)
+    v2_data = _expand(args.opendde_v2_assets) if args.opendde_v2_assets else None
+    if v2_data is not None:
+        if "opendde-v2" not in site:
+            raise SystemExit("--opendde-v2-assets requires selected software opendde-v2.")
+        site["opendde-v2"].update(status="managed-isolated", data=str(v2_data))
+    build_v2 = v2_data is not None
+    if build_v2 and {"GH_OPENDDE_PYTHON", "OPENDDE_ROOT_DIR"} & provided.keys():
+        raise SystemExit("Do not override managed OpenDDE paths with --env-default.")
     if args.libgfortran3:
         directory = _expand(args.libgfortran3)
         _require_path(directory / "libgfortran.so.3", label="libgfortran.so.3")
@@ -4328,7 +4365,7 @@ def _install_layered_host(
     if accepted - known_licenses:
         raise SystemExit(f"Unknown license IDs: {', '.join(sorted(accepted - known_licenses))}")
     configured_site = {name for name, spec in site.items() if spec["status"] == "site-configured"}
-    licensed = (managed | configured_site) & SOFTWARE.keys()
+    licensed = (managed | configured_site | ({"opendde-v2"} if build_v2 else set())) & SOFTWARE.keys()
     required = {SOFTWARE[name].license_id.lower() for name in licensed
                 if SOFTWARE[name].license_id and SOFTWARE[name].license_id != "af3-terms"}
     missing_licenses = sorted(required - accepted)
@@ -4337,7 +4374,27 @@ def _install_layered_host(
         af3_weights is not None and (af3_weights / "af3.bin").is_file()
     )
     source_paths = sorted({path for spec in (*consolidated.values(), *tools.values()) for path in spec["submodules"]})
-    uv_cache = root / ".uv-cache"
+    cache = _expand(args.download_cache) if args.download_cache else None
+    uv_cache = cache / "uv" if cache else root / ".uv-cache"
+    bin_dir = cache / "bin" if cache else root / ".bin"
+    hf = (_expand_arg_or_env(args.hf_cache or provided.get("HF_HOME"), "HF_HOME")[0]
+          or (cache or root) / "cache/huggingface")
+    hf_source = _expand(args.hf_source_cache) if args.hf_source_cache else None
+    if hf_source and any(path.resolve().is_relative_to(hf_source) for path in (root, cache or root, hf)):
+        raise SystemExit("--hf-source-cache must be separate from writable install and cache paths.")
+    files = list(qualified_setup.model_files(selected, af3_weights, hf_source or hf, v2_data, OPENDDE_ASSETS))
+    pyro_wheel = args.pyrosetta_wheel or os.environ.get("GH_PYROSETTA_WHEEL")
+    build_cache = (cache or root) / "cache/layered-build"
+    if "pyrosetta" in managed:
+        expected_wheel = (_expand(pyro_wheel) if pyro_wheel else
+                          build_cache / "wheels/pyrosetta" / PYROSETTA_WHEEL_NAME)
+        files.append(("pyrosetta", PYROSETTA_WHEEL_NAME, expected_wheel,
+                      (PYROSETTA_WHEEL_SIZE, PYROSETTA_ALLOWED_SHA256)))
+    inventory = qualified_setup.inventory(files)
+    wheelhouse = _expand(args.wheelhouse) if args.wheelhouse else None
+    if wheelhouse and not wheelhouse.is_dir():
+        raise SystemExit(f"Wheelhouse is not a directory: {wheelhouse}")
+    wheel_args = ["--find-links", str(wheelhouse)] if wheelhouse else []
     base_manifests = {name: str(root / "bases" / name / "base-manifest.json") for name in bases}
     layer_manifests = {name: str(root / "envs" / name / "layer-manifest.json") for name in tools}
     install_args = argv[:argv.index("--command")] if "--command" in argv else argv
@@ -4357,6 +4414,17 @@ def _install_layered_host(
                    if key in {"lock_file", "core_file", "python_version", "python_platform", "extra_index_urls"}}
             for name in bases
         },
+        "preflight": {
+            "af3_install_scope": af3_install_scope(),
+            "model_files": inventory, "install_filesystem": qualified_setup.filesystem(root),
+            "cache_filesystem": qualified_setup.filesystem(cache or root),
+            "wheelhouse": str(wheelhouse) if wheelhouse else None, "package_download_bytes": None,
+            "package_size_note": "Unknown until package resolution; installed packages are not wheel archives.",
+            "site_not_installed": sorted(name for name, spec in site.items() if spec["status"] == "not-installed"),
+            "hf_source": str(hf_source) if hf_source else None,
+        },
+        "optional_software": {name: {"selected": name in selected, "license_id": SOFTWARE[name].license_id}
+                              for name in ("pyrosetta", "rosetta")},
         "host_recipe": str(REPO_ROOT / "config/third_party_envs.yaml"),
         "base_manifests": base_manifests, "layer_manifests": layer_manifests,
         "uv_cache_dir": str(uv_cache), "uv_bin": None,
@@ -4366,15 +4434,90 @@ def _install_layered_host(
         "external_assets": external_assets,
         "command_requirements": (selection or {}).get("command_requirements"),
     }
-    if preview:
+    pip_sources = [_expand(value) for value in args.pip_source_cache]
+    if any(root.is_relative_to(source) or (cache or root).is_relative_to(source) for source in pip_sources):
+        raise SystemExit("Read-only pip archive source overlaps the writable installation or cache.")
+    wheels = qualified_setup.locked_wheel_inventory(record["base_inputs"], REPO_ROOT, pip_sources, wheelhouse)
+    record["preflight"]["locked_wheels"] = wheels
+    record["preflight"]["managed_asset_markers"] = _prepare_layered_host_assets(
+        args, root=root, selected=managed, python=None, tools=tools, af3_weights=af3_weights,
+        selection=selection or {}, provided=provided, inventory_only=True)
+    record["preflight"]["source_checkouts"] = {
+        path: "present-unverified" if (REPO_ROOT / path).is_dir() and any((REPO_ROOT / path).iterdir())
+        else "missing" for path in source_paths
+    }
+    record["preflight"]["isolated_packages"] = {"opendde-v2": qualified_setup.V2_PACKAGES} if build_v2 else {}
+    record["preflight"]["offline"] = args.offline
+    if preview and not args.preflight:
         print(json.dumps(record, indent=2, sort_keys=True))
         return 0
+    blockers = []
     if missing_licenses:
-        raise SystemExit("Explicit license acceptance required: " + ", ".join(
-            f"--accept-license {license_id}" for license_id in missing_licenses
-        ))
+        blockers.append("Explicit license acceptance required: " + ", ".join(
+            f"--accept-license {license_id}" for license_id in missing_licenses))
     if missing_af3 and (af3_weights is not None or not args.allow_missing_af3):
-        raise SystemExit("AlphaFold 3 requires --af3-weights containing authorized af3.bin.")
+        blockers.append("AlphaFold 3 requires --af3-weights containing authorized af3.bin.")
+    if "opendde-v2" in selected and not build_v2 and "opendde" not in selected:
+        blockers.append("Supply --opendde-v2-assets with the authorized 2.0.0 general-purpose weights.")
+    if not args.skip_assets:
+        for row in inventory:
+            required = (row["software"] == "alphafold3" and not missing_af3 or
+                        row["software"] == "opendde-v2" and build_v2 or
+                        row["software"] == "pyrosetta" and pyro_wheel or
+                        row["software"] in HF_SNAPSHOT_REQUIRED_FILES and hf_source)
+            if required and row["status"] != "present-unverified":
+                blockers.append(f"{row['software']}:{row['file']} {row['status']} at {row['path']}")
+    if args.offline:
+        unsupported = set(selected) - {"alphafold3", "esmfold2", "opendde-v2", "dalphaball"}
+        if unsupported:
+            blockers.append("Offline install not supported for: " + ", ".join(sorted(unsupported)))
+        if not shutil.which(os.environ.get("ASTROLABE_UV_BIN") or "uv") and not (bin_dir / "uv").is_file() and (bases or build_v2):
+            blockers.append("Offline install needs local uv (ASTROLABE_UV_BIN or PATH).")
+        if "esmfold2" in selected and not args.skip_assets and any(
+                row["status"] != "present-unverified" for row in inventory if row["software"] == "esmfold2"):
+            blockers.append("Offline ESMFold2 requires the complete pinned snapshot and CCD.")
+        if "alphafold3" in tools and not args.af3_components_cif:
+            blockers.append("Supply --af3-components-cif to build AF3 without a CCD download.")
+        if "base-v1" in bases and not (args.micromamba_archive or shutil.which("micromamba") or
+                                       (cache and (cache / "bootstrap" / MICROMAMBA_ARCHIVE_NAME).is_file()) or
+                                       (bin_dir / "micromamba").is_file()):
+            blockers.append("Supply --micromamba-archive or an installed micromamba for offline base-v1.")
+        for relative in source_paths:
+            directory = REPO_ROOT / relative
+            if not directory.is_dir() or not any(directory.iterdir()):
+                blockers.append(f"Offline install requires initialized source: {relative}")
+    if args.af3_components_cif and not _expand(args.af3_components_cif).is_file():
+        blockers.append("Missing --af3-components-cif file.")
+    if args.micromamba_archive and not _expand(args.micromamba_archive).is_file():
+        blockers.append("Missing --micromamba-archive file.")
+    if (bases or build_v2) and record["preflight"]["install_filesystem"]["device"] != record["preflight"]["cache_filesystem"]["device"]:
+        blockers.append("Install root and writable download cache must be on the same filesystem for uv hardlinks.")
+    if args.preflight:
+        started = time.monotonic()
+        for row, item in zip(inventory, files, strict=True):
+            if row["status"] != "present-unverified" or item[3] is None:
+                continue
+            size, digest = item[3]
+            # Read only: even checksum stamps stay out of the source and user caches.
+            allowed = {digest} if isinstance(digest, str) else digest
+            if _sha256_file(item[2]) not in allowed:
+                row["status"] = "digest-mismatch"
+                blockers.append(f"{item[0]}:{item[1]} content differs from the pinned release")
+            else:
+                row["status"] = "verified"
+        blockers.extend(f"Unconfigured site dependency: {name}" for name in record["preflight"]["site_not_installed"])
+        blockers.extend(f"Missing site input: {name}: {asset['missing']}" for name, asset in external_assets.items()
+                        if asset["status"] != "configured")
+        record.update(status="preflight-blocked" if blockers else "preflight-checked",
+                      blockers=blockers, local_verify_seconds=time.monotonic() - started,
+                      downloaded_bytes=0, package_resolution_executed=False)
+        print(json.dumps(record, indent=2, sort_keys=True))
+        return 1 if blockers else 0
+    if blockers:
+        sites = record["preflight"]["site_not_installed"]
+        if sites:
+            blockers.append("Unprovisioned site components: " + ", ".join(sites))
+        raise SystemExit("\n".join(blockers))
     if record["command_requirements"] and record["command_requirements"]["unresolved"]:
         raise SystemExit("\n".join(record["command_requirements"]["unresolved"]))
     if record["command_requirements"]:
@@ -4385,6 +4528,10 @@ def _install_layered_host(
         raise SystemExit("Layered host cannot provision selected site dependencies: " + "; ".join(
             f"{name}: {site[name]['guidance']}" for name in missing_site
         ))
+    print(f"Preflight: {len(wheels['archives'])} matching local wheel archives; "
+          f"unresolved package download bytes: unknown. Download cache: {cache or root}; "
+          f"{record['preflight']['cache_filesystem']['available_bytes']} bytes available. "
+          "Use --preflight for per-file and per-lock details.", flush=True)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     record_path = root / "assets/layered-host-install.json"
     with (root / ".layered-host-install.lock").open("a") as lock:
@@ -4393,7 +4540,18 @@ def _install_layered_host(
         except BlockingIOError as exc:
             raise SystemExit(f"Another layered-host installation owns {root}.") from exc
         try:
-            record.update(status="installing")
+            os.environ["GH_ASSET_VALIDATION_CACHE"] = str((cache or root) / "cache/validation")
+            if args.offline:
+                os.environ.update(UV_OFFLINE="1", UV_PYTHON_DOWNLOADS="never", HF_HUB_OFFLINE="1",
+                                  PIP_NO_INDEX="1", GIT_ALLOW_PROTOCOL="file")
+            wheel_args.extend(qualified_setup.wheel_links(wheels["archives"], cache or root))
+            verification_start = time.monotonic()
+            if not args.skip_assets:
+                qualified_setup.verify_local_models(
+                    (item for item in files if item[0] not in {"alphafold3", "opendde-v2"} or
+                     (item[0] == "alphafold3" and not missing_af3) or (item[0] == "opendde-v2" and build_v2)),
+                    external_hub=hf_source is not None or args.offline)
+            record.update(status="installing", local_verify_seconds=time.monotonic() - verification_start)
             _write_json(record_path, record)
             if bases and not (REPO_ROOT / ".git").exists():
                 _prepare_source_archive(dry_run=False)
@@ -4405,37 +4563,80 @@ def _install_layered_host(
                 _apply_vendor_patches(dry_run=False, selected_paths=source_paths)
             env_specs = env_setup._load_env_yaml(REPO_ROOT / "config/third_party_envs.yaml", resolve=False)
             specs = {spec["name"]: spec for spec in env_specs["layered_envs"]}
+            install_start = time.monotonic()
+            if bases or build_v2:
+                uv_bin = layered_runtime.ensure_uv(bin_dir)
+                record["uv_bin"] = str(uv_bin)
+            if build_v2:
+                if not args.setup_host_envs:
+                    raise SystemExit("Managed OpenDDE v2 requires --setup-host-envs.")
+                record["opendde_v2"] = qualified_setup.install_opendde_v2(root, uv_bin, uv_cache, wheel_args)
             if bases:
                 if not args.setup_host_envs:
                     if args.force or not all(Path(path).is_file() for path in
                                               (*base_manifests.values(), *layer_manifests.values())):
                         raise SystemExit("--no-setup-host-envs requires existing base and layer manifests without --force.")
-                uv_bin = layered_runtime.ensure_uv(root / ".bin")
-                record["uv_bin"] = str(uv_bin)
-                context = {"root_prefix": root, "bin_dir": root / ".bin", "clone_root": root / "repos",
+                context = {"root_prefix": root, "bin_dir": bin_dir, "clone_root": root / "repos",
                            "substitutions": {"ROOT_PREFIX": str(root), "REPO_ROOT": str(REPO_ROOT)}}
                 build_specs, _ = env_setup._uv_build_specs([specs[name] for name in (*bases, *tools)], context)
                 for base in bases:
-                    options = build_specs[base]["options"] | {"uv_bin": uv_bin, "uv_cache_dir": uv_cache}
+                    options = build_specs[base]["options"] | {"uv_bin": uv_bin, "uv_cache_dir": uv_cache, "extra_uv_args": wheel_args}
+                    options["local_wheels"] = {
+                        item["pin"]: ((cache or root) / "locked-wheels" / item["sha256"] / item["wheel"], item["sha256"])
+                        for item in wheels["archives"] if base in item["bases"]
+                    }
+                    if base == "base-v2" and "base-v1" in bases:
+                        # The parent CLI is base-v1. Never rebuild a prepared
+                        # numerical base just to add a second copy of the CLI.
+                        previous = Path(base_manifests[base])
+                        if previous.exists():
+                            host_build = json.loads(previous.read_text())["host_build"]
+                            if host_build.get("astrolabe_editable") is None:
+                                options["install_astrolabe"] = False
                     if base == "base-v1":
+                        if args.micromamba_archive:
+                            options["micromamba_bin"] = qualified_setup.local_micromamba(
+                                _expand(args.micromamba_archive), bin_dir, MICROMAMBA_ARCHIVE_SHA256)
+                        elif args.offline and (bin_dir / "micromamba").is_file():
+                            options["micromamba_bin"] = bin_dir / "micromamba"
+                        elif cache and not shutil.which("micromamba"):
+                            archive = cache / "bootstrap" / MICROMAMBA_ARCHIVE_NAME
+                            if args.offline and not archive.is_file():
+                                raise SystemExit(f"Missing local bootstrap archive {archive}")
+                            _download_url(MICROMAMBA_URL, archive, minimum_size=5_000_000,
+                                          expected_sha256=MICROMAMBA_ARCHIVE_SHA256, dry_run=False)
+                            options["micromamba_bin"] = qualified_setup.local_micromamba(
+                                archive, bin_dir, MICROMAMBA_ARCHIVE_SHA256)
+                        options["mamba_offline"] = args.offline
+                        if cache:
+                            options["mamba_root"] = cache / "mamba"
                         options["install_rpxdock"] = "rpxdock" in managed
                         if "pyrosetta" in managed:
-                            options["pyrosetta_wheel"] = _stage_pyrosetta_wheel_cache(
-                                root=root, build_cache=root / "cache/layered-build",
-                                wheel=args.pyrosetta_wheel or os.environ.get("GH_PYROSETTA_WHEEL"), dry_run=False,
-                            )
+                            options["pyrosetta_wheel"] = (_validate_pyrosetta_wheel(_expand(pyro_wheel))
+                                if pyro_wheel else _stage_pyrosetta_wheel_cache(
+                                    root=root, build_cache=build_cache, wheel=None, dry_run=False))
                     overlay_layers.build_host_base_runtime(base, repo_root=REPO_ROOT, force=args.force, **options)
                 for tool, spec in tools.items():
-                    options = build_specs[tool]["options"] | {"uv_bin": uv_bin, "uv_cache_dir": uv_cache}
+                    options = build_specs[tool]["options"] | {"uv_bin": uv_bin, "uv_cache_dir": uv_cache, "extra_uv_args": wheel_args}
+                    if tool == "alphafold3" and args.af3_components_cif:
+                        options["af3_components_cif"] = _expand(args.af3_components_cif)
                     overlay_layers.build_catalog_host_thin_layer(
                         tool, repo_root=REPO_ROOT, base_prefix=root / "bases" / spec["assigned_base"],
                         layer_prefix=root / "envs" / tool, force=args.force, **options,
                     )
             python = root / "bases" / bases[0] / "bin/python" if bases else Path(sys.executable).absolute()
-            runtime_env, extra_exports = _prepare_layered_host_assets(
-                args, root=root, selected=managed, python=python, tools=tools, af3_weights=af3_weights,
-                selection=selection or {}, provided=provided,
-            )
+            record["environment_install_seconds"] = time.monotonic() - install_start
+            asset_start = time.monotonic()
+            with qualified_setup.shared_asset_lock(cache):
+                runtime_env, extra_exports = _prepare_layered_host_assets(
+                    args, root=root, selected=managed, python=python, tools=tools, af3_weights=af3_weights,
+                    selection=selection or {}, provided=provided,
+                )
+            record["asset_prepare_verify_seconds"] = time.monotonic() - asset_start
+            if build_v2 and "opendde" not in tools:
+                executable = record["opendde_v2"]["python"]
+                runtime_env.update(GH_OPENDDE_PYTHON=executable, OPENDDE_ROOT_DIR=str(v2_data))
+                extra_exports.update({"subprocess_envs.opendde.python_bin": executable, "weight_path.opendde": str(v2_data)})
             if not args.skip_import_smoke:
                 _smoke_layered_host(root, bases, tools, consolidated, runtime_env)
             record.update(
@@ -4443,6 +4644,8 @@ def _install_layered_host(
                 source_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip(),
             )
             _publish_layered_host(root, bases, tools, specs, python, runtime_env, extra_exports, args, record)
+            if bases:
+                record["entry"] = qualified_setup.publish_root_entry(root, REPO_ROOT, python)
             incomplete_external = any(
                 asset["status"] != "configured" for asset in external_assets.values()
             )
@@ -4462,18 +4665,20 @@ def _install_layered_host(
     return 0
 
 
-def _prepare_layered_host_assets(args, *, root, selected, python, tools, af3_weights, selection, provided):
+def _prepare_layered_host_assets(args, *, root, selected, python, tools, af3_weights, selection, provided,
+                                 inventory_only=False):
     def path(option, env_key, default):
         return _expand_arg_or_env(getattr(args, option) or provided.get(env_key), env_key)[0] or default
 
-    assets = root / "assets"
+    cache_base = _expand(args.download_cache) if args.download_cache else root
+    assets = cache_base / "assets"
     af2 = _normalize_af2_data_dir(str(path("af2_params", "GH_WEIGHT_AF2", assets / "alphafold2")))
     ligand = path("ligandmpnn_params", "GH_WEIGHT_LIGANDMPNN", assets / "ligandmpnn")
     protenix = path("protenix_assets", "PROTENIX_ROOT_DIR", assets / "protenix")
     boltz = path("boltz_cache", "GH_WEIGHT_BOLTZ", assets / "boltz")
     chai = path("chai_cache", "CHAI_DOWNLOADS_DIR", assets / "chai1")
-    torch = path("torch_cache", "TORCH_HOME", root / "cache/torch")
-    hf = path("hf_cache", "HF_HOME", root / "cache/huggingface")
+    torch = path("torch_cache", "TORCH_HOME", cache_base / "cache/torch")
+    hf = path("hf_cache", "HF_HOME", cache_base / "cache/huggingface")
     rhofold = path("rhofold_assets", "GH_RHOFOLD_CHECKPOINT", assets / "rhofold/checkpoint.pt")
     if rhofold.is_dir() or rhofold.suffix not in {".pt", ".pth", ".ckpt"}:
         rhofold /= "checkpoint.pt"
@@ -4517,6 +4722,9 @@ def _prepare_layered_host_assets(args, *, root, selected, python, tools, af3_wei
     if "alphafold3" in tools:
         runtime["ASTROLABE_AF3_PYTHON"] = str(root / "envs/alphafold3/bin/python")
         runtime["XLA_FLAGS"] = "--xla_gpu_enable_triton_gemm=false"
+    if "esmfold2" in tools:
+        runtime["GH_ESMFOLD2_PYTHON"] = str(root / "envs/esmfold2/bin/python")
+        runtime["GH_ESMFOLD2_ESM_REPO"] = str(REPO_ROOT / "vendor/biohub_esm")
     if "protenix" in selected:
         for relative, key in PROTENIX_ENV_BY_REL_PATH.items():
             runtime[key] = str(_protenix_asset_path(protenix, relative, protenix_paths))
@@ -4526,7 +4734,7 @@ def _prepare_layered_host_assets(args, *, root, selected, python, tools, af3_wei
             runtime[key] = str(hf_runtime_snapshot_path(hf, name))
     if "esmfold2" in selected:
         runtime["ESMCFOLD_CCD_PATH"] = str(hf_runtime_snapshot_path(hf, "esmfold2-ccd") / "ccd.pkl")
-    if not args.skip_assets:
+    if inventory_only or not args.skip_assets:
         markers = _asset_markers(
             af3_weights=af3_weights, af2_data_dir=af2, ligandmpnn_dir=ligand, protenix_dir=protenix,
             protenix_env_paths=protenix_paths, boltz_cache=boltz, chai_cache=chai, torch_cache=torch,
@@ -4537,8 +4745,13 @@ def _prepare_layered_host_assets(args, *, root, selected, python, tools, af3_wei
             haddock3_bin=None, autodock_gpu=None, autogrid4_bin=None, ananas_bin=None,
             protenix_asset_rel_paths=protenix_files, opendde_asset_rel_paths=opendde_files,
         )
+        if inventory_only:
+            return {
+                name: [{"path": str(marker), "present": _marker_ready(marker)} for marker in markers.get(name, [])]
+                for name in sorted(selected)
+            }
         _preflight_hf_credentials(
-            selected=selected, markers=markers, hf_cache=hf, download_assets=True, dry_run=False,
+            selected=selected, markers=markers, hf_cache=hf, download_assets=not (args.hf_source_cache or args.offline), dry_run=False,
         )
         _download_public_assets(
             root=root, af2_data_dir=af2, ligandmpnn_dir=ligand, protenix_dir=protenix,
@@ -4602,7 +4815,10 @@ def _smoke_layered_host(root, bases, tools, consolidated, runtime_env):
     env = ["env", "-u", "PYTHONPATH", "-u", "PYTHONHOME", "CUDA_VISIBLE_DEVICES=", "JAX_PLATFORMS=cpu"]
     env.extend(f"{key}={value}" for key, value in runtime_env.items() if key != "PYTHONPATH")
     for base in bases:
-        modules = {"astrolabe", "numpy", "torch"}
+        modules = {"numpy", "torch"}
+        manifest = json.loads((root / "bases" / base / "base-manifest.json").read_text())
+        if base == bases[0] or manifest.get("host_build", {}).get("astrolabe_editable"):
+            modules.add("astrolabe")
         if base == "base-v1":
             modules.update({module for name in consolidated for module in SOFTWARE_IMPORT_SMOKE_MODULES.get(name, ())})
             modules.add("jax")
@@ -4662,6 +4878,8 @@ def _publish_layered_host(root, bases, tools, specs, python, runtime_env, extra_
         "profiles": [{"command": command.split(), "backend": "native", "python": str(python), "env": runtime_env}
                      for command in ("run", "env", "doctor", "config", "refold", "design", "posthoc", "paper")],
     }
+    if "alphafold3" in tools:
+        profile["af3_install_scope"] = af3_install_scope()
     content = OmegaConf.create(mapping)
     output = root / "config/env"
     _write_text_atomic(output / "env_local.yaml", "# @package _global_\n\n" + OmegaConf.to_yaml(content))
@@ -4730,6 +4948,7 @@ def _install_native_protein(args: argparse.Namespace, selected: tuple[str, ...])
     record = {
         "schema_version": 1, "backend": "native", "status": "installing",
         "operation": "configure" if reuse_environment else "install",
+        "af3_install_scope": af3_install_scope(),
         "software": list(selected), "python": str(python), "source": str(REPO_ROOT),
         "spec": str(spec), "environment": runtime_env,
         "invocation": sys.argv, "inference_executed": False,
@@ -4792,6 +5011,7 @@ def _install_native_protein(args: argparse.Namespace, selected: tuple[str, ...])
             )
             _run([str(python), "-c", code], cwd=REPO_ROOT, dry_run=args.dry_run)
         profile = {
+            "af3_install_scope": af3_install_scope(),
             "version": 1,
             "profiles": [{"command": [command], "backend": "native", "python": str(python),
                           "env": runtime_env}
@@ -4978,8 +5198,8 @@ def _run_doctor(args: argparse.Namespace, runner: Path) -> None:
             "import sys; "
             "sys.path.insert(0, '/opt/Astrolabe'); "
             "from astrolabe.cli.main import main; "
-            "main(['env','doctor','--task',%r,'--env','config/env_container.yaml','--resolve','--python-deps'])"
-            % args.doctor_task
+            "sys.exit(main(['env','doctor','--task',%r,'--env',%r,'--resolve','--python-deps']))"
+            % (args.doctor_task, f"{args.container_repo_root}/config/env_container.yaml")
         ),
     ]
     if args.srun:
@@ -5084,6 +5304,17 @@ def build_parser() -> argparse.ArgumentParser:
             "official quarterly wheel with resume and SHA256 validation."
         ),
     )
+    p.add_argument("--cli-revision", help="Local source commit for pose-free-cli.")
+    p.add_argument("--prepare-base", choices=["base-v2", "pose-free-cli", "opendde-v2-deps", "esmfold2-release-deps"], help="Install only the locked compute base.")
+    p.add_argument("--download-budget-bytes", type=int, help="Cumulative authorized package payload bytes for --prepare-base.")
+    p.add_argument("--download-cache", help="Dedicated layered-host download cache (shared across installation roots).")
+    p.add_argument("--hf-source-cache", help="Read-only Hugging Face cache with exact pinned snapshots.")
+    p.add_argument("--preflight", action="store_true", help="Layered host: inspect local files and blockers, without installation.")
+    p.add_argument("--offline", action="store_true", help="No network for supported layered host installation.")
+    p.add_argument("--micromamba-archive", help="Read-only official pinned micromamba tar.bz2.")
+    p.add_argument("--pip-source-cache", action="append", default=[], help="Read-only pip HTTP cache for hash-locked wheels.")
+    p.add_argument("--wheelhouse", help="Local wheel directory for the layered-host resolver.")
+    p.add_argument("--opendde-v2-assets", help="Licensed OpenDDE 2.0.0 general-purpose data directory.")
     p.add_argument("--runner", default=None, help="Runner path, default: <root>/tools/gh_<profile>_container_python.py.")
     p.add_argument("--site-profile", default=None, help="Site profile JSON path, default: <root>/sites/<profile>.json.")
     p.add_argument(
@@ -5155,7 +5386,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--runner-backend",
-        choices=("apptainer", "docker-apptainer", "native", "layered-host"),
+        choices=("apptainer", "docker-apptainer", "native", "layered-host", "cached-host"),
         default="apptainer",
         help=(
             "Generated runner backend. 'docker-apptainer' runs Apptainer inside "
@@ -5438,10 +5669,33 @@ def main(argv: list[str] | None = None) -> int:
     if args.list_software or args.list_software_json:
         print_catalog(as_json=bool(args.list_software_json))
         return 0
+    if args.cli_revision and args.prepare_base != "pose-free-cli":
+        raise SystemExit("--cli-revision requires --prepare-base pose-free-cli.")
+    if args.download_budget_bytes is not None and args.download_budget_bytes < 0:
+        raise SystemExit("--download-budget-bytes cannot be negative.")
+    if args.runner_backend == "cached-host":
+        from installation.qualified_setup import install_cached
+        permitted = {
+            "--runner-backend", "--software", "--root", "--sif", "--apptainer-bin", "--af3-weights",
+            "--opendde-v2-assets", "--hf-source-cache", "--download-cache", "--pip-source-cache",
+            "--wheelhouse", "--offline", "--download-budget-bytes", "--extra-bind", "--no-activate-checkout",
+            "--accept-license", "--preflight", "--json", "--dry-run", "--plan",
+        }
+        unsupported = [arg.partition("=")[0] for arg in source_argv
+                       if arg.startswith("--") and arg.partition("=")[0] not in permitted]
+        if unsupported:
+            raise SystemExit(f"Unsupported cached-host option: {unsupported[0]}")
+        try:
+            selection = resolve_software(args.software or ("alphafold3,esmfold2,opendde-v2",))
+            return install_cached(args, REPO_ROOT, selection, OPENDDE_ASSETS)
+        except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(str(exc)) from exc
     overlays = [_expand(item) for item in args.overlay_layer]
     if overlays and args.runner_backend != "apptainer":
         raise SystemExit("Overlay layers require --runner-backend apptainer.")
     layered = args.runner_backend == "layered-host"
+    if not layered and any((args.prepare_base, args.download_budget_bytes is not None, args.preflight, args.offline, args.micromamba_archive, args.pip_source_cache, args.download_cache, args.hf_source_cache, args.wheelhouse, args.opendde_v2_assets)):
+        raise SystemExit("Shared host caches and v2 installation require --runner-backend layered-host.")
     if layered:
         _validate_layered_flags(args)
     elif args.profile == "layered-all":
@@ -5449,7 +5703,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.json or args.skip_assets:
         raise SystemExit("--json and --skip-assets on scripts/install.py require --runner-backend layered-host.")
     if args.activate_checkout is None:
-        args.activate_checkout = layered
+        args.activate_checkout = layered and not (args.download_cache or args.opendde_v2_assets or args.offline)
     args.task_requirements = None
     selection = None
     runner_commands: dict[str, str] = {}
@@ -5587,7 +5841,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.runner_backend == "native":
         return _install_native_protein(args, selected_software)
     if layered:
-        return _install_layered_host(args, selected_software, selection=selection, argv=source_argv)
+        try:
+            return _install_layered_host(args, selected_software, selection=selection, argv=source_argv)
+        except ModuleNotFoundError as exc:
+            raise SystemExit(f"Missing layered-host setup dependency {exc.name} in {sys.executable}. "
+                             "Use an installed Astrolabe CLI environment (or set ASTROLABE_PY for scripts/astrolabe).") from exc
+        except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(str(exc)) from exc
     args.partial_runtime = from_config or bool(args.software) or bool(args.from_sif)
     command_deps = (selection or {}).get("command_requirements")
     unresolved_command_inputs = command_deps["unresolved"] if command_deps else []
@@ -5596,7 +5856,9 @@ def main(argv: list[str] | None = None) -> int:
     if from_config and args.doctor_task:
         raise SystemExit("The effective run configuration already selects the final doctor checks; omit --doctor-task.")
     if not from_config and not args.doctor_task:
-        if args.partial_runtime:
+        if args.skip_build and args.runner_backend == "apptainer" and set(selected_software) == {"alphafold3"}:
+            args.doctor_task = "af3_explicit_core"
+        elif args.partial_runtime:
             args.skip_doctor = True  # The selected import/tool probes still run.
         else:
             args.doctor_task = "container_smoke"
@@ -6100,6 +6362,8 @@ def main(argv: list[str] | None = None) -> int:
     af3_required = "alphafold3" in selected_set and not args.allow_missing_af3
     if af3_weights is None and af3_required:
         raise SystemExit("--af3-weights is required unless --allow-missing-af3 is set.")
+    image_setup_started = time.monotonic()
+    image_checks_seconds = 0.0
     prebuilt_container_identity = None
     if args.skip_build and runner_needed and not args.dry_run:
         _require_path(sif, label="prebuilt SIF")
@@ -6108,6 +6372,11 @@ def main(argv: list[str] | None = None) -> int:
             build_features=None,
             require_build_metadata=True,
         )
+        if set(selected_software) == {"alphafold3"} and af3_weights is not None:
+            from installation.qualified_setup import AF3_ORIGINAL
+            validate_file(af3_weights / "af3.bin", minimum_size=AF3_ORIGINAL[0],
+                          expected_sha256=AF3_ORIGINAL[1], use_adjacent_stamp=False)
+        image_checks_seconds = time.monotonic() - image_setup_started
         metadata = json.loads(Path(str(sif) + ".build.json").read_text())
         if args.partial_runtime and metadata["build_contract"].get("partial_runtime"):
             missing = set(args.image_software) - set(prebuilt_container_identity["build_features"])
@@ -7481,6 +7750,7 @@ def main(argv: list[str] | None = None) -> int:
             opendde_asset_rel_paths=opendde_asset_rel_paths,
         )
 
+    import_checks_started = time.monotonic()
     if not args.skip_import_smoke:
         _run_import_smoke(
             args,
@@ -7520,6 +7790,20 @@ def main(argv: list[str] | None = None) -> int:
         opendde_asset_rel_paths=opendde_asset_rel_paths,
     )
 
+    if (args.skip_build and args.runner_backend == "apptainer" and not overlays and not env_prepends
+            and args.partial_runtime and set(selected_software) == {"alphafold3"}
+            and not args.dry_run and container_identity is not None and not args.no_nv
+            and not args.skip_doctor and not args.skip_import_smoke):
+        from installation.qualified_setup import publish_cached_af3_entry
+        image_checks_seconds += time.monotonic() - import_checks_started
+        entry = publish_cached_af3_entry(root, REPO_ROOT, site_profile, container_identity)
+        _write_json(root / "assets/cached-af3-install.json", {
+            "method": "prebuilt-image", "image": container_identity, "entry": str(entry),
+            "af3_install_scope": af3_install_scope(), "validation_seconds": image_checks_seconds,
+            "other_setup_seconds": time.monotonic() - image_setup_started - image_checks_seconds,
+            "image_download_bytes": 0, "model_download_bytes": 0, "inference_executed": False,
+        })
+        print(f"Installed AF3 image entry: {entry}")
     _clean_dedicated_bootstrap_cache(root, dry_run=args.dry_run)
     if not args.dry_run:
         _ensure_runtime_cache(root)

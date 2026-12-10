@@ -250,6 +250,8 @@ def _download_url_unlocked(
     minimum_size: int = 1,
     expected_sha256: str | None = None,
     attempts: int = 3,
+    exact_size: int | None = None,
+    transfer_receipt: dict | None = None,
     timeout_seconds: float = 30.0,
 ) -> Path:
     """Download atomically while retaining ``.part`` bytes for a later retry."""
@@ -298,6 +300,7 @@ def _download_url_unlocked(
         )
         request = urllib.request.Request(url, headers=headers)
         try:
+            request_started = time.monotonic()
             with urllib.request.urlopen(request, timeout=timeout_seconds) as response:  # noqa: S310
                 status = _response_status(response)
                 append = bool(offset and status == 206)
@@ -332,6 +335,11 @@ def _download_url_unlocked(
                             "HTTP Content-Length disagrees with Content-Range: "
                             f"length={content_length}, Content-Range={content_range!r}"
                         )
+                if exact_size is not None:
+                    if offset and not append:
+                        raise RuntimeError("Server refused resume; retained partial package without restarting")
+                    if expected_received != exact_size - offset:
+                        raise RuntimeError(f"Response length {expected_received} differs from locked remainder {exact_size-offset}")
                 mode = "ab" if append else "wb"
                 transfer = "resume" if append else ("restart" if offset else "fresh")
                 print(
@@ -340,8 +348,20 @@ def _download_url_unlocked(
                 )
                 starting_size = offset if append else 0
                 with part.open(mode) as handle:
-                    shutil.copyfileobj(response, handle, length=8 * 1024 * 1024)
+                    if exact_size is None:
+                        shutil.copyfileobj(response, handle, length=8 * 1024 * 1024)
+                    else:
+                        remaining = exact_size - starting_size
+                        while remaining:
+                            data = response.read(min(remaining, 8 * 1024 * 1024))
+                            if not data:
+                                break
+                            handle.write(data)
+                            remaining -= len(data)
             received = part.stat().st_size - starting_size
+            if transfer_receipt is not None:
+                transfer_receipt["http_seconds"] = time.monotonic() - request_started
+                transfer_receipt["payload_bytes"] = received
             if expected_received is not None and received != expected_received:
                 last_error = RuntimeError(
                     "HTTP response body is incomplete; retained partial file: "
@@ -456,9 +476,15 @@ def download_url(
     expected_sha256: str | None = None,
     dry_run: bool = False,
     attempts: int | None = None,
+    exact_size: int | None = None,
+    transfer_receipt: dict | None = None,
     timeout_seconds: float = 30.0,
 ) -> Path:
     """Download with a per-target process lock and resumable atomic writes."""
+    if exact_size is not None:
+        if exact_size < minimum_size or expected_sha256 is None:
+            raise ValueError("A bounded package needs a valid exact size and expected SHA256")
+        minimum_size = exact_size
     dst = Path(destination)
     if dry_run:
         # Full validation can write a checksum stamp next to an existing asset.
@@ -492,4 +518,6 @@ def download_url(
             expected_sha256=expected_sha256,
             attempts=attempts,
             timeout_seconds=timeout_seconds,
+            exact_size=exact_size,
+            transfer_receipt=transfer_receipt,
         )

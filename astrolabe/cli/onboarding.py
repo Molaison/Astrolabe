@@ -91,7 +91,7 @@ PROFILES = MappingProxyType(
         ),
         "all": InstallProfile(
             "all",
-            "Every software ID in the installed catalog, with all preconditions.",
+            "Full catalog scope except opt-in Rosetta/PyRosetta; site and license checks still apply.",
             resolve_software(("all",)),
         ),
         "layered-all": InstallProfile(
@@ -300,7 +300,9 @@ def plan_payload(plan: InstallPlan) -> dict[str, object]:
         }
         for spec in plan.software
     ]
+    from astrolabe.config.software_catalog import af3_install_scope
     return {
+        **({"af3_install_scope": af3_install_scope()} if "alphafold3" in plan.profile.software_ids else {}),
         "schema_version": 1,
         "dry_run": plan.dry_run,
         "profile": {
@@ -707,6 +709,18 @@ def absolute_bind_source(bind: str) -> str:
 
 def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
     values: list[str] = []
+    for path in getattr(namespace, "pip_source_cache", ()):
+        values.extend(("--pip-source-cache", str(_resolved_path(path))))
+    if getattr(namespace, "cli_revision", None):
+        values.extend(("--cli-revision", namespace.cli_revision))
+    if getattr(namespace, "prepare_base", None):
+        values.extend(("--prepare-base", namespace.prepare_base))
+    if getattr(namespace, "download_budget_bytes", None) is not None:
+        values.extend(("--download-budget-bytes", str(namespace.download_budget_bytes)))
+    if getattr(namespace, "preflight", False):
+        values.append("--preflight")
+    if getattr(namespace, "offline", False):
+        values.append("--offline")
     host_envs = getattr(namespace, "setup_host_envs", None)
     if host_envs is not None:
         values.append("--setup-host-envs" if host_envs else "--no-setup-host-envs")
@@ -750,6 +764,13 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
             values.extend([flag, str(value)])
     # The software route starts the installer in the checkout.
     for flag, attribute in (
+        ("--download-cache", "download_cache"),
+        ("--hf-source-cache", "hf_source_cache"),
+        ("--opendde-v2-assets", "opendde_v2_assets"),
+        ("--wheelhouse", "wheelhouse"),
+        ("--pyrosetta-wheel", "pyrosetta_wheel"),
+        ("--micromamba-archive", "micromamba_archive"),
+        ("--af3-components-cif", "af3_components_cif"),
         ("--protenix-assets", "protenix_assets"),
         ("--nupack-site-packages", "nupack_site_packages"),
         ("--rf3-python", "rf3_python"),
@@ -775,9 +796,16 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
 def _cmd_setup(namespace: argparse.Namespace) -> int:
     backend = namespace.runner_backend or "apptainer"
     preview = namespace.dry_run or namespace.json or namespace.plan
+    if backend not in ("layered-host", "cached-host") and any(getattr(namespace, key, None) for key in (
+        "download_cache", "hf_source_cache", "opendde_v2_assets", "wheelhouse", "pip_source_cache",
+        "offline", "preflight", "micromamba_archive", "af3_components_cif", "prepare_base", "download_budget_bytes", "cli_revision",
+    )):
+        raise OnboardingError("Host cache, offline and batch preflight options require --runner-backend layered-host.")
     if namespace.overlay_layer and backend != "apptainer":
         raise OnboardingError("Overlay layers require --runner-backend apptainer.")
-    if backend == "layered-host":
+    if backend in ("layered-host", "cached-host"):
+        if backend == "cached-host" and (namespace.command is not None or namespace.prepare_base):
+            raise OnboardingError("cached-host accepts an explicit software selection; use layered-host for dependency preparation.")
         installer = Path(__file__).resolve().parents[2] / "scripts" / "install.py"
         if not installer.is_file():
             raise OnboardingError("layered-host requires the Astrolabe source checkout.")
@@ -788,7 +816,7 @@ def _cmd_setup(namespace: argparse.Namespace) -> int:
         argv = [sys.executable, "-B", str(installer), "--root", namespace.root, *_backend_installer_args(namespace)]
         if namespace.command is None:
             values = namespace.software or (PROFILES[namespace.profile].software_ids if namespace.profile in ("af3", "rna")
-                                            else (namespace.profile or "protein",))
+                                            else (namespace.profile or ("alphafold3,esmfold2,opendde-v2" if backend == "cached-host" else "protein"),))
             for value in values:
                 argv.extend(("--software", value))
         if namespace.af3_weights:
@@ -981,6 +1009,19 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     setup_parser.add_argument("--fakeroot", action="store_true")
     setup_parser.add_argument("--skip-build", action="store_true")
+    setup_parser.add_argument("--cli-revision", help="Local Astrolabe source commit to package for pose-free-cli (default HEAD).")
+    setup_parser.add_argument("--prepare-base", choices=["base-v2", "pose-free-cli", "opendde-v2-deps", "esmfold2-release-deps"], help="Install only the selected locked compute base, without model software, weights or vendor sources.")
+    setup_parser.add_argument("--download-budget-bytes", type=int, help="Cumulative payload ceiling in this dedicated archive cache; used with --prepare-base.")
+    setup_parser.add_argument("--download-cache", help="Dedicated persistent layered-host dependency and asset cache.")
+    setup_parser.add_argument("--hf-source-cache", help="Read-only HF_HOME containing exact pinned Hub snapshots.")
+    setup_parser.add_argument("--preflight", action="store_true", help="Check local model content and report the entire selection without installing.")
+    setup_parser.add_argument("--offline", action="store_true", help="Layered host: require local dependencies and sources.")
+    setup_parser.add_argument("--micromamba-archive", help="Local official pinned micromamba tar.bz2.")
+    setup_parser.add_argument("--af3-components-cif", help="Site AF3 CCD input, uncompressed components.cif.")
+    setup_parser.add_argument("--pip-source-cache", action="append", default=[], help="Read-only pip cache with http-v2 wheel bodies; verify against the base locks.")
+    setup_parser.add_argument("--pyrosetta-wheel", help="Read-only approved PyRosetta wheel; does not accept its license.")
+    setup_parser.add_argument("--wheelhouse", help="Local wheel directory for the native package resolver.")
+    setup_parser.add_argument("--opendde-v2-assets", help="Local licensed 2.0.0 data root (common/ and checkpoint/opendde_v2.pt).")
     setup_parser.add_argument("--skip-assets", action="store_true", help="Build layered-host dependencies without model assets.")
     setup_parser.add_argument("--allow-missing-af3", action="store_true", help="Allow a layered-host AF3 dependency-only setup.")
     setup_parser.add_argument("--skip-import-smoke", action="store_true")
@@ -1014,7 +1055,7 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     setup_parser.add_argument(
         "--runner-backend",
-        choices=("apptainer", "docker-apptainer", "native", "layered-host"),
+        choices=("apptainer", "docker-apptainer", "native", "layered-host", "cached-host"),
         help="Runtime backend; layered-host installs shared bases and selected thin layers without a container.",
     )
     setup_parser.add_argument(
