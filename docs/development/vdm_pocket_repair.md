@@ -97,3 +97,30 @@ labelled geometric controls. `verification/trial/ligand-vdm/01_replay.py` exerci
 the actual Trial with a delayed synthetic source, including parent changes and
 cut/resume; it is neither COMBS nor an RF3 performance measurement. Real TMP15
 and TY3 evidence belongs to the task's recorded run, input and source manifests.
+
+## Pair scan and timing
+
+The mutator's existing optional `scan_workers` setting (integer 1–32) now
+controls both the indexed Designer thread request and the natural-pair scan.
+For `astrolabe design pocket-repair`, use `--scan-workers N`. Omission leaves
+the pair stage serial. The scan partitions first-site choices and returns the
+original iteration order. A single first-site query cannot use all workers.
+Keep BLAS threading and the number of allocated CPU cores in the run record.
+
+`pocket_pair_index` applies conservative distance and rotation bounds before
+the full rigid fit. `pocket_polar_support` indexes donor hydrogens and acceptors
+per parent, checks both directions and delegates numerical ties to the same
+scalar geometry check as the atom report. The cache never supplies a previous
+parent's support edges. The candidate metadata includes `repair_phase_times`,
+`repair_pair_timings`, `repair_preparation_seconds`, `geometry_seconds` and
+`draw_seconds`. Phase counters can overlap. Use a wall-clock measurement for
+end-to-end throughput and the recorded proposal-supply windows for waits.
+The proportion of empty queue observations cannot by itself establish the
+duration for which an Evaluator waited.
+
+The occupancy count ranks pre-existing voxels covered by a proposed geometry.
+Evaluate net volume by recomputing the full grid after the edit, including
+vacated sidechain volume. Report enclosed and boundary-connected volumes
+separately. For a covalent ligand, verify both the recorded bond and its
+coordinate geometry per sample. A retained connection record does not
+guarantee that the predicted coordinates have a plausible bond length.
