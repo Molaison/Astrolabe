@@ -12,6 +12,23 @@ ESMFold2.1 Full / OpenDDE v2 的独立公开第三方运行环境；在不含 Py
 下载模型或 AF3 全量序列库。**全量序列库的下载与完成条件都是 false，预算为 0 B**；
 显式 MSA/模板的旧科学入口没有更改。
 
+### f102：无需预先激活 Python 环境的单命令入口
+
+站点文件 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-qualified-setup-1210/01_cached_site.json`
+保存本机已核实的 6 个绝对位置，不含凭据、许可、安装根或预算。以下是在仓库根执行的正式三模型**预检**：
+
+```bash
+./scripts/astrolabe setup --cached-site "$HOME/scientific-tool-runtimes/verification/astrolabe-qualified-setup-1210/01_cached_site.json" --root "$HOME/scientific-tool-runtimes/verification/astrolabe-qualified-setup-1210/integrated-full" --download-budget-bytes 6442450944 --no-activate-checkout --preflight
+```
+
+实际现场结果：两个许可阻塞、剩余模型**软件**包体 3,247,573 B、模型权重下载 0 B、全量序列库 0 B。
+安装时去掉 `--preflight`；仅在使用方已明确接受原条款时，加
+`--accept-license esmfold2-aup --accept-license opendde-v2-community`。
+此前缀的完整三模型安装和其中两个模型的真实预测尚未验收。站点文件中写入
+`accept_license` 或以命令行给出冲突路径会报错，不创建目标根。
+若只需已验收的 AF3，同一个文件加 `--software alphafold3 --offline` 即可，
+无需这两个其他模型的许可，也无需为模型包预留新下载预算。
+
 ## 现场路径和证据 owner
 
 - `W=/tmp/zpzeng/worktrees/astrolabe-qualified-setup-1210`，证据 `Q=$W/.qualify`；

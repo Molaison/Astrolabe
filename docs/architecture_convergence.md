@@ -111,6 +111,30 @@ also `11_gpu1_acceptance.md` for the rejected IPC batching experiment and
 `10_cache_eligibility.md` for why native trunk caching was not enabled (missing
 dependency identity and different RNG consumption).
 
+**Installation from verified local inputs.** `3bc0a299` and the later
+checkout bootstrap fix separate immutable cached inputs, software package
+downloads, installation, imports and GPU qualification. No full AF3 sequence
+database is downloaded or required. The AF3 image/cache route held inputs
+fixed and delivered 4/4 native structures from each of two independently
+deployed prefixes (0 Å maximum coordinate difference, 16 matching catalogued
+measurements). A new Pose-free CLI prefix measured both the 1AAR ROI distance
+(34.360623 Å) and heavy-atom two-sided area (1466.196776 Å²). `--profile all`
+does not implicitly install PyRosetta; this is not a claim that all 62 selected
+tools or all old Rosetta-dependent science workflows were executed.
+
+New public software payloads totaled **4,206,036,640 B** across all prepared
+components; new model weights **0 B**. For the ESM compute base alone, the
+first prefix took 1,703.93 s (including fetching packages), an offline second
+prefix 5.95 s (0 new bytes). Both native model dependency environments were
+built independently and imported; that does not install or qualify the missing
+model distributions. In the budgeted three-model preflight, the only blockers
+were missing explicit acknowledgements for Biohub AUP and the OpenDDE-v2
+Community License. With those approvals, 3,247,573 B of *distribution wheels*
+remain; full new-prefix ESMFold2.1/OpenDDE v2 inference was not performed.
+[f102 single command, per-prefix receipts and Gate rows](../verification/installation/01_qualified_setup.md).
+A complete bare-shell, offline AF3 cache deployment took 41.44 s at the
+specified fixed SIF; no site license is inferred from that success.
+
 ## Six-package architecture integration (2026-12-10)
 
 Base: local main `ae871673` (already contains the evaluator journal layout fix
