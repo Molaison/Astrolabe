@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import ChainMap
 from contextlib import contextmanager
+from copy import copy
 from typing import Any
 
 from astrolabe.core.folding_input import (
@@ -31,7 +32,11 @@ def request_ccd(user_ccd: str | None):
     from alphafold3.constants import chemical_components
     from alphafold3.cpp import cif_dict
 
-    ccd = chemical_components.Ccd()
+    # AF3 3.0.0 caches Ccd instances, whereas newer versions cache the
+    # pickle inside the constructor. Share only the built-in data: the
+    # request must own its wrapper before assigning a private overlay.
+    cached_builtin = getattr(chemical_components, "cached_ccd", None)
+    ccd = copy(cached_builtin()) if cached_builtin is not None else chemical_components.Ccd()
     if user_ccd is None:
         return ccd
     if not user_ccd:
