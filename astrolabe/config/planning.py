@@ -276,7 +276,9 @@ def _repeat_facts(cfg, repeat):
                               f"The configured root prediction receipt is {_value(cfg.root_prediction_receipt)}; the execution owner validates it before importing the root."))
     facts.append(PlanFact("seqs / types",
                           f"Input sequence statements are {_value(cfg.get('seqs'))}; molecular types are {_value(cfg.get('types'))}."))
-    batch = (cfg.get("mutator") or {}).get("proposal_batch")
+    from astrolabe.config.mutator_config import trajectory_buffer_batch
+
+    batch = trajectory_buffer_batch(cfg)
     settings = ProposalBatchConfig.parse(batch) if batch is not None else None
 
     manager = None

@@ -2,6 +2,20 @@
 
 本回放记录默认同步供给。后续显式开启的后台补货及仪器化时序对照见[普通 Trial CPU 预取](proposal-prefetch.md)。
 
+**普通及可恢复 Trial 的容量开关。** 显式选择批次策略（例如
+`mutator.proposal_batch: {mode: unordered}`）后，`ASTROLABE_PROPOSAL_BUFFER_SIZE=2`
+等价于在该策略内填写 `count: 2`。启动时解析并保存 count，恢复沿用同一配置和供给器。
+若 YAML 也写了 count，两者必须一致；合法范围为 1–256。无批次策略时，未设置或
+设为 1 保留串行 RNG，设为更大值则拒绝，不会自动改用批次种子。分支搜索、
+proposal-only 不消费该多槽开关。进程内显式安装的 Python 自定义回调不能用于恢复。
+
+容量限定一批最多保留几个同父 draw，不决定 `dispatch_count`（可提前准备的评价
+输入槽数）或 `prefetch`（异步跨批补货）。某个 draw 重复或不可行不会获赠补抽。
+每次 refill 在 supply 回执记录 draw_capacity、retained_draws、dispatch_count 和
+parent_batch_blockers；step 回执给出实际领取的位置。readiness 的 invalidations
+记录父标识、失效原因、首个未用 draw、未用数和已提前准备的输入数（有界事件）。
+领取后仍须经过原有评价和接受规则，准备输入不算额外评价。
+
 **修复对象是阶段试进失败后的分数交接，不是抽样或接受规则。** 普通 Mutation Decision 拒绝时，由 `Decisions` 清除待提交编辑，并返回最后接受修订的评价。直接试进阶段时，事务会复制来源 `StandardScores`，以便独立准备试进；`aa91b35` 即使目标评价未通过 gate，也把这份防御性副本返回给下一步。`TrajectoryProposalSupply` 以评价对象身份区分父证据，因而把同一份已接受评价视为已变，每步清池、从新的 step seed 另抽。现在直接试进回退后仍返回原来源证据；试进成功仍由原 owner 更新最后接受修订的评价。接受突变、提交阶段或实际证据变化时，下一步不会从旧批次派发。
 
 `proposal_steps/supply-*.json` 记录准备好的批次；`step-*.json` 记录实际交给 Trial 的一个 draw，不代表 Evaluator 成功或 Decision 已提交。两种回执现在都记录 `parent_evaluation_invocation_ids`，可与 `execution_audit.json` 中的接受、阶段重评估和实际输入对账。没有已观测的来源调用时，列表为空；不把回执当作续跑授权。另将 ProteinMPNN 检查用的 ProDy 间接导入移到 MPNN 分支，纯 MCMC 不再因未选后端的包缺失，在创建供给器时中止。

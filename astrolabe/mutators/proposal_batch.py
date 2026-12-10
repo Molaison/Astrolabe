@@ -31,7 +31,7 @@ from astrolabe.evaluators.scores import (
     OverallScores, PerResidueScores, ResiduePairScores, ScoreArtifacts, Scores,
 )
 from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
-from astrolabe.runtime.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
+from astrolabe.runtime.model_execution import KernelStages, NativeModelClient, capture_native_proposal_requests, kernel_handler
 from astrolabe.core.mutation_budget import (
     current_mutation_count, exceeded_stack_reference_budget, proposal_allocation, stack_reference_constraints,
 )
@@ -113,15 +113,11 @@ def _evaluation_invocation_ids(scores):
     ))
 
 
-def _propose_batch_cpu(request):
+def _prepare_cpu_batch(request):
     if request["protocol"] != _PROTOCOL:
         raise ValueError("unsupported MCMC proposal protocol")
-    if request.get("policy") == "xmix":
-        samples = _sample_xmix(request)
-        return {"request_id": request["request_id"], "alias": request["alias"], "samples": samples}
-    if request.get("policy") == "motifbreaker":
-        return {"request_id": request["request_id"], "alias": request["alias"],
-                "samples": (_place_motifs(request),)}
+    if request.get("policy") in {"xmix", "motifbreaker"}:
+        return request, None
     segments = {}
     for name, kind, sequence, probabilities, scores in request["segments"]:
         segment = Segment(sequence, {}, False, kind)
@@ -130,6 +126,15 @@ def _propose_batch_cpu(request):
             for values in scores:
                 segment.add_scores(values)
         segments[name] = segment
+    return request, segments
+
+
+def _sample_cpu_batch(prepared):
+    request, segments = prepared
+    if request.get("policy") == "xmix":
+        return request, _sample_xmix(request)
+    if request.get("policy") == "motifbreaker":
+        return request, (_place_motifs(request),)
     rng = np.random.default_rng(request["seed"])
     samples = []
     for _ in range(request["count"]):
@@ -139,12 +144,18 @@ def _propose_batch_cpu(request):
             (name, int(position)): str(after)
             for name, (position, _, after, _, _) in mutations[:request["budget"]]
         })
+    return request, samples
+
+
+def _cpu_batch_reply(sampled):
+    request, samples = sampled
     return {"request_id": request["request_id"], "alias": request["alias"], "samples": samples}
 
 
 def mcmc_daemon_factory(settings):
     """Sample with the existing Segment algorithm; consume no coordinator state."""
-    return _cpu_proposal_daemon_handler(settings, _propose_batch_cpu, _PROTOCOL)
+    stages = KernelStages(_prepare_cpu_batch, _sample_cpu_batch, _cpu_batch_reply, resource="cpu")
+    return _cpu_proposal_daemon_handler(settings, stages, _PROTOCOL)
 
 
 def sample_trajectory_proposal(request):
@@ -1842,9 +1853,9 @@ class TrajectoryProposalSupply:
                 **self.readiness,
                 **restored_readiness,
                 **{name: list(restored_readiness.get(name, ()))[:_READINESS_EVENT_LIMIT]
-                   for name in ("evaluator_windows", "handoffs", "preparation_failures")},
+                   for name in ("evaluator_windows", "handoffs", "preparation_failures", "invalidations")},
                 **{f"{name}_omitted": max(0, int(restored_readiness.get(f"{name}_omitted", 0)))
-                   for name in ("evaluator_windows", "handoffs", "preparation_failures")},
+                   for name in ("evaluator_windows", "handoffs", "preparation_failures", "invalidations")},
             }
         if self.prefetch is not None and state is not None:
             if state["pending"] is not None:
@@ -1873,16 +1884,28 @@ class TrajectoryProposalSupply:
         self.scores = current_scores
 
     def invalidate(self, reason="run_failed"):
-        if (self.receipt is not None and self.ready_draws > 0
-                and reason not in {"run_ended", "run_failed"}):
-            with self._slot_lock:
-                self.readiness["discarded_on_parent_change"] += self.ready_draws
+        had_suffix = self.ready_draws > 0
+        self._record_unused_suffix(reason)
         if self.draw_window is not None:
             self.draw_window.invalidate(reason)
         self._stale_unconsumed_slots(reason)
         self._clear_pool()
         if self.prefetch is not None:
             self.prefetch.discard(reason)
+        if had_suffix:
+            self._write_readiness()
+
+    def _record_unused_suffix(self, reason):
+        if self.ready_draws <= 0:
+            return
+        with self._slot_lock:
+            if reason not in {"run_ended", "run_failed"}:
+                self.readiness["discarded_on_parent_change"] += self.ready_draws
+            self._record_readiness_event("invalidations", {
+                "reason": reason, "parent_identity": self.parent_identity,
+                "supply_step": self.receipt["step"], "first_unused_draw": self.next_draw,
+                "unused_draws": self.ready_draws, "prepared_slots": len(self.evaluations),
+            })
 
     def _stale_unconsumed_slots(self, reason):
         for record in tuple(self.slot_records.values()):
@@ -2140,13 +2163,14 @@ class TrajectoryProposalSupply:
                 "diagnostic_event_limit": _READINESS_EVENT_LIMIT,
                 "omitted_diagnostic_events": {
                     name: self.readiness.get(f"{name}_omitted", 0)
-                    for name in ("evaluator_windows", "handoffs", "preparation_failures")
+                    for name in ("evaluator_windows", "handoffs", "preparation_failures", "invalidations")
                 },
             }
             payload = {
                 "metric": metric,
                 "evaluator_windows": self.readiness.get("evaluator_windows", ()),
                 "handoffs": self.readiness.get("handoffs", ()),
+                "invalidations": self.readiness.get("invalidations", ()),
                 "preparation_failures": self.readiness.get("preparation_failures", ()),
             }
             self._publish(self.receipt_dir / "readiness.json", payload)
@@ -2307,9 +2331,8 @@ class TrajectoryProposalSupply:
         if not same_pool:
             refilled = True
             if self.receipt is not None and self.ready_draws:
-                with self._slot_lock:
-                    self.readiness["discarded_on_parent_change"] += self.ready_draws
                 reason = self._pool_invalidation_reason(parent, scores)
+                self._record_unused_suffix(reason)
                 self._stale_unconsumed_slots(reason)
             self._clear_pool()
             contexts = []
@@ -2392,6 +2415,8 @@ class TrajectoryProposalSupply:
                              if self.prefetch is not None and self.cpu_requests else {})
             self._publish(out / f"supply-{step:06d}.json", {
                 **parent_receipt, **self.receipt, **input_digests, "parent_batch_blockers": blockers,
+                "draw_capacity": settings.count, "retained_draws": len(self.receipt["draw_attempts"]),
+                "dispatch_count": settings.dispatch_count,
                 **({"external_input_paths": list(input_files)} if input_files else {}),
             })
         else:

@@ -603,6 +603,13 @@ def run_repeats(
     from astrolabe.runtime.session import resource_session
 
     active_hooks = _resolve_hooks(hooks)
+    from astrolabe.config.mutator_config import trajectory_buffer_batch
+
+    batch = trajectory_buffer_batch(base_cfg)
+    if batch != (base_cfg.get("mutator") or {}).get("proposal_batch"):
+        # Freeze the same canonical value for startup, both trajectory owners,
+        # the saved config and the recovery contract (no per-step env reads).
+        base_cfg = OmegaConf.merge(base_cfg, {"mutator": {"proposal_batch": batch}})
     validate_startup_config(base_cfg, require_inputs=True)
     execution = base_cfg.get("execution") if hasattr(base_cfg, "get") else None
     if OmegaConf.is_config(execution):

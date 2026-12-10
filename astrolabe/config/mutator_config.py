@@ -465,11 +465,49 @@ def ordinary_mutation_mode(mutator):
     return mode
 
 
+def requested_proposal_buffer_size():
+    value = os.environ.get("ASTROLABE_PROPOSAL_BUFFER_SIZE", "").strip()
+    if not value:
+        return None
+    try:
+        capacity = int(value)
+    except ValueError:
+        capacity = 0
+    if capacity < 1:
+        raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE must be a positive integer")
+    return capacity
+
+
+def trajectory_buffer_batch(cfg):
+    """Bind the same-parent draw capacity only for an explicitly selected batch policy.
+
+    A serial mutator consumes trajectory RNG. Never convert it into a seeded
+    batch producer or increase a native batch count to satisfy a queue size.
+    """
+    raw = (cfg.get("mutator") or {}).get("proposal_batch")
+    capacity = requested_proposal_buffer_size()
+    if capacity is None:
+        return raw
+    if raw is None and capacity == 1:
+        return None
+    if cfg.get("search") is not None or cfg.get("proposal_only"):
+        if capacity == 1:
+            return raw
+        raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE requires a scored ordinary trajectory")
+    if not isinstance(raw, Mapping):
+        raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE requires an explicit mutator.proposal_batch policy; "
+                         "will not switch a serial trajectory's RNG or create extra draws")
+    if "count" in raw and (type(raw["count"]) is not int or raw["count"] != capacity):
+        raise ValueError("ASTROLABE_PROPOSAL_BUFFER_SIZE conflicts with proposal_batch.count; "
+                         "will not change the declared number of draws")
+    return {**raw, "count": capacity}
+
+
 def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
                             effective_mutators=None, effective_evaluators=None):
     mutator = cfg.get("mutator") or {}
     ordinary_mutation_mode(mutator)
-    raw = mutator.get("proposal_batch") if isinstance(mutator, Mapping) else None
+    raw = trajectory_buffer_batch(cfg)
     batch = None if raw is None else ProposalBatchConfig.parse(raw)
     for alias, options in (effective_mutators or {}).items():
         mutator_sequence_visibility(options, alias=alias)

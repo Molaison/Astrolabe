@@ -34,6 +34,10 @@ class _ReportedTaskExited(ValueError):
     """The driver reported a task that exited before Linux could attest it."""
 
 
+_MAX_SNAPSHOT_ATTEMPTS = 8
+_SNAPSHOT_RETRY_BACKOFF_SECONDS = 0.05
+
+
 def _validate_identity(proof, pid, reported_id):
     """Check retained proof shape and relationships, including namespace IDs."""
     if proof["reported_id"] != reported_id or proof["reread_verified"] is not True:
@@ -176,14 +180,20 @@ class NvidiaSMISampler:
 
     def __call__(self):
         deadline = time.monotonic() + 2 * self.timeout
-        try:
-            return self._sample(deadline)
-        except _ReportedTaskExited:
-            if time.monotonic() >= deadline:
-                raise
-            # The driver can return its previous process row while a task is
-            # exiting. Replace the entire snapshot before making any decision.
-            return self._sample(deadline)
+        last_task_exit = None
+        for attempt in range(_MAX_SNAPSHOT_ATTEMPTS):
+            if last_task_exit is not None and time.monotonic() >= deadline:
+                raise last_task_exit
+            try:
+                return self._sample(deadline)
+            except _ReportedTaskExited as error:
+                last_task_exit = error
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or attempt + 1 == _MAX_SNAPSHOT_ATTEMPTS:
+                    raise
+                # The driver can return its previous process row while a task
+                # is exiting. Replace the entire snapshot before deciding.
+                time.sleep(min(_SNAPSHOT_RETRY_BACKOFF_SECONDS, remaining))
 
     def _sample(self, deadline):
         def query(statement):
