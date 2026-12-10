@@ -36,7 +36,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from astrolabe.config.software_catalog import af3_install_scope
+from astrolabe.config.software_catalog import (
+    IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE, af3_install_scope,
+)
 from astrolabe.utils.asset_download import download_url, validate_file
 SCRIPT_HELPER_DIRS = (
     REPO_ROOT / "scripts" / "installation",
@@ -5730,10 +5732,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.plan and not from_config and not layered:
         raise SystemExit("--plan requires --command, --task or --config.")
     try:
-        if not layered:
-            from astrolabe.config.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
-            from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
-
         if from_config:
             from omegaconf.errors import OmegaConfBaseException
             from hydra.errors import HydraException
@@ -5825,6 +5823,8 @@ def main(argv: list[str] | None = None) -> int:
     except ImportError as exc:
         if layered:
             raise SystemExit(f"Layered setup needs the Astrolabe CPU installation (pip install -e .): {exc}") from exc
+        if not from_config:
+            raise SystemExit(f"Software selection failed before installation: {exc}") from exc
         if not overlays and not (args.plan or args.dry_run or args.json) and isinstance(exc, ModuleNotFoundError):
             from astrolabe.cli.onboarding import prepare_cpu_runtime
 
@@ -5895,8 +5895,11 @@ def main(argv: list[str] | None = None) -> int:
         for command in fpocket_requested
     ):
         site_software.add("fpocket")
-    propka_site = (selection or {}).get("environment_paths", {}).get(PROPKA_PYTHON_KEY)
-    propka_site = propka_site or os.environ.get("GH_PROPKA_PYTHON")
+    propka_site = os.environ.get("GH_PROPKA_PYTHON")
+    if selection and "propka" in selected_software:
+        from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
+
+        propka_site = selection.get("environment_paths", {}).get(PROPKA_PYTHON_KEY) or propka_site
     if "propka" in selected_software and (propka_site or "GH_PROPKA_PYTHON" in provided_env):
         site_software.add("propka")
     # Recognize an explicit install or a site executable without checking any
@@ -7480,6 +7483,7 @@ def main(argv: list[str] | None = None) -> int:
             if key == "GH_FPOCKET":
                 env_defaults["GH_FPOCKET"] = target
     if "propka" in selected_set and "GH_PROPKA_PYTHON" not in provided_env:
+        from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
         from astrolabe.structure_processors.propka_runtime import probe_propka_python
 
         python = Path(propka_site) if propka_site else root / "envs" / "propka" / "bin" / "python"
