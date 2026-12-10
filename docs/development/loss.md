@@ -433,6 +433,8 @@ loss:
 
 摘要 Raw 在独立的版本记录中保存两方向的帧和计分证据。冷读校验对象及组定义、Loss 名、请求量、方向和 cutoff。旧显式方向和标准蛋白区间 Raw 继续覆盖原查询。摘要入口覆盖一项显式对象对，组内使用物理选区成员。
 
+需要与 GPCR 历史面板比较时，可为一个完整蛋白链和一个完整 CCD 配体链显式选择两个兼容量。`legacy_native_token_ipsae_min` 在两方向只筛参考帧，不筛掉对方缺帧 token，用 PAE 严格小于 cutoff 的各行 token 数计算旧版 d0，取两方向最大行分的较小值。`legacy_ligand_contact_ipae_min` 不用胜出帧。它在原始 CIF 上识别距配体重原子 5 Å 内的蛋白残基，将配体 token 分方向聚合，再取每对较小的 PAE 并对所接触残基求均值。无有效接触时报缺失，不补零。两个兼容量均不改变已有 IPSAE2 量的定义或默认值。
+
 <a id="selector-metrics"></a>
 ## 2. 迁移：共享 Selector 与指标方法
 

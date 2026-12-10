@@ -332,6 +332,11 @@ cursor. See [request coordinate binding](architecture_convergence.md#rapidock-re
 
 ## Configuration and mutation ownership
 
+在串行 beam 中，`search.proposal_mutator_cycle` 指定每个父本的 slot 顺序，不改变
+父本选择和去重规则。配置解析校验 stage alias；configured refinement 从已加载的
+mutator 中取一个，将该父本的 Scores 和完整 stage 位点预算交给原有提案入口。
+未指定 cycle 时仍传入原有 stage mutator 列表。见[配置示例](beam_refinement.md#独立提案)。
+
 RFD4 的 `position_selector` 使用 LigandMPNN 的序列选区入口。每个提案按当前母本分别解析序列、骨架、侧链和具名原子条件，结合预算与保护位点，然后冻结实际掩码。`generation.mode` 选择原生采样器；逆折叠保持蛋白输入 Cα。配体默认保留输入坐标；`movable_ligand_selector` 在当轮母本上选取配体原子，选中原子使用模型的坐标更新，未选中的配体原子保留原坐标。坐标条件和序列条件由同一份请求交给原生 worker，trajectory journal 重放该请求的发布记录。见[配置与示例](rfd4_codesign.md#固定骨架反向折叠)。
 
 AF3 container dependencies have two process owners. The shared interpreter

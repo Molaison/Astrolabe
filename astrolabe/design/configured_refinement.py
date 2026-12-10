@@ -14,6 +14,7 @@ Prediction calls always receive the repeat seed unchanged.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 import copy
 from dataclasses import dataclass, fields, is_dataclass
 import hashlib
@@ -26,7 +27,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from astrolabe.config.configuration import SearchAlgorithm, validate_execution_selection
+from astrolabe.config.configuration import SearchAlgorithm, proposal_mutator_cycle, validate_execution_selection
 from astrolabe.config.loss_metadata import (
     CONTACT_PROBS_LOSSES,
     PAE_MATRIX_LOSSES,
@@ -52,6 +53,7 @@ _SEARCH_KEYS = frozenset(
         "algorithm",
         "width",
         "proposals_per_parent",
+        "proposal_mutator_cycle",
         "max_evaluations",
         "max_generations",
         "proposal_cap",
@@ -160,6 +162,7 @@ class _SearchSettings:
     evaluation_width: int
     prediction_rng: str
     model_sharing: str
+    proposal_mutator_cycle: tuple[str, ...] = ()
     prediction_artifact: str | None = None
     retain_pde_matrix: bool = False
     reuse_durable_closures: bool = _DEFAULT_REUSE_DURABLE_CLOSURES
@@ -172,6 +175,10 @@ class _SearchSettings:
     selection_rule: str | None = None
     exploration_constant: float | None = None
     retention: str | None = None
+
+    def mutator_for_slot(self, proposal_index: int) -> str | None:
+        cycle = self.proposal_mutator_cycle
+        return cycle[proposal_index % len(cycle)] if cycle else None
 
 
 @dataclass(frozen=True)
@@ -423,6 +430,7 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         algorithm=algorithm,
         width=width,
         proposals_per_parent=per_parent,
+        proposal_mutator_cycle=proposal_mutator_cycle(cfg),
         max_evaluations=max_evaluations,
         proposal_cap=proposal_cap,
         measurement="weighted_score",
@@ -2861,15 +2869,19 @@ def _run_configured_refinement_locked(
                     {variable.identity: variable.segment_name for variable in translation.variables},
                 )
                 if proposal_supplies is None:
-                    yield from execute_mutation_continuation(
-                        MutationStepRequest(
-                            session.stage_manager.current_mutators,
-                            scores,
-                            runtime_config,
-                            int(step),
-                            cooperative=search.async_mutator,
+                    selected = mutators.value
+                    allocation = nullcontext()
+                    if (alias := search.mutator_for_slot(proposal_index)) is not None:
+                        from astrolabe.core.mutation_budget import current_mutation_count, proposal_allocation
+
+                        selected = [mutators.value[mutator_aliases.index(alias)]]
+                        allocation = proposal_allocation(alias, current_mutation_count())
+                    with allocation:
+                        yield from execute_mutation_continuation(
+                            MutationStepRequest(
+                                selected, scores, runtime_config, int(step), cooperative=search.async_mutator,
+                            )
                         )
-                    )
                 else:
                     from astrolabe.config.mutator_config import ProposalBatchConfig
                     from astrolabe.mutators.proposal_batch import ProposalInfeasible
@@ -3119,6 +3131,10 @@ def _run_configured_refinement_locked(
             encoding="utf-8",
         ) as journal:
             def event(kind: str, fields: Mapping[str, Any] | None = None) -> None:
+                if fields and kind.startswith("proposal_") and "proposal_index" in fields:
+                    alias = search.mutator_for_slot(fields["proposal_index"])
+                    if alias is not None:
+                        fields = {**fields, "mutator_alias": alias}
                 with stage_span(
                     "controller", "checkpoint", alias="evaluation_journal",
                 ):
@@ -3194,7 +3210,8 @@ def _run_configured_refinement_locked(
                     proposals_per_parent=search.proposals_per_parent,
                     max_evaluations=search.max_evaluations,
                     evaluator_alias=evaluator_alias,
-                    mutator_alias="stack:" + ",".join(mutator_aliases),
+                    mutator_alias=("cycle:" + ",".join(search.proposal_mutator_cycle) if search.proposal_mutator_cycle
+                                   else "stack:" + ",".join(mutator_aliases)),
                     assemblies=assemblies,
                     initial_candidate=initial_candidate,
                     context=context,
