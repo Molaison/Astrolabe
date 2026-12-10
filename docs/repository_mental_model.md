@@ -207,7 +207,9 @@ state from its producers. Missing committed evidence rejects continuation
 with its original boundary and a restore action by default. The explicit
 `recovery.reevaluate_missing=true` policy permits one linked new attempt for
 a missing completed result only when the Evaluator declares deterministic
-recovery. SequenceEvaluator opts in; native model backends do not. Original
+recovery. The former SequenceEvaluator is retired; selecting no evaluator
+for sequence-only loss does not authorize another inference. Do not assume
+a native backend declares deterministic replay. Original
 records, input, seed, budget and unknown fences remain intact, and the new
 response has distinct invocation identity and explicit provenance. This does
 not migrate checkpoints across versions. See the
@@ -643,8 +645,10 @@ Initial DEBUG reuse requires `DEBUG=1`, an explicit stateless evaluator contract
 and unchanged global RNG across the original evaluation. It binds implementation,
 configuration, input and RNG identity and revalidates output structure contents.
 Only raw results are cached; hooks and finalization still run on a hit. Unbound
-legacy pickle files are ignored. First-party SequenceEvaluator declares this
-contract; native/generated-coordinate backends do not. DEBUG remains an optional
+legacy pickle files are ignored. The retired SequenceEvaluator is not an
+available stateless backend; sequence-only stages select no evaluator. A
+native or generated-coordinate backend must not infer this contract from
+its name. DEBUG remains an optional
 shortcut, not a checkpoint or native RNG recovery mechanism. Cache publication
 failure does not invalidate a successful evaluation.
 
