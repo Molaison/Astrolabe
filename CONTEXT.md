@@ -34,6 +34,13 @@ The source branch is retained as merged. The existing SIF was built from
 
 ## Key Decisions And Reasons
 
+The complete setup must **never download the full AF3 sequence databases**.
+Their absence is not an installation failure. This decision concerns installation;
+it does not silently change the inputs or MSA protocol of an existing task.
+The three GPU throughput targets are native AF3, ESMFold2.1 Full and OpenDDE v2.
+Both comparable delivered outputs and measured end-to-end throughput are required
+for a speedup claim; model substitution and stage-only timings do not qualify.
+
 The combined `protein,alphafold3` installation supports an explicit native runtime
 for sites without usable container privileges. The existing host environment
 installer owns resumable dependency preparation; the standard launcher owns

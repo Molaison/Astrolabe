@@ -1,5 +1,28 @@
 # Architecture convergence implementation ledger
 
+## Native model throughput, optional PyRosetta and cached setup (2026-12-10)
+
+Local baseline: `463d8cfe`. Compare the **same** model, input, weights, precision,
+sample list, seed and physical GPU in both arms. Retain initialization and final
+publication time in the delivery rate. Report first-request latency and warmed
+native time separately. A faster arm with missing or unmatched scientific output
+does not pass. Do not compare AF3 to ESMFold or OpenDDE and call it a speedup.
+
+**CPU and dependency boundaries already verified:** `d0dda31f` corrected the
+planner/doctor and startup paths for components not selected by the task. With
+PyRosetta absent, the fixed ACD structure was read and written unchanged by a
+real CLI run; the explicitly Pose-dependent writer was rejected before dispatch.
+The PyRosetta-installed control produced the same original 327 ATOM records.
+Commands and per-gate results: `/tmp/zpzeng/posefree-1210.npsGTC/01_acceptance.tsv`.
+`27386387` added a restricted standard-protein centroid metric and a B-factor
+sequence flank. On four matched 1AAR inputs the centroid + CA interface-mask
+pair ran at 0.262 → 0.940 valid requests/s (8/8 per arm, AB/BA, same CPU);
+masks and distances agreed. This is not a whole-pipeline or physical-energy
+speedup. See the [registry/preset inventory and method boundaries](thirdparty_tool_replace_rosetta.md).
+`0effa980` reuses pinned read-only Hub snapshots without modifying or downloading
+them. An individual cached wheel or an installed site environment is **not** a
+complete new installation. No new full AF3 database download is part of setup.
+
 ## Six-package architecture integration (2026-12-10)
 
 Base: local main `ae871673` (already contains the evaluator journal layout fix
