@@ -95,7 +95,7 @@ def _read_files(result):
     metadata = Path(generated.manifest_path).read_bytes()
     if hashlib.sha256(structure).hexdigest() != generated.structure_digest:
         raise ValueError("Generated structure digest does not match retained bytes")
-    if structure_sequences(generated.structure_path, result.chains) != dict(generated.sequences):
+    if structure_sequences(generated.structure_path, result.chains, topology=result.topology) != dict(generated.sequences):
         raise ValueError("Generated structure coordinates disagree with reported sequences")
     json.loads(metadata)
     return structure, annotated, metadata

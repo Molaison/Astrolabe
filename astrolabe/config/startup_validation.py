@@ -1208,8 +1208,14 @@ def validate_startup_config(
         ))
     for alias, kind, options in active_mutators:
         path = f"mutator.mutator_terms.{alias}"
-        if str(kind).lower() == "rfd4" and (raw.get("covalent_bonds") or raw.get("cyclization")):
-            errors.append(f"{path}: RFD4 does not support covalent_bonds or cyclization")
+        if str(kind).lower() == "rfd4":
+            inverse = (options.get("generation") or {}).get("mode") == "inverse_folding"
+            if raw.get("cyclization") or (raw.get("covalent_bonds") and not inverse):
+                errors.append(f"{path}: RFD4 requires inverse_folding for covalent_bonds and cannot represent cyclization")
+            if inverse and raw.get("covalent_bonds"):
+                for name, backend, _, evaluator_options in active_evaluators:
+                    if str(backend).lower() == "rf3" and "sample_scoring" in evaluator_options:
+                        errors.append(f"evaluator.evaluator_terms.{name}: RF3 sample_scoring is not supported")
         errors.extend(validate_backend_settings(
             "mutator", kind, options, path=path, check_paths=check_paths,
             allow_unresolved=not resolve_environment,

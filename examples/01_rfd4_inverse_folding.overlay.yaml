@@ -1,6 +1,8 @@
-# Overlay for an existing tmp15–free BLA case with an accepted AB complex.
-# The case owns sequences, input coordinates, evaluator and score; do not
-# overlay a partial diffusion schedule, a fixed condition plan or covalency.
+# tmp15 fixed-backbone inverse folding. The case owns its accepted AB parent,
+# For TMP15-RF3Pocket.v1 use the Stage C RF3 case (explicit covalent_bonds,
+# B/ZBV/1/* ground_truth_conformer_selection, no sample_scoring). Do not use
+# a PDB or a CIF stripped of struct_conn. No ligand or evaluator substitution.
+# astrolabe run --standalone CASE --overlay examples/01_rfd4_inverse_folding.overlay.yaml
 mutator:
   enabled_aliases: [rfd4]
   stack_pre_update: false

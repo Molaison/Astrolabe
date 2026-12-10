@@ -20,6 +20,51 @@ class AtomRef:
 
 
 @dataclass(frozen=True)
+class CovalentLink:
+    """One required single thioether; the custom CCD is frozen with the parent."""
+    protein: AtomRef
+    ligand: AtomRef
+    user_ccd: str
+
+    @classmethod
+    def from_record(cls, record):
+        if record is None:
+            return None
+        return cls(AtomRef(**record["protein"]), AtomRef(**record["ligand"]), record["user_ccd"])
+
+    def validate(self, chains):
+        specs = {chain.chain: chain for chain in chains}
+        p, l = self.protein, self.ligand
+        protein, ligand = specs.get(p.chain), specs.get(l.chain)
+        if (not protein or protein.kind != "protein" or type(p.position) is not int
+                or not 1 <= p.position <= len(protein.sequence)
+                or protein.sequence[p.position - 1] != "C" or p.atom != "SG"
+                or sum(chain.kind == "ligand" for chain in chains) != 1
+                or not ligand or ligand.kind != "ligand" or ligand.sequence != "ZBV"
+                or l.position != 1 or l.atom != "CAB" or not self.user_ccd):
+            raise ValueError("RFD4 covalent inverse folding requires a declared Cys SG–ZBV CAB single bond and USER_CCD")
+
+    def verify_conn(self, columns):
+        """Verify the *recorded* CIF edge, not a distance, inferred bond or task intent."""
+        if (list(columns.get("conn_type_id", ())) != ["covale"]
+                or [v.lower() for v in columns.get("pdbx_value_order", ())] != ["sing"]):
+            raise ValueError("RFD4 requires exactly one explicit covale/sing struct_conn")
+        observed = set()
+        for i in (1, 2):
+            prefix = f"ptnr{i}_label_"
+            observed.add(tuple(columns[prefix + k][0] for k in ("asym_id", "seq_id", "comp_id", "atom_id")))
+            for key, allowed in ((f"ptnr{i}_symmetry", {"1_555", ".", "?"}),
+                                 (f"pdbx_ptnr{i}_PDB_ins_code", {".", "?"}),
+                                 (f"pdbx_ptnr{i}_label_alt_id", {".", "?"})):
+                if key in columns and columns[key][0] not in allowed:
+                    raise ValueError("RFD4 cannot bind symmetry, insertion-code or alternate covalent endpoints")
+        expected = {(r.chain, str(r.position), name, r.atom)
+                    for r, name in ((self.protein, "CYS"), (self.ligand, "ZBV"))}
+        if observed != expected:
+            raise ValueError(f"RFD4 recorded covalent endpoints {observed} differ from {expected}")
+
+
+@dataclass(frozen=True)
 class ChainSpec:
     chain: str
     protomer: str
@@ -83,10 +128,16 @@ class GenerationRequest:
     plan: ConditionPlan
     seed: int
     mode: str = "partial"
+    topology: CovalentLink | None = None
 
     def __post_init__(self):
         if self.mode not in {"partial", "inpaint", "inverse_folding"}:
             raise ValueError("Unknown RFD4 request mode")
+        if self.topology is not None:
+            self.topology.validate(self.chains)
+            anchor = self.topology.protein
+            if self.mode != "inverse_folding" or ResidueRef(anchor.chain, anchor.position) in self.plan.mutable_sites:
+                raise ValueError("Covalent anchor requires inverse_folding with protected sequence")
         if self.mode != "inverse_folding":
             if self.plan.sequence_release is not None:
                 raise ValueError("Independent sequence_release requires inverse_folding")
@@ -119,3 +170,4 @@ class GenerationResult:
     assembly: str
     chains: tuple[ChainSpec, ...]
     generated: GeneratedStructure
+    topology: CovalentLink | None = None

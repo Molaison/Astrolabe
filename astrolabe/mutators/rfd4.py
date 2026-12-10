@@ -18,7 +18,7 @@ from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import MutatorCapabilities, PROTEIN_ONLY
 from astrolabe.mutators.rfd4_types import (
-    AtomRef, ChainSpec, ConditionPlan, GenerationRequest, GenerationResult,
+    AtomRef, ChainSpec, ConditionPlan, CovalentLink, GenerationRequest, GenerationResult,
     HBondCondition, ResidueRef, sequence_release_sites,
 )
 from astrolabe.mutators.utils import prepare_exclude_sites
@@ -29,7 +29,7 @@ from astrolabe.utils.mmcif_ids import int_id_to_str_id
 AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWY")
 
 
-def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = (), *, use_author_identifiers: bool = False) -> dict[str, str]:
+def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = (), *, use_author_identifiers: bool = False, topology: CovalentLink | None = None) -> dict[str, str]:
     """Read canonical polymers and explicitly declared single-CCD ligands."""
     from Bio.PDB import PDBParser
     from Bio.SeqUtils import seq1
@@ -55,7 +55,10 @@ def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = (), *,
                                                 record.get("_atom_site.label_comp_id", ()),
                                                 record.get("_atom_site.label_asym_id", ()))):
             raise ValueError("RFD4 does not support nonprotein chemical components")
-        if any(kind in {"covale", "disulf", "modres"}
+        if topology is not None:
+            topology.verify_conn({k.removeprefix("_struct_conn."): v for k, v in record.items()
+                                  if k.startswith("_struct_conn.")})
+        elif any(kind in {"covale", "disulf", "modres"}
                for kind in record.get("_struct_conn.conn_type_id", ())):
             raise ValueError("RFD4 does not support covalent or disulfide constraints")
         names = record["_atom_site.label_comp_id"]
@@ -99,6 +102,8 @@ def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = (), *,
             raise ValueError("RFD4 structure is missing a declared ligand chain")
         return sequences
     else:
+        if topology is not None:
+            raise ValueError("Covalent RFD4 requires an accepted mmCIF with explicit struct_conn")
         if any(line.startswith(("LINK  ", "SSBOND")) for line in path.read_text().splitlines()):
             raise ValueError("RFD4 does not support covalent or disulfide constraints")
         parser = PDBParser(QUIET=True)
@@ -153,7 +158,7 @@ def _request_from_record(record: dict, structure_path: str, *, expected_mode=Non
             reconstruction=plan.get("reconstruction"),
             sequence_release=(tuple(ResidueRef(**site) for site in plan["sequence_release"])
                               if plan.get("sequence_release") is not None else None),
-        ), seed=record["seed"], mode=mode,
+        ), seed=record["seed"], mode=mode, topology=CovalentLink.from_record(record.get("topology")),
     )
 
 
@@ -262,8 +267,7 @@ class RFD4Mutator(Mutator):
             raise ValueError("Variable reconstruction binder chain is absent")
         binder.length_bounds = bounds
 
-    @staticmethod
-    def _validate_boundary(runtime_config):
+    def _validate_boundary(self, runtime_config):
         ctx = resolve_runtime_context()
         config = runtime_config or {}
         if config.get("mutator_stack_pre_update") or config.get("updated_sites"):
@@ -281,8 +285,26 @@ class RFD4Mutator(Mutator):
         if diagnostics and (not hasattr(diagnostics, "get") or diagnostics.get("enabled", False)):
             raise ValueError("RFD4 does not provide probability-based state conflict diagnostics")
         for key in ("covalent_bonds", "cyclization"):
-            if getattr(ctx.input_factory, key):
+            if getattr(ctx.input_factory, key) and not (key == "covalent_bonds" and self.mode == "inverse_folding"):
                 raise ValueError(f"RFD4 does not support {key}")
+
+    def _covalent_link(self, ctx, chains):
+        if not ctx.input_factory.covalent_bonds:
+            return None
+        from astrolabe.core.evaluation_conditions import CovalentBond
+        conditions = ctx.input_factory.project_conditions(
+            self.assembly, {c.protomer: c.residue_count for c in chains})
+        bonds = [c for c in conditions if type(c.value) is CovalentBond]
+        if len(bonds) != 1 or not bonds[0].required or bonds[0].value.order not in (None, "single"):
+            raise ValueError("RFD4 supports one required protein–ligand single bond")
+        ends = [AtomRef(*r.as_triple()) for r in (bonds[0].value.first, bonds[0].value.second)]
+        ends.sort(key=lambda r: r.chain not in self.binder_chains)
+        topology = CovalentLink(*ends, ctx.nonstandard_residues.custom_ccd)
+        topology.validate(chains)
+        anchor = topology.protein
+        if self.sequence_release is None or ResidueRef(anchor.chain, anchor.position) in self.sequence_release:
+            raise ValueError("RFD4 sequence_release cannot include a covalent anchor")
+        return topology
 
     def prepare_generation(self, protomers, evaluation_scores, runtime_config=None, *,
                            allocation=None, proposal_seed=None, protected_positions=None):
@@ -315,7 +337,8 @@ class RFD4Mutator(Mutator):
         if self.assembly not in paths:
             raise ValueError("RFD4 requires an accepted evaluator complex for its assembly")
         path = str(paths[self.assembly])
-        if structure_sequences(path, chains) != {chain.chain: chain.sequence for chain in chains}:
+        topology = self._covalent_link(ctx, chains)
+        if structure_sequences(path, chains, topology=topology) != {chain.chain: chain.sequence for chain in chains}:
             raise ValueError("RFD4 accepted structure does not match current source sequences")
 
         uses = Counter(id(all_segments[component])
@@ -463,7 +486,7 @@ class RFD4Mutator(Mutator):
         if self.mode == "inverse_folding":
             fixed = tuple(ResidueRef(c.chain, i) for c in chains for i in range(1, c.residue_count + 1))
             plan = replace(plan, sequence_release=plan.released, released=(), fixed_coordinates=fixed)
-        return GenerationRequest(path, self.assembly, chains, plan, seed, self.mode)
+        return GenerationRequest(path, self.assembly, chains, plan, seed, self.mode, topology)
 
     def _observe_hbond_attempt(self, request, generated):
         """Carry measured failed-goal evidence, not rejected coordinates, forward."""
@@ -610,6 +633,8 @@ class RFD4Mutator(Mutator):
 
     def restore_prepared_request(self, prepared, path, *, manifest_path=None):
         request = _request_from_record(prepared["request"], path, expected_mode=self.mode)
+        if request.topology != self._covalent_link(resolve_runtime_context(), request.chains):
+            raise ValueError("RFD4 frozen topology no longer matches live declaration/USER_CCD")
         if self.sequence_release is not None and not set(request.plan.mutable_sites) <= self.sequence_release:
             raise ValueError("Prepared sequence_release exceeds configured allowlist")
         if request.mode == "inverse_folding" and manifest_path is not None:
@@ -672,7 +697,7 @@ class RFD4Mutator(Mutator):
         generated_sequences = dict(generated.sequences)
         if len(generated_sequences) != len(generated.sequences) or set(generated_sequences) != {chain.chain for chain in request.chains}:
             raise ValueError("RFD4 generated chain mapping is incomplete or duplicated")
-        if structure_sequences(generated.structure_path, request.chains) != generated_sequences:
+        if structure_sequences(generated.structure_path, request.chains, topology=request.topology) != generated_sequences:
             raise ValueError("RFD4 generated coordinates and sequences disagree")
         if hashlib.sha256(Path(generated.structure_path).read_bytes()).hexdigest() != generated.structure_digest:
             raise ValueError("RFD4 generated structure digest mismatch")
@@ -696,7 +721,7 @@ class RFD4Mutator(Mutator):
             lineage = read_motif_lineage(generated.structure_path)
             if set(lineage.values()) != {m["id"] for m in plan["motifs"]}:
                 raise ValueError("Generated motif lineage differs from requested protection")
-            return GenerationResult(request.assembly, request.chains, generated), staged
+            return GenerationResult(request.assembly, request.chains, generated, request.topology), staged
         staged = {}
         released = set(request.plan.mutable_sites)
         for chain in request.chains:
@@ -723,7 +748,7 @@ class RFD4Mutator(Mutator):
                 if id(segment) in staged and staged[id(segment)][2] != mutations:
                     raise ValueError("RFD4 output couples shared sequence variables inconsistently")
                 staged[id(segment)] = (segment, sequence[region], mutations)
-        return GenerationResult(request.assembly, request.chains, generated), staged
+        return GenerationResult(request.assembly, request.chains, generated, request.topology), staged
 
     def mutate(self, protomer, evaluation_scores=None, runtime_config=None):
         prepared = self.prepare_native_mutation(protomer, evaluation_scores, runtime_config)

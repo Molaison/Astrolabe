@@ -82,7 +82,7 @@ def environment_identity(settings):
             "effective_config": OmegaConf.to_container(_compose(settings), resolve=True)}
 
 
-def _check_declared_stereo(block, ligand_codes):
+def _check_declared_stereo(block, ligand_codes, custom_block=None):
     """The native writer references CCD stereo by component ID. Reject overrides
     it cannot serialize rather than accepting a different ligand on readback.
     """
@@ -100,7 +100,7 @@ def _check_declared_stereo(block, ligand_codes):
                         yield tuple(sorted(atoms)), stereo
             declared = list(rows(authored))
             if declared:
-                ccd = _get_ccd_block(code)
+                ccd = custom_block if custom_block is not None else _get_ccd_block(code)
                 if ccd is None or category not in ccd:
                     raise ValueError(f"Cannot verify {code} CCD stereochemistry")
                 reference = dict(rows(ccd[category]))
@@ -108,11 +108,46 @@ def _check_declared_stereo(block, ligand_codes):
                     raise ValueError(f"Unsupported {code} CCD stereochemistry override")
 
 
-def _raw_structure(path, *, ligand_codes=(), inverse=False):
+def _bound_zbv_template(custom_block, site_block, arr, link):
+    """Return a per-file template. The free USER_CCD remains immutable."""
+    import numpy as np
+    from atomworks.io.utils.ccd import build_ccd_entries_from_cif_block
+    declared_bonds = site_block.get("chem_comp_bond")
+    if declared_bonds is None or "ZBV" not in declared_bonds["comp_id"].as_array(str):
+        raise ValueError("Bound ZBV requires an explicit internal bond table")
+    template = build_ccd_entries_from_cif_block(custom_block, on_mismatch="ignore")["ZBV"]
+    cab, = np.flatnonzero(template.atom_name == link.ligand.atom)
+    leaving, = np.flatnonzero(template.is_leaving_atom)
+    neighbors, orders = template.bonds.get_bonds(int(leaving))
+    if (str(template.element[leaving]) != "H" or list(neighbors) != [cab] or list(orders) != [1]
+            or int(template.charge[cab]) != 0):
+        raise ValueError("Covalent inverse folding requires neutral free CAB capped by one leaving H")
+    # Bind the effective charge only to this observed product atom, not to
+    # every occurrence of a CCD/atom name. A missing CIF value is not -1.
+    site, = np.flatnonzero((arr.label_asym_id == link.ligand.chain)
+                           & (arr.res_name == "ZBV") & (arr.atom_name == link.ligand.atom)
+                           & (arr.label_seq_id == str(link.ligand.position)))
+    if np.any((arr.res_name == "ZBV") & (arr.atom_name == template.atom_name[leaving])):
+        raise ValueError("Covalently bonded ZBV still contains its free CCD leaving hydrogen")
+    charge = site_block["atom_site"].get("pdbx_formal_charge")
+    if charge is not None and charge.as_array(str)[site] == "-1":
+        template.charge[cab] = -1
+    return template
+
+
+def _raw_structure(path, *, ligand_codes=(), inverse=False, topology=None):
     import numpy as np
     from biotite.structure.io import pdb, pdbx
     from atomworks.io.utils.atom_array_plus import as_atom_array_plus
     path = Path(path)
+    custom_block = None
+    if topology is not None:
+        from io import StringIO
+        if not inverse or path.suffix.lower() not in {".cif", ".mmcif"}:
+            raise ValueError("Covalent inverse folding requires an explicit mmCIF")
+        custom_block = pdbx.CIFFile.read(StringIO(topology.user_ccd)).block
+        if custom_block["chem_comp"]["id"].as_item() != "ZBV" or set(ligand_codes) != {"ZBV"}:
+            raise ValueError("Covalent ligand and USER_CCD must both identify ZBV")
     if path.suffix.lower() == ".pdb":
         file = pdb.PDBFile.read(path)
         if file.get_model_count() != 1:
@@ -121,9 +156,11 @@ def _raw_structure(path, *, ligand_codes=(), inverse=False):
     else:
         file = pdbx.CIFFile.read(path)
         if inverse:
-            _check_declared_stereo(file.block, ligand_codes)
+            _check_declared_stereo(file.block, ligand_codes, custom_block)
             links = file.block.get("struct_conn")
-            if links is not None and any(str(v).lower().startswith(("covale", "disulf", "modres"))
+            if topology is not None:
+                topology.verify_conn({k: links[k].as_array(str) for k in links} if links is not None else {})
+            elif links is not None and any(str(v).lower().startswith(("covale", "disulf", "modres"))
                                          for v in links["conn_type_id"].as_array(str)):
                 raise ValueError("inverse_folding does not support declared covalent topology")
         if pdbx.get_model_count(file) != 1:
@@ -148,6 +185,13 @@ def _raw_structure(path, *, ligand_codes=(), inverse=False):
                                           build_ccd_entries_from_cif_block, get_chem_comp_type)
         entries = (build_ccd_entries_from_cif_block(file.block, on_mismatch="ignore")
                    if path.suffix.lower() != ".pdb" else {})
+        if custom_block is not None:
+            # RF3 typically writes the observed internal bonds but not chem_comp_atom.
+            # Keep its graph independent of the authoritative task CCD for comparison.
+            bound = _bound_zbv_template(custom_block, file.block, arr, topology)
+            if "ZBV" in entries and _ligand_chemistry(entries["ZBV"]) != _ligand_chemistry(bound):
+                raise ValueError("Structure and bound USER_CCD ligand chemistry disagree")
+            entries["ZBV"] = bound
         templates = {}
         for code in set(ligand_codes):
             template = entries.get(code)
@@ -206,7 +250,7 @@ def _ligand_chemistry(residue):
             "heavy_bonds": [list(bond) for bond in sorted(bonds)]}
 
 
-def _inventory(arr, chain_specs=None):
+def _inventory(arr, chain_specs=None, topology=None):
     """Validate canonical protein and explicitly declared ligand heavy chemistry."""
     import numpy as np
     import biotite.structure as struc
@@ -256,13 +300,28 @@ def _inventory(arr, chain_specs=None):
             continue
         if any("OXT" in arr.atom_name[a:b] for a, b in blocks[:-1]):
             raise ValueError("OXT is supported only on a physical chain's last residue")
+    observed_links = []
     if chain_specs is not None and arr.bonds is not None:
-        for a, b, _ in arr.bonds.as_array():
+        for a, b, order in arr.bonds.as_array():
             first, second = str(arr.chain_id[a]), str(arr.chain_id[b])
             if first != second and any(chain_specs[c].get("kind", "protein") == "ligand"
                                        for c in (first, second)):
-                raise ValueError("Covalent protein-ligand or inter-ligand bonds are unsupported")
+                observed_links.append(({(str(arr.chain_id[i]), int(arr.res_id[i]), str(arr.res_name[i]),
+                                         str(arr.atom_name[i])) for i in (a, b)}, int(order)))
+    if topology is None:
+        if observed_links:
+            raise ValueError("Covalent protein-ligand or inter-ligand bonds are unsupported")
+    else:
+        expected = {(r.chain, r.position, name, r.atom)
+                    for r, name in ((topology.protein, "CYS"), (topology.ligand, "ZBV"))}
+        if observed_links != [(expected, 1)]:
+            raise ValueError(f"AtomArray lost or changed the explicit covalent link: {observed_links}")
     return residues
+
+
+def _topology(request):
+    from astrolabe.mutators.rfd4_types import CovalentLink
+    return CovalentLink.from_record(request.get("topology"))
 
 
 def _normalize(root, request):
@@ -273,7 +332,7 @@ def _normalize(root, request):
     ligand_codes = {chain["sequence"] for chain in request["chains"]
                     if chain.get("kind", "protein") == "ligand"}
     arr = _raw_structure(Path(root) / request["source_file"], ligand_codes=ligand_codes,
-                         inverse=request.get("mode") == "inverse_folding")
+                         inverse=request.get("mode") == "inverse_folding", topology=_topology(request))
     original_author_chain = arr.chain_id.copy()
     if "label_asym_id" in arr.get_annotation_categories():
         arr.set_annotation("chain_id", arr.label_asym_id.copy())
@@ -293,7 +352,7 @@ def _normalize(root, request):
     if any(len(set(requested[physical == label])) != 1 for label in physical_ids):
         raise ValueError("Author chain names do not bijectively identify physical chains")
     arr.set_annotation("chain_id", requested.copy())
-    blocks = _inventory(arr, specs)
+    blocks = _inventory(arr, specs, _topology(request))
     chain_index = {chain["chain"]: i for i, chain in enumerate(request["chains"])}
     normalized = {chain: (chr(65 + i) if i < 26 else f"X{i+1}") for chain, i in chain_index.items()}
     positions = {chain: 0 for chain in expected}
@@ -517,7 +576,8 @@ def validate(payload):
     ligand_codes = {chain["sequence"] for chain in request["chains"]
                     if chain.get("kind", "protein") == "ligand"}
     inverse = request.get("mode") == "inverse_folding"
-    output = _raw_structure(root / "generated.cif", ligand_codes=ligand_codes, inverse=inverse)
+    topology = _topology(request)
+    output = _raw_structure(root / "generated.cif", ligand_codes=ligand_codes, inverse=inverse, topology=topology)
     if (inverse and "auth_atom_id" in output.get_annotation_categories()
             and not np.array_equal(output.auth_atom_id, output.label_atom_id)):
         raise ValueError("Native output author/label atom mapping disagrees")
@@ -527,7 +587,7 @@ def validate(payload):
     if set(map(str, output.chain_id)) != set(by_native):
         raise ValueError("Native output changed physical chain inventory")
     specs = {chain["chain"]: chain for chain in request["chains"]}
-    blocks = _inventory(output, {native: specs[chain] for native, chain in by_native.items()})
+    blocks = _inventory(output, {native: specs[chain] for native, chain in by_native.items()}, topology)
     source_ligands = {entry["chain"]: entry["retained_chemistry"] for entry in mapping
                       if entry.get("kind") == "ligand"}
     sequences = {c["chain"]: [] for c in request["chains"]}
@@ -605,6 +665,14 @@ def validate(payload):
         rotation, translation = transform.tolist(), shift.tolist()
         if not np.isfinite(rmsd) or rmsd > payload["max_fixed_atom_rmsd"]:
             raise ValueError(f"Native-representable fixed heavy atom RMSD {rmsd:.6g} A exceeds engineering gate {payload['max_fixed_atom_rmsd']} A")
+    if topology is not None:
+        p, l = topology.protein, topology.ligand
+        a, b = (atoms[(r.chain, r.position, r.atom)] for r in (p, l))
+        inverse_evidence["covalent_link"] = {
+            "protein": vars(p), "ligand": vars(l), "order": "single", "source": "native struct_conn",
+            "ligand_product_charge": int(output.charge[b]),
+            "generated_distance_angstrom": float(np.linalg.norm(output.coord[a] - output.coord[b])),
+        }
     return {**inverse_evidence, "mode": request.get("mode", "partial"),
             "sequences": [[c["chain"], "".join(sequences[c["chain"]])] for c in request["chains"]],
             "mapping": mapping, "output_mapping": output_mapping,
@@ -642,11 +710,89 @@ def interaction_metrics(payload):
             for key, value in values.items()}
 
 
+def _check_covalent_batch(batch, request):
+    """Inspect the *collated* model input, not just the annotated CIF."""
+    import numpy as np
+    from atomworks.ml.conditions import C_CRD, C_SEQ
+    from rfproteina.datapipes.pipeline import build_atom37_slots
+    from rfproteina.encoding import UNIFIED_ATOM37_ENCODING
+    link = _topology(request)
+    arr, = batch["atom_array_batch"]
+    def endpoint(ref, component):
+        index, = np.flatnonzero((arr.chain_id == ref.chain) & (arr.res_id == ref.position)
+                                & (arr.res_name == component) & (arr.atom_name == ref.atom))
+        return int(index)
+    sg, cab = endpoint(link.protein, "CYS"), endpoint(link.ligand, "ZBV")
+    neighbors, orders = arr.bonds.get_bonds(sg)
+    if list(orders[neighbors == cab]) != [1]:
+        raise ValueError("Proteina dataset lost the explicit SG–CAB single bond")
+    i, j = int(arr.token_id[sg]), int(arr.token_id[cab])
+    for u, v in ((i, j), (j, i)):
+        if not (batch["bond_mask"][0, u, v].item() and batch["bond_order"][0, u, v].item() == 1
+                and batch["token_bond_path_length"][0, u, v].item() == 1):
+            raise ValueError("Proteina model input lost the covalent bond features")
+    ligand = arr.chain_id == link.ligand.chain
+    if not np.array_equal(batch["charge"][0, arr.token_id[ligand], 1].cpu().numpy(), arr.charge[ligand]):
+        raise ValueError("Proteina changed bound ligand atom charges during featurization")
+    ca = (arr.atom_name == "CA") & ~ligand
+    released = (batch[C_SEQ.full_name][0, arr.token_id[ca]] == UNIFIED_ATOM37_ENCODING.token_to_idx["<M>"])
+    observed = set(zip(arr.chain_id[ca][released.cpu().numpy()], arr.res_id[ca][released.cpu().numpy()]))
+    expected = {(r["chain"], r["position"]) for r in request["plan"]["sequence_release"]}
+    fixed = ligand | np.isin(arr.atom_name, ["N", "CA", "C", "O"])
+    coord_condition = batch[C_CRD.full_name][0, arr.token_id, build_atom37_slots(arr)]
+    if (observed != expected or not np.array_equal(C_CRD.mask(arr), fixed)
+            or not np.array_equal(coord_condition.isfinite().all(-1).cpu().numpy(), fixed)):
+        raise ValueError("Proteina changed the fixed-backbone or sequence-release mask")
+    return {"tokens": [i, j], "bond_mask": True, "bond_order": 1, "token_bond_path_length": 1,
+            "bound_CAB_charge": int(batch["charge"][0, j, 1]), "fixed_atoms": int(fixed.sum()),
+            "sequence_release_count": len(observed)}
+
+
+def _inverse_model_class(base):
+    class InverseProteina(base):
+        covalent_request = None
+        covalent_features = None
+
+        def validation_step(self, batch, batch_idx, dataloader_idx=0):
+            if self.covalent_request is not None:
+                self.covalent_features = _check_covalent_batch(batch, self.covalent_request)
+            return super().validation_step(batch, batch_idx, dataloader_idx)
+
+        def _process_single_sample_to_atom_array(self, coords, residue_type, padding_mask,
+                                                 input_atom_array, **kwargs):
+            if self.covalent_request is not None:
+                import numpy as np
+                from atomworks.ml.conditions import C_CRD
+                # CenterOnCoordinateConditionedAtoms subtracts this exact
+                # centroid, including from C_CRD. Undo only that translation
+                # at the tensor-to-structure boundary, before the native writer.
+                # Never fit a transform here, move individual atoms or add edges.
+                aa = input_atom_array.copy()
+                fixed = C_CRD.mask(aa)
+                origin = np.nanmean(aa.coord[fixed], axis=0)
+                if not np.allclose(aa.coord_to_be_noised, aa.coord - origin, rtol=0, atol=1e-5):
+                    raise ValueError("Unsupported Proteina inverse-folding export frame")
+                if kwargs.get("atom_mask") is None:
+                    raise ValueError("Covalent export requires the native decoded atom mask")
+                coords = coords.float()
+                coords = coords + coords.new_tensor(origin) * kwargs["atom_mask"][..., None]
+                # atom_site is written at 0.001 Å, C_CRD retains higher
+                # precision. Do not recreate C_CRD from rounded atom_site.
+                C_CRD.set_annotation(aa, C_CRD.annotation(aa) + origin)
+                input_atom_array = aa
+            return super()._process_single_sample_to_atom_array(
+                coords, residue_type, padding_mask, input_atom_array, **kwargs)
+
+    return InverseProteina
+
+
 def _load(settings):
     from omegaconf import OmegaConf
     from rfproteina.proteina import Proteina
     from rfproteina.generate import run_generation
-    model = Proteina.from_pretrained(settings["model_dir"], local_files_only=True)
+    loader = (_inverse_model_class(Proteina) if settings["generation"].get("mode") == "inverse_folding"
+              else Proteina)
+    model = loader.from_pretrained(settings["model_dir"], local_files_only=True)
 
     def infer(payload):
         mode = settings["generation"].get("mode", "partial")
@@ -660,11 +806,22 @@ def _load(settings):
                        out_dir=str(run_root / "outputs"), seed=payload["request"]["seed"])
         resolved = OmegaConf.to_container(cfg, resolve=True)
         (root / "native_config.json").write_text(json.dumps(resolved, sort_keys=True, indent=2))
-        run_generation(cfg, model=model)
+        covalent = payload["request"].get("topology") is not None
+        if covalent:
+            model.covalent_request = payload["request"]
+            model.covalent_features = None
+        try:
+            run_generation(cfg, model=model)
+        finally:
+            if covalent:
+                model.covalent_request = None
+        if covalent and model.covalent_features is None:
+            raise ValueError("No native covalent model batch was consumed")
         outputs = sorted((run_root / "outputs/inference_samples").rglob("*_generated.cif"))
         if len(outputs) != 1:
             raise RuntimeError(f"Native RFD4 must emit exactly one full generated CIF, got {len(outputs)}")
         return {"structure_path": str(outputs[0]), "provenance": {"mode": mode, "effective_config": resolved,
+                **({"covalent_features": model.covalent_features} if covalent else {}),
                 "loader": "Proteina.from_pretrained(local_files_only=True)",
                 "generation": "run_generation(cfg, model=resident)", "uplift": False,
                 "structure_status": "generated_unrefolded"}}
