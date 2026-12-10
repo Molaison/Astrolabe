@@ -1,7 +1,7 @@
 """Geometric controls, kept separate from the real TMP15 diagnostic evidence."""
 import unittest
 import numpy as np
-from astrolabe.mutators.pocket_targets import atom_sasa, geometric_hbonds, compare_diagnoses
+from astrolabe.mutators.pocket_targets import atom_sasa, geometric_hbonds, compare_diagnoses, _boundary_connection_classes
 
 
 class PocketGeometryControls(unittest.TestCase):
@@ -42,6 +42,50 @@ class PocketGeometryControls(unittest.TestCase):
         self.assertEqual(delta['repaired_original_targets'],[])
         self.assertEqual(delta['removed_original_targets'],['A:1:OG'])
         self.assertEqual(delta['cavity_volume_change_A3'],3.)
+
+    def test_new_buns_include_atoms_outside_original_pocket_scope(self):
+        parent=dict(atoms=[],targets=[],hydrogen_bonds=[],cavities={'volume_A3':5.},protocol={'interpretation':'test'})
+        child=dict(parent,atoms=[dict(id='A:77:ND2',residue_name='ASN',roles=['donor'],geometric_bun=True)])
+        delta=compare_diagnoses(parent,child)
+        self.assertEqual(delta['new_geometric_buns'],['A:77:ND2'])
+        self.assertEqual(delta['new_pocket_geometric_buns'],[])
+
+    def test_backbone_partner_survives_residue_identity_change(self):
+        atoms=[dict(id='A:1:N',residue_name='SER',group='protein_backbone',element='N',roles=['donor'],geometric_bun=False),
+               dict(id='A:5:O',residue_name='ALA',group='protein_backbone',element='O',roles=['acceptor'],geometric_bun=False)]
+        bond=dict(donor='A:1:N',acceptor='A:5:O')
+        parent=dict(atoms=atoms,targets=[],hydrogen_bonds=[bond],cavities={'volume_A3':5.},protocol={'interpretation':'test'})
+        child=dict(parent,atoms=[dict(atoms[0],residue_name='THR'),atoms[1]])
+        delta=compare_diagnoses(parent,child)
+        self.assertEqual(delta['removed_polar_atoms'],[])
+        self.assertEqual(delta['lost_old_hydrogen_bonds'],[])
+
+    def test_sidechain_chemical_replacement_separates_retained_geometry(self):
+        atoms=[dict(id='A:1:NZ',residue_name='LYS',group='protein_sidechain',roles=['donor'],geometric_bun=False),
+               dict(id='A:5:OD1',residue_name='ASP',group='protein_sidechain',roles=['acceptor'],geometric_bun=False)]
+        edge=('A:1:NZ','A:5:OD1')
+        parent=dict(atoms=atoms,targets=[],hydrogen_bonds=[dict(donor=edge[0],acceptor=edge[1])],
+            cavities={'volume_A3':5.},protocol={'interpretation':'test'})
+        child=dict(parent,atoms=[atoms[0],dict(atoms[1],residue_name='ASN')])
+        delta=compare_diagnoses(parent,child)
+        self.assertEqual(delta['lost_geometric_hydrogen_bonds'],[])
+        self.assertEqual(delta['retained_geometry_replaced_chemical_contacts'],[edge])
+        self.assertEqual(delta['lost_old_hydrogen_bonds'],[edge])
+
+    def test_membrane_depth_does_not_override_water_channel_connectivity(self):
+        grid=np.zeros((5,5,5),dtype=bool)
+        grid[2,2,:]=True
+        points=np.stack(np.meshgrid(np.arange(5),np.arange(5),np.arange(5),indexing='ij'),axis=-1).reshape(-1,3)
+        mask=np.zeros_like(grid);mask[2,2,2]=True
+        frame=dict(origin=[2.,2.,2.],normal=[0.,0.,1.],half_width_A=.5)
+        classes,_=_boundary_connection_classes(grid,points,mask.ravel(),frame)
+        self.assertEqual(classes.tolist(),['open_water_boundary_only'])
+        grid[:,2,2]=True
+        classes,_=_boundary_connection_classes(grid,points,mask.ravel(),frame)
+        self.assertEqual(classes.tolist(),['open_both_boundaries'])
+        grid[:]=False;grid[:,2,2]=True
+        classes,_=_boundary_connection_classes(grid,points,mask.ravel(),frame)
+        self.assertEqual(classes.tolist(),['open_membrane_boundary_only'])
 
 
 if __name__=='__main__':

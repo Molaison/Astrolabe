@@ -89,6 +89,32 @@ def geometric_hbonds(atoms, *, max_da_distance=3.5, max_ha_distance=2.6,
     return contacts, potential
 
 
+def _boundary_connection_classes(grid, points, mask, membrane):
+    """Local free-space reachability from water and membrane boundary seeds."""
+    boundary=np.zeros(grid.shape,dtype=bool)
+    boundary[[0,-1],:,:]=True
+    boundary[:,[0,-1],:]=True
+    boundary[:,:,[0,-1]]=True
+    reachable=binary_propagation(boundary&grid,mask=grid)
+    classes=np.where(reachable.ravel()[mask],'open_environment_unknown','enclosed').astype('U32')
+    if membrane is None:
+        return classes,reachable
+    normal=np.asarray(membrane['normal'],dtype=float)
+    origin=np.asarray(membrane['origin'],dtype=float)
+    half_width=float(membrane['half_width_A'])
+    if (normal.shape!=(3,) or origin.shape!=(3,) or not np.isfinite(normal).all()
+            or not np.isfinite(origin).all() or np.linalg.norm(normal)<=0 or not np.isfinite(half_width) or not half_width>0):
+        raise ValueError('membrane requires finite origin, nonzero normal and positive half_width_A')
+    normal=normal/np.linalg.norm(normal)
+    membrane_depth=(np.abs((points-origin)@normal)<=half_width).reshape(grid.shape)
+    from_membrane=binary_propagation(boundary&grid&membrane_depth,mask=grid).ravel()[mask]
+    from_water=binary_propagation(boundary&grid&~membrane_depth,mask=grid).ravel()[mask]
+    classes[from_membrane&~from_water]='open_membrane_boundary_only'
+    classes[from_water&~from_membrane]='open_water_boundary_only'
+    classes[from_membrane&from_water]='open_both_boundaries'
+    return classes,reachable
+
+
 def pocket_voids(atoms, *, spacing=.6, shell=6., probe_radius=1.2, membrane=None):
     """Probe-center voxel volume; solvent/membrane labels require a declared plane.
 
@@ -113,26 +139,10 @@ def pocket_voids(atoms, *, spacing=.6, shell=6., probe_radius=1.2, membrane=None
         nearby = tree.query_ball_point(batch, radii.max())
         free[start:start+len(batch)] = [not neighbors or np.all(np.sum((coordinates[neighbors]-point)**2, axis=1) >= radii[neighbors]**2) for point,neighbors in zip(batch,nearby)]
     grid = free.reshape(shape)
-    boundary = np.zeros(shape, bool)
-    boundary[[0,-1],:,:] = True
-    boundary[:,[0,-1],:] = True
-    boundary[:,:,[0,-1]] = True
-    reachable = binary_propagation(boundary & grid, mask=grid)
     pocket = cKDTree(ligand).query(points)[0] <= shell
     mask = free & pocket
     selected = points[mask]
-    connected = reachable.ravel()[mask]
-    classes = np.where(connected, 'open_environment_unknown', 'enclosed').astype('U32')
-    if membrane is not None:
-        normal = np.asarray(membrane['normal'], float)
-        normal /= np.linalg.norm(normal)
-        origin = np.asarray(membrane['origin'], float)
-        half_width = float(membrane['half_width_A'])
-        if half_width <= 0:
-            raise ValueError('membrane half_width_A must be positive')
-        depth = (selected-origin) @ normal
-        classes[connected & (np.abs(depth) <= half_width)] = 'open_membrane_facing'
-        classes[connected & (np.abs(depth) > half_width)] = 'open_water_facing'
+    classes,reachable=_boundary_connection_classes(grid,points,mask,membrane)
     counts = Counter(classes.tolist())
     enclosed_labels, ncomponents = label(grid & ~reachable)
     component_sizes = np.bincount(enclosed_labels.ravel())[1:]
@@ -229,18 +239,32 @@ def write_diagnosis(report, output):
 
 
 def compare_diagnoses(parent, candidate):
-    """Separate target removal, repair, lost contacts and new polar obligations."""
+    """Separate target repair, chemical replacement and newly buried polar atoms."""
     old = {a['id']:a for a in parent['atoms']}
     new = {a['id']:a for a in candidate['atoms']}
-    removed = sorted(k for k,a in old.items() if k not in new or new[k]['residue_name'] != a['residue_name'] or new[k]['roles'] != a['roles'])
-    repaired = sorted(k for k in parent['targets'] if k in new and k not in removed and not new[k]['geometric_bun'])
+    def retained_identity(key, atom):
+        other=new.get(key)
+        if other is None or other['roles']!=atom['roles']:
+            return False
+        if atom.get('group')=='protein_backbone' and other.get('group')=='protein_backbone':
+            return atom.get('element')==other.get('element')
+        return other['residue_name']==atom['residue_name']
+    removed = sorted(k for k,a in old.items() if not retained_identity(k,a))
+    removed_set=set(removed)
+    repaired = sorted(k for k in parent['targets'] if k in new and k not in removed_set and not new[k]['geometric_bun'])
     original_contacts = {(b['donor'], b['acceptor']) for b in parent['hydrogen_bonds']}
     new_contacts = {(b['donor'], b['acceptor']) for b in candidate['hydrogen_bonds']}
+    replaced_contacts={edge for edge in original_contacts&new_contacts if removed_set.intersection(edge)}
+    new_buns=sorted(k for k,a in new.items() if a['geometric_bun'] and
+        (k not in old or not old[k]['geometric_bun'] or k in removed_set))
     return dict(repaired_original_targets=repaired, removed_polar_atoms=removed,
-        removed_original_targets=sorted(set(removed)&set(parent['targets'])),
-        new_geometric_buns=sorted(k for k in candidate['targets'] if k not in old or not old[k]['geometric_bun'] or k in removed),
-        lost_old_hydrogen_bonds=sorted(original_contacts-new_contacts),
-        gained_hydrogen_bonds=sorted(new_contacts-original_contacts),
+        removed_original_targets=sorted(removed_set&set(parent['targets'])),
+        new_geometric_buns=new_buns,
+        new_pocket_geometric_buns=sorted(set(new_buns)&set(candidate['targets'])),
+        lost_old_hydrogen_bonds=sorted((original_contacts-new_contacts)|replaced_contacts),
+        lost_geometric_hydrogen_bonds=sorted(original_contacts-new_contacts),
+        retained_geometry_replaced_chemical_contacts=sorted(replaced_contacts),
+        gained_hydrogen_bonds=sorted((new_contacts-original_contacts)|replaced_contacts),
         cavity_volume_change_A3=candidate['cavities']['volume_A3']-parent['cavities']['volume_A3'],
         protocol_unchanged=parent['protocol']==candidate['protocol'],
         chemistry_interpretation=parent['protocol']['interpretation'])

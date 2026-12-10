@@ -47,6 +47,7 @@ def add_repair_arguments(parser):
     parser.add_argument('--binder-chain',default='A',help='Protein chain (default A).')
     parser.add_argument('--mutable-positions',required=True,nargs='+',type=int,help='Effective 0-based polymer-order positions; covalent endpoints are narrowed automatically.')
     parser.add_argument('--pair-library',type=Path,help='Read-only native residue-pair library; all families remain eligible.')
+    parser.add_argument('--index-cache',type=Path,help='Optional existing geometry index cache directory; content and implementation signatures are validated.')
     parser.add_argument('--ligand-placements',type=Path,help='Existing compact ligand CG placement JSONL.')
     parser.add_argument('--output',required=True,type=Path,help='Repair-node JSON; no model inference is performed.')
     parser.add_argument('--max-candidates',type=int,help='Optional explicit work quota; default exhaustive. A reached quota is never reported as exhaustion.')
@@ -62,7 +63,7 @@ def run_repairs(namespace):
         placements=[json.loads(line) for line in namespace.ligand_placements.read_text().splitlines() if line.strip()]
     report=build_repair_nodes(structure_path=diagnosis['structure'],binder_chain=namespace.binder_chain,
         mutable_positions=namespace.mutable_positions,diagnosis=diagnosis,library_path=namespace.pair_library,
-        max_candidates=namespace.max_candidates,ligand_placements=placements,
+        max_candidates=namespace.max_candidates,ligand_placements=placements,index_cache=namespace.index_cache,
         progress=lambda stage,seconds: print(f'pocket-repair {stage}: {seconds:.3f} s',file=sys.stderr,flush=True))
     namespace.output.parent.mkdir(parents=True,exist_ok=True)
     namespace.output.write_text(json.dumps(report,indent=2)+'\n')

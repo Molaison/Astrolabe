@@ -79,7 +79,7 @@ def sidechain_polar_atoms(aa, coordinates, residue, chain, position):
         records.append(dict(excluded_partner_ids=excluded,id=atom_key(chain,residue.id[1],name,residue.id[2]),chain=chain,
             residue_number=residue.id[1],insertion_code=residue.id[2].strip(),
             residue_name=info.GetResidueName().strip(),position_one_based=position+1,
-            atom_name=name,group='protein_sidechain',roles=sorted(roles[atom.GetIdx()]),
+            atom_name=name,element=atom.GetSymbol(),group='protein_sidechain',roles=sorted(roles[atom.GetIdx()]),
             coordinates=xyz[atom.GetIdx()].tolist(),
             hydrogens=[xyz[a.GetIdx()].tolist() for a in atom.GetNeighbors() if a.GetAtomicNum()==1],
             heavy_neighbors=[xyz[a.GetIdx()].tolist() for a in atom.GetNeighbors() if a.GetAtomicNum()!=1],
@@ -114,6 +114,18 @@ class PocketEnvironment:
         self.xyz=np.asarray([r[0] for r in self.records])
         self.tree=cKDTree(self.xyz)
         self.radii=np.asarray([RADII[r[1]] for r in self.records])
+        # Removing all mutable old sidechains gives an upper bound on exposed
+        # area for any completion. Fixed backbone/ligand atoms never disappear.
+        self.fixed_indices=np.array([i for i,r in enumerate(self.records)
+            if not (r[4]==binder_chain and r[2] in self.mutable and r[3] not in BACKBONE)],dtype=int)
+        self.fixed_xyz=self.xyz[self.fixed_indices]
+        self.fixed_radii=self.radii[self.fixed_indices]
+        self.fixed_tree=cKDTree(self.fixed_xyz)
+        points=diagnosis['protocol']['sphere_points']
+        z=1.-2.*(np.arange(points)+.5)/points
+        azimuth=np.arange(points)*np.pi*(3.-np.sqrt(5.))
+        self.sasa_sphere=np.column_stack((np.sqrt(1-z*z)*np.cos(azimuth),
+            np.sqrt(1-z*z)*np.sin(azimuth),z))
         self.diagnosis=diagnosis
         self.polar=diagnosis['atoms']
         self.polar_tree=cKDTree([a['coordinates'] for a in self.polar])
@@ -157,13 +169,49 @@ class PocketEnvironment:
         support=set()
         for bond in contacts:
             support.update({bond['donor'],bond['acceptor']}&self.target_ids)
-        original=[a for a in self.polar if a['chain']==self.binder_chain and a['position_one_based']==position+1]
+        original=[a for a in self.polar if a['chain']==self.binder_chain and a['position_one_based']==position+1 and a['group']=='protein_sidechain']
         old_aa=seq1(residue.resname)
         removed=[a['id'] for a in original if a['id'] in self.target_ids and (aa!=old_aa or a['id'] not in own)]
         satisfied={b[k] for b in contacts for k in ('donor','acceptor')}
         obligations=[a for a in polar if a['id'] not in satisfied]
+        proven=self.fixed_buried_obligations(coordinates,obligations)
         return dict(target_ids=sorted(support),removed_target_ids=removed,polar_atoms=polar,
-            direct_hydrogen_bonds=contacts,unsatisfied_polar_obligations=obligations)
+            direct_hydrogen_bonds=contacts,unsatisfied_polar_obligations=obligations,
+            fixed_environment_buried_obligations=proven)
+
+    def fixed_buried_obligations(self, coordinates, polar_atoms):
+        """Conservative burial proof under the diagnostic's sampled SASA protocol.
+
+        Only immutable environment plus this complete candidate sidechain occludes
+        the atom. Other mutable sidechains are absent. Area is thus an upper bound
+        for every jointly selected completion on the same sampled sphere.
+        """
+        protocol=self.diagnosis['protocol']
+        probe=protocol['sasa_probe_radius_A']
+        fixed_radii=self.fixed_radii+probe
+        own_names=list(coordinates)
+        own_xyz=np.array([coordinates[name] for name in own_names])
+        own_radii=np.array([RADII[name[0]]+probe for name in own_names])
+        result=[]
+        for atom in polar_atoms:
+            xyz=np.asarray(atom['coordinates'])
+            radius=RADII[atom['element'].upper()]+probe
+            nearby=self.fixed_tree.query_ball_point(xyz,radius+fixed_radii.max())
+            mask=np.array([name!=atom['atom_name'] for name in own_names],dtype=bool)
+            occluders=np.concatenate((self.fixed_xyz[nearby],own_xyz[mask]),axis=0)
+            radii=np.concatenate((fixed_radii[nearby],own_radii[mask]),axis=0)
+            surface=xyz+radius*self.sasa_sphere
+            exposed=np.ones(len(surface),dtype=bool)
+            for center,other_radius in zip(occluders,radii):
+                exposed &= np.sum((surface-center)**2,axis=1)>=other_radius**2
+                if not exposed.any():
+                    break
+            area=float(exposed.mean()*4*np.pi*radius*radius)
+            if area<=protocol['buried_sasa_A2']:
+                result.append(dict(atom_id=atom['id'],sasa_upper_bound_A2=area,
+                    proof='fixed_environment_and_own_sidechain_only',
+                    conditional_on='same_heavy_atom_coordinates_and_declared_chemistry'))
+        return result
 
     def _prepare_space(self):
         if self.grid_space is not None:

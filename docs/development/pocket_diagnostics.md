@@ -56,3 +56,93 @@ same-residue contacts, heavy-atom occlusion and removal from repair. The real TM
 step 146 CLI replay produced 2013 heavy atoms, 606 polar atoms and four pocket
 geometric targets (A20 NE, A112 OG, ZBV ND and NA); this evidence is independent of
 RF3 validation and does not assert improvement from a generated sequence.
+
+## Target-driven local repair sources
+
+The canonical finite geometry-source inspection command is:
+
+    astrolabe design pocket-repair --diagnosis pocket.json --binder-chain A \
+      --mutable-positions 4 6 17 --pair-library native-pairs.json \
+      --ligand-placements placements.jsonl --index-cache existing-cache/pairs \
+      --output repair-nodes.json
+
+Positions are zero-based polymer order. The caller supplies its effective mutation
+mask; explicit protected positions and covalent endpoints further narrow it.
+The diagnosis must match the exact parent structure hash. The Python
+build_repair_nodes API accepts index_cache=None for process-only caching;
+an explicit cache directory reuses validated static library data across processes.
+The cache is an engineering resource, not a scientific search restriction.
+
+pocket_repairs owns candidate sources, pocket_node_geometry owns local
+chemical/contact/clash evidence, and pocket_pair_index conservatively indexes
+the existing native pair geometry. They produce nodes for the shared proposal
+combinator. They do not own sequence RNG, evaluator acceptance, prediction calls,
+or another design loop.
+
+The sources retain original KEEP rotamers, actual ligand-CG placements, alanine
+truncations of mutable sidechain BUN targets, parent-observed polar/nonpolar
+rotamers, and all eligible families and rotamers in the supplied natural pair
+library. Nonpolar cavity and protein/backbone partner options do not need a
+ligand anchor. Pair endpoints use the native six-anchor proper Kabsch transform,
+complete canonical sidechains, attachment checks, source-contact annotations and
+final directional chemistry. Source motifs and the frozen parent supply geometry;
+another project's designed structures are not candidate templates.
+
+Nodes retain the complete sidechain atom-name/coordinate/element mapping,
+identity, author residue number, source provenance, original-target effects,
+removed-target IDs, directional contacts, and unresolved polar obligations.
+A mainchain target cannot be removed by changing the residue's sidechain identity.
+Old mutable sidechain collisions become conditional_replacements; collisions
+with fixed backbone, fixed sidechains or ligand reject the option. A candidate
+pair is also checked for its two new sidechains' mutual collision.
+
+required_partner_sets gives one or more disjunctions of actual compatible node
+IDs. Every set must have a selected member. An empty set is unsatisfiable.
+These supports are computed by polar-atom direction and include KEEP nodes.
+A center rotamer can support several partners; it is not restricted to the one
+pair motif that introduced it. A node's newly unsatisfied polar atom becomes a
+mandatory support requirement only when fixed heavy atoms plus the node's own
+sidechain already establish burial. Removing all other mutable sidechains gives
+an upper bound on its SASA under the same sampled-sphere protocol. Other polar
+obligations require the complete selected-preview diagnosis; they are not
+automatically called BUNs.
+
+Cavity evidence uses the original diagnosis's voxel grid. Each node reports
+filled and freed global flattened voxel IDs, making union coverage and added
+void space auditable. A truncation can remove a polar target while increasing
+void space. The final preview comparison recomputes all polar atoms and cavities.
+Native mmCIF preview export retains numerical heavy-atom precision; ordinary
+three-decimal structure export can otherwise move a ligand-derived voxel grid.
+
+Default source enumeration is exhaustive. The optional --max-candidates is
+an explicit work quota and reaching it reports search_exhausted=false; it is
+not a declaration that the full source has been explored. Source exhaustion is
+separate from the shared combinator's graph-visit limit and sequence deduplication.
+KEEP and same-identity repacks are geometry choices; only actual sequence identity
+changes consume mutation counts.
+
+## Comparison and boundary interpretation
+
+new_geometric_buns covers all complex polar atoms, including new defects just
+outside the original pocket target radius; new_pocket_geometric_buns is its
+pocket subset. Changing a residue's identity preserves its unchanged mainchain
+polar atoms. A sidechain chemical replacement that reuses an atom name is
+reported as replacement even if the geometric contact survives. Reports separate
+lost geometric contacts from contacts whose endpoint chemistry changed.
+
+For a supplied membrane frame, open-space labels follow local boundary
+connectivity. Free boundary cells are divided by depth into water and membrane
+seeds, then flooded separately. The result distinguishes
+open_water_boundary_only, open_membrane_boundary_only and
+open_both_boundaries. An intramembrane voxel connected through an axial water
+channel is therefore not classified by its own depth alone. These are connections
+within the finite local box, not a claim about an unmodelled bulk-solvent path.
+
+Validation includes native fixed-partner and reference-restoration budget
+controls, same-identity inventory retention, strict batched library validation,
+mainchain-polar preservation/support, and fixed-versus-mutable burial controls.
+The explicit frozen-parent replay in test_pocket_repair_science.py uses the
+canonical diagnosis CLI on a full S112A preview. It requires exact retention of
+all untouched heavy coordinates and records polar removal separately from
+directional repair, new BUNs, lost contacts and added void space. It is geometry
+evidence; RF3 validation remains a separate native-run obligation.

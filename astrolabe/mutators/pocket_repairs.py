@@ -61,7 +61,7 @@ def _as_placement(record):
 
 
 def build_repair_nodes(*,structure_path,binder_chain,mutable_positions,diagnosis,library_path=None,
-                       protected_positions=(),max_candidates=None,ligand_placements=(),progress=None):
+                       protected_positions=(),max_candidates=None,ligand_placements=(),index_cache=None,progress=None):
     """Return nodes, statistics and truthful finite-search status.
 
     Positions are polymer-order zero based. max_candidates is an explicit work
@@ -134,7 +134,7 @@ def build_repair_nodes(*,structure_path,binder_chain,mutable_positions,diagnosis
             removed_target_ids=evidence['removed_target_ids'],conditional_replacements=required,
             required_partner_sets=[],source=source,sources=[source],
             geometry=dict(**(details or {}),**evidence,cavity=cavity,filled_voxel_ids=cavity['filled_voxel_ids'],freed_voxel_ids=cavity['freed_voxel_ids'],
-                new_bun_status='requires_joint_preview_diagnosis; polar obligations alone are not buried-unsatisfied'))
+                new_bun_status='fixed_environment_burial_requires_partner; all_other_polar_obligations_require_joint_preview_diagnosis'))
         nodes[identity]=node
         if not force:
             generated+=1
@@ -268,7 +268,7 @@ def build_repair_nodes(*,structure_path,binder_chain,mutable_positions,diagnosis
         for position in sorted(target_positions):
             specifications.append(dict(chain=binder_chain,position=position+1,sequence='mutable' if position in mutable else 'fixed',
                 sidechain='template' if position in mutable else 'fixed',residue_type=None))
-        if any(a['group']=='ligand' and a['id'] in diagnosis['targets'] for a in diagnosis['atoms']):
+        if any(a['group'] in ('ligand','protein_backbone') and a['id'] in diagnosis['targets'] for a in diagnosis['atoms']):
             specifications.append(dict(chain=binder_chain,position=None,sequence='mutable',sidechain='template',residue_type=None))
         for first in specifications:
             if max_candidates is not None and generated>=max_candidates:
@@ -280,10 +280,17 @@ def build_repair_nodes(*,structure_path,binder_chain,mutable_positions,diagnosis
                 mutable_positions=sorted(mutable),library_path=library_path,
                 sites=[first,dict(chain=binder_chain,position=None,sequence='mutable',sidechain='template',residue_type=None)],
                 max_candidates=remaining,clash_checker=clash_checker,placement_filter=placement_filter,
+                index_cache=index_cache,
                 target_atoms=target_atoms,removal_targets=[(binder_chain,first['position']-1)] if first['position'] is not None and first['sequence']=='mutable' else ())
             tick('pair_search_finished_'+str(first['position']))
             exhausted &= pairs['search_exhausted']
-            pair_reports.append({k:v for k,v in pairs.items() if k!='options'})
+            pair_reports.append(dict(first_site=dict(first),returned_options=len(pairs['options']),
+                **{k:v for k,v in pairs.items() if k!='options'}))
+            stats['pair_options_returned']+=len(pairs['options'])
+            if progress is not None:
+                count=pairs['statistics'].get('backbone_fits',0)
+                progress(f"pair_source_{first['position']}: fitted={count}, options={len(pairs['options'])}",
+                    time.monotonic()-start)
             for pair in pairs['options']:
                 made=[]
                 for side in pair['metadata']['placed_sidechains']:
@@ -306,6 +313,9 @@ def build_repair_nodes(*,structure_path,binder_chain,mutable_positions,diagnosis
     fixed_support={identity:set() for identity in nodes}
     for identity,node in nodes.items():
         own=polar_by_node[identity]
+        if node['action']!='keep':
+            demands[identity].update(record['atom_id'] for record in
+                node['geometry'].get('fixed_environment_buried_obligations',()))
         for bond in node['geometry']['direct_hydrogen_bonds']:
             for endpoint,other in (('donor','acceptor'),('acceptor','donor')):
                 if bond[endpoint] not in own:

@@ -599,7 +599,11 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
                 indexed = query_fits(target, params['max_backbone_rmsd'],
                     site_types=[([actual] if spec['sequence']=='fixed' else spec['residue_type'])
                                 for spec,actual in zip(specs,actual_types)],site_keys=keys,
-                    mutable_endpoints=[spec['sequence']=='mutable' for spec in specs])
+                    mutable_endpoints=[spec['sequence']=='mutable' for spec in specs],
+                    attachment_limits=dict(
+                        max_ca_cb_length_delta=params['max_ca_cb_length_delta'],
+                        max_ca_cb_angle_delta_degrees=params['max_ca_cb_angle_delta_degrees'],
+                        template_endpoints=[spec['sidechain']=='template' for spec in specs]))
                 counts.update(indexed['counts'])
                 fitted_records = indexed['fits']
             else:
@@ -1072,7 +1076,25 @@ def write_preview(structure_path, result, output_path):
     output_path = Path(output_path)
     if output_path.resolve() == Path(structure_path).resolve():
         raise ValueError('preview must not overwrite its input structure')
-    writer = MMCIFIO() if output_path.suffix.lower() in ('.cif', '.mmcif') else PDBIO()
+    is_cif=output_path.suffix.lower() in ('.cif', '.mmcif')
+    writer = MMCIFIO() if is_cif else PDBIO()
     writer.set_structure(model)
+    if is_cif:
+        # MMCIFIO's structure writer rounds to three decimal places. The native
+        # prediction may carry higher precision; rounding immutable ligand atoms
+        # can also shift a ligand-anchored diagnostic voxel grid.
+        from io import StringIO
+        from Bio.PDB.MMCIF2Dict import MMCIF2Dict
+        buffer=StringIO()
+        writer.save(buffer)
+        buffer.seek(0)
+        data=MMCIF2Dict(buffer)
+        atoms=[atom for chain in model for residue in chain.get_unpacked_list()
+               for atom in residue.get_unpacked_list()]
+        if data['_atom_site.label_atom_id'] != [atom.name for atom in atoms]:
+            raise ValueError('mmCIF writer atom order differs from preview model')
+        for axis,index in (('x',0),('y',1),('z',2)):
+            data['_atom_site.Cartn_'+axis]=[format(float(atom.coord[index]),'.17g') for atom in atoms]
+        writer.set_dict(data)
     writer.save(str(output_path))
     return str(output_path)
