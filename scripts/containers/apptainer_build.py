@@ -1625,6 +1625,9 @@ def _build_overlay(args, repo_root):
         raise ValueError(f"{base_path}: base identity does not match {sif}")
     from packaging.utils import canonicalize_name
 
+    if not args.overlay_stage_dir:
+        # A pre-staged tree keeps the on-disk prefix the caller supplied.
+        args.overlay_tool = layered_runtime.canonical_layer_software(args.overlay_tool)
     tool = layered_runtime.load_layered_catalog(repo_root).get(args.overlay_tool, {})
     rules = tool.get("allowlisted_core_overrides", {})
 

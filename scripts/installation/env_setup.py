@@ -1141,7 +1141,7 @@ def _uv_build_specs(selected, ctx):
     if not specs:
         return {}, set()
     sys.path[:0] = [str(REPO_ROOT / "scripts"), str(REPO_ROOT)]
-    from installation.layered_runtime import load_base_spec, load_layered_catalog
+    from installation.layered_runtime import canonical_layer_software, load_base_spec, load_layered_catalog
 
     common = {"name", "manager", "base_id", "uv_cache_dir", "export", "exports"}
     explicit = {"pip", "require_same_filesystem"}
@@ -1223,6 +1223,7 @@ def _uv_build_specs(selected, ctx):
             continue
 
         if tool:
+            tool = canonical_layer_software(tool)
             if catalog is None:
                 catalog = load_layered_catalog(REPO_ROOT)
             entry = catalog.get(tool)
@@ -2109,6 +2110,17 @@ def main():
     envs = spec.get("layered_envs", spec["envs"]) if args.profile == "layered" else spec["envs"]
     if not isinstance(envs, list):
         raise ValueError("The selected environment section must be a list")
+
+    if args.profile == "layered" and spec_path == REPO_ROOT / "config/third_party_envs.yaml":
+        # Only the built-in recipe owns these environment names. Custom specs
+        # may intentionally use another prefix with the same name.
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        from installation.layered_runtime import canonical_layer_software
+
+        if args.only:
+            args.only = ",".join(canonical_layer_software(name) for name in _parse_env_name_csv(args.only))
+        if args.exclude:
+            args.exclude = ",".join(canonical_layer_software(name) for name in _parse_env_name_csv(args.exclude))
 
     profile_only = None
     if args.only is None and ENV_PROFILES[args.profile] is not None:

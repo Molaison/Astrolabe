@@ -138,6 +138,7 @@ layered_envs:
     tool: ligandmpnn
     export:
       subprocess_envs.ligandmpnn.python_bin: "{{PYTHON_BIN}}"
+      subprocess_envs.proteinmpnn.python_bin: "{{PYTHON_BIN}}"
   - name: nampnn
     manager: uv-thin-layer
     base_id: base-v1
@@ -145,12 +146,6 @@ layered_envs:
     export:
       subprocess_envs.nampnn.python_bin: "{{PYTHON_BIN}}"
       subprocess_envs.nampnn.repo_path: "{{REPO_ROOT}}/vendor/na_mpnn"
-  - name: proteinmpnn
-    manager: uv-thin-layer
-    base_id: base-v1
-    tool: proteinmpnn
-    export:
-      subprocess_envs.proteinmpnn.python_bin: "{{PYTHON_BIN}}"
   - name: esmfold2
     manager: uv-thin-layer
     base_id: base-v2

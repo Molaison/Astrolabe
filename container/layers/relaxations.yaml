@@ -284,20 +284,6 @@ tools:
       rather than publishing package metadata. Base v1 has the Python dependencies; OpenBabel
       comes from the shared Conda layer. Verify bindings on the intended interpreter at L1.
 
-  proteinmpnn:
-    assigned_base: base-v1
-    requirement_file: tools/proteinmpnn.in
-    manifest_paths: []
-    upstream_overconstrained: []
-    relaxed_specs: []
-    stripped_non_inference_deps: []
-    allowlisted_core_overrides: {}
-    compatibility_status: verify
-    note: >-
-      Source-only. astrolabe/mutators/proteinmpnn.py uses the in-tree LigandMPNN runtime. Torch,
-      NumPy, ProDy and OmegaConf come from container/requirements.runtime.lock; no separate
-      vendor Python install is used.
-
   esmfold2:
     assigned_base: base-v2
     requirement_file: tools/esmfold2.in

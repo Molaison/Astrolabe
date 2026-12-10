@@ -436,6 +436,14 @@ python scripts/installation/env_setup.py --profile layered \
   --write-env-yaml "$HOME/.gh_envs/layered-deps.yaml" --verify-env-yaml
 ```
 
+In the built-in layered recipe, selecting `--only proteinmpnn,ligandmpnn`
+selects one environment. The compatibility export
+`subprocess_envs.proteinmpnn.python_bin` and the `ligandmpnn` export point to
+that same environment. Custom site recipe names are not rewritten.
+Host thin layers inherit the explicitly selected base's site-packages
+without enabling system-site packages in the layer venv; deduplicating
+the install does not authorize a different base interpreter.
+
 This is a partial build, not an install of every layer. Use
 `astrolabe setup --runner-backend layered-host` to prepare model assets and
 activate a runtime. The Python commands do not require just. The optional `just env-setup`
