@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import coordinator
+from .native_mutation_state import MutationContextPolicy
 from .native_scores import (
     NATIVE_SCORES_ENVELOPE_CODEC, NATIVE_SCORES_REFERENCE_CODECS,
     restore_scores, scores_to_evidence,
@@ -156,6 +157,7 @@ class PortableNativeMath:
         DecisionResult,
     ]
     requires_mutation_context: bool = False
+    mutation_context_policy: MutationContextPolicy | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.identity, Key):
@@ -164,6 +166,13 @@ class PortableNativeMath:
             raise TypeError("portable native math callbacks must be callable")
         if type(self.requires_mutation_context) is not bool:
             raise TypeError("requires_mutation_context must be boolean")
+        if self.mutation_context_policy is not None and not isinstance(
+            self.mutation_context_policy,
+            MutationContextPolicy,
+        ):
+            raise TypeError(
+                "mutation_context_policy must be MutationContextPolicy or None"
+            )
 
 
 class PortableNativeFlow:
@@ -277,6 +286,11 @@ class PortableNativeFlow:
         self.sampling_policy = sampling_policy
         self.assemblies = normalized_assemblies
         self.math = math
+        producer_policy = getattr(mutator, "mutation_context", None)
+        if (math.mutation_context_policy is not None and producer_policy is not None
+                and math.mutation_context_policy != producer_policy):
+            raise ValueError("Mutation producer and decision math declare different receipt policies")
+        self.mutation_context_policy = producer_policy or math.mutation_context_policy
         self.runtime_context = runtime_context
         self.sample_protocol = sample_protocol
         self.initialization_order = initialization_order
@@ -665,7 +679,10 @@ class PortableNativeFlow:
         proposal = proposals.items[0]
         if proposal.candidate.system != self.system.identity:
             raise ValueError("native Proposal returned a candidate from another System")
-        if self.math.requires_mutation_context:
+        if (
+            self.math.requires_mutation_context
+            or self.mutation_context_policy is not None
+        ):
             from .portable_native_math import validate_mutation_context_artifacts
 
             validate_mutation_context_artifacts(
@@ -673,7 +690,7 @@ class PortableNativeFlow:
                 before=before,
                 sample=work.sample,
                 step=step,
-                policy=None,
+                policy=self.mutation_context_policy,
                 data=self.data,
                 system=self.system,
                 contract_seed=self.contract.seed,

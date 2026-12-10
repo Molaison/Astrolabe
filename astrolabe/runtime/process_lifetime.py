@@ -13,12 +13,54 @@ ManagedProcess = subprocess.Popen
 
 __all__ = [
     "ManagedProcess",
+    "live_process_group_members",
     "managed_process_scope",
     "owned_process_group",
     "protect_worker_lifetime",
     "spawn_managed_process",
     "terminate_process_tree",
 ]
+
+
+def _read_proc_stat(pid: int) -> tuple[bytes, int, int] | None:
+    """Return ``(state, pgrp, starttime)`` for ``pid`` from Linux ``/proc``, or ``None``."""
+    try:
+        with open(f"/proc/{int(pid)}/stat", "rb") as handle:
+            raw = handle.read()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    parts = raw.rsplit(b")", 1)
+    if len(parts) != 2:
+        return None
+    fields = parts[1].split()
+    if len(fields) <= 19:
+        return None
+    try:
+        return fields[0], int(fields[2]), int(fields[19])
+    except ValueError:
+        return None
+
+
+def live_process_group_members(pgid: int) -> list[int] | None:
+    """Return non-zombie Linux member PIDs for ``pgid``, or ``None`` if ``/proc`` is unavailable."""
+    if not os.path.isdir("/proc"):
+        return None
+    members: list[int] = []
+    try:
+        entries = list(os.scandir("/proc"))
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        stat = _read_proc_stat(pid)
+        if stat is None:
+            continue
+        state, proc_pgrp, _starttime = stat
+        if proc_pgrp == pgid and state not in {b"Z", b"X"}:
+            members.append(pid)
+    return members
 
 
 def owned_process_group(proc: Any) -> int | None:
@@ -75,9 +117,17 @@ def spawn_managed_process(
     )
     owns_group = bool(start_new_session) or popen_kwargs.get("process_group") == 0
     owned_pgid = getattr(proc, "pid", None) if owns_group else None
+    leader_stat = (
+        _read_proc_stat(int(owned_pgid))
+        if owns_group and owned_pgid is not None
+        else None
+    )
+    leader_starttime = None if leader_stat is None else leader_stat[2]
     try:
         setattr(proc, "_astrolabe_owns_process_group", owns_group)
         setattr(proc, "_astrolabe_owned_pgid", owned_pgid)
+        setattr(proc, "_astrolabe_leader_starttime", leader_starttime)
+        setattr(proc, "_astrolabe_owned_pgid_gone", False)
     except (AttributeError, TypeError):
         pass
     return proc
@@ -102,6 +152,11 @@ def _resolve_target_pgid(
             raise RuntimeError(
                 "Refusing to signal the current process group during cleanup"
             )
+        recorded = owned_process_group(proc)
+        if getattr(proc, "_astrolabe_owns_process_group", None) is False or (
+            recorded is not None and target != recorded
+        ):
+            raise RuntimeError("Explicit process group differs from managed ownership")
         return target
 
     owns_pg = getattr(proc, "_astrolabe_owns_process_group", None)
@@ -150,6 +205,29 @@ def _resolve_target_pgid(
     return int(pid)
 
 
+def _mark_pgid_gone(proc: Any) -> None:
+    try:
+        setattr(proc, "_astrolabe_owned_pgid_gone", True)
+    except (AttributeError, TypeError):
+        pass
+
+
+def _is_pgid_recycled(proc: Any, target_pgid: int, *, leader_done: bool) -> bool:
+    """Return True when ``target_pgid`` no longer belongs to ``proc``'s owned group."""
+    if getattr(proc, "_astrolabe_owned_pgid_gone", False):
+        return True
+    expected_starttime = getattr(proc, "_astrolabe_leader_starttime", None)
+    leader_stat = _read_proc_stat(target_pgid)
+    if leader_stat is not None:
+        if expected_starttime is not None and leader_stat[2] != expected_starttime:
+            return True
+        if leader_done and target_pgid == getattr(proc, "pid", None):
+            # Once proc.poll() reaped the leader PID, any /proc/<pid>/stat entry
+            # at that numeric PID belongs to a recycled unrelated process.
+            return True
+    return False
+
+
 def _pgid_exists(pgid: int) -> bool:
     try:
         os.killpg(pgid, 0)
@@ -157,11 +235,35 @@ def _pgid_exists(pgid: int) -> bool:
         return False
     except PermissionError:
         return True
-    return True
+    try:
+        members = live_process_group_members(pgid)
+    except PermissionError:
+        return True  # Incomplete visibility is not confirmation of exit.
+    return members is None or bool(members)
 
 
-def _wait_pgid_gone(pgid: int, deadline: float) -> bool:
-    while _pgid_exists(pgid):
+def _pgid_has_live_owned_members(
+    proc: Any,
+    target_pgid: int,
+    *,
+    leader_done: bool,
+) -> bool:
+    if _is_pgid_recycled(proc, target_pgid, leader_done=leader_done):
+        _mark_pgid_gone(proc)
+        return False
+    return _pgid_exists(target_pgid)
+
+
+def _wait_pgid_gone(
+    proc: Any,
+    pgid: int,
+    deadline: float,
+) -> bool:
+    while _pgid_has_live_owned_members(
+        proc,
+        pgid,
+        leader_done=proc.poll() is not None,
+    ):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
@@ -182,7 +284,11 @@ def terminate_process_tree(
     )
     if target_pgid is not None:
         leader_done = proc.poll() is not None
+        if _is_pgid_recycled(proc, target_pgid, leader_done=leader_done):
+            _mark_pgid_gone(proc)
+            return proc.returncode
         if leader_done and not _pgid_exists(target_pgid):
+            _mark_pgid_gone(proc)
             return proc.returncode
         deadline = time.monotonic() + max(0.0, float(timeout))
         try:
@@ -195,20 +301,28 @@ def terminate_process_tree(
                 proc.wait(timeout=remaining)
             except subprocess.TimeoutExpired:
                 pass
-        _wait_pgid_gone(target_pgid, deadline)
-        if proc.poll() is None or _pgid_exists(target_pgid):
+        _wait_pgid_gone(proc, target_pgid, deadline)
+        leader_done = proc.poll() is not None
+        if not leader_done or _pgid_has_live_owned_members(
+            proc, target_pgid, leader_done=leader_done
+        ):
             kill_deadline = time.monotonic() + max(0.0, float(timeout))
-            try:
-                os.killpg(target_pgid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            if not _is_pgid_recycled(
+                proc, target_pgid, leader_done=proc.poll() is not None
+            ):
+                try:
+                    os.killpg(target_pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             if proc.poll() is None:
                 proc.wait(timeout=timeout)
-            if not _wait_pgid_gone(target_pgid, kill_deadline):
+            if not _wait_pgid_gone(proc, target_pgid, kill_deadline):
                 raise subprocess.TimeoutExpired(
                     getattr(proc, "args", f"pgid:{target_pgid}"),
                     timeout,
                 )
+        if proc.poll() is not None:
+            _mark_pgid_gone(proc)
         return proc.returncode
 
     if proc.poll() is not None:

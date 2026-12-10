@@ -19,7 +19,6 @@ from astrolabe.config import run_config_lifecycle
 from astrolabe.core.nonstandard_residues import build_nonstandard_aliases_and_user_ccd
 from astrolabe.core.protomer_config_parser import MutableTypes, Protomer, SegmentManager
 from astrolabe.core.runtime_context import (
-    _ACTIVE_RUNTIME_CONTEXT,
     bind_runtime_context,
     is_isolated_runtime_context,
     resolve_runtime_context,
@@ -64,7 +63,6 @@ def _prepared_context_scope(prepared_context, runtime_context=None):
         return bind_runtime_context(runtime_context)
     if (
         prepared_context is not None
-        and _ACTIVE_RUNTIME_CONTEXT.get() is None
         and is_isolated_runtime_context(prepared_context)
     ):
         return bind_runtime_context(prepared_context)
@@ -228,10 +226,11 @@ class PreparedPipelineState:
         return self._progress["phase"]
 
     def begin_initialization(self):
-        self.runtime_context.require_current()
-        if self.initialization_state != "prepared":
-            raise RuntimeError(f"Pipeline initialization is {self.initialization_state}")
-        self._progress["phase"] = "initializing"
+        with _prepared_context_scope(self.runtime_context):
+            self.runtime_context.require_current()
+            if self.initialization_state != "prepared":
+                raise RuntimeError(f"Pipeline initialization is {self.initialization_state}")
+            self._progress["phase"] = "initializing"
 
     def finish_initialization(self, error=None):
         self._progress["phase"] = "failed" if error is not None else "input_ready"

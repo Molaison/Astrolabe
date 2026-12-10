@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from contextvars import copy_context
 from dataclasses import asdict, dataclass
 import math
@@ -41,6 +42,9 @@ __all__ = [
     "resolve_workers_per_gpu",
     "resolve_vram_workers",
     "GpuEvaluatorPool",
+    "runner_shutdown_lock",
+    "close_runner_pool_worker",
+    "shutdown_runner_pool",
 ]
 
 
@@ -175,19 +179,15 @@ def _default_invoke(worker: Any, request: Any) -> Any:
     )
 
 
-def _close_worker_quietly(worker: Any, closer: Callable[[Any], None] | None) -> None:
+def _close_worker(worker: Any, closer: Callable[[Any], None] | None) -> None:
     if worker is None:
         return
-    try:
-        if closer is not None:
-            closer(worker)
-        else:
-            close_fn = getattr(worker, "close", None)
-            if callable(close_fn):
-                close_fn()
-    except Exception:
-        # Best-effort cleanup must never mask the primary failure.
-        pass
+    if closer is not None:
+        closer(worker)
+    else:
+        close_fn = getattr(worker, "close", None)
+        if callable(close_fn):
+            close_fn()
 
 
 @dataclass(frozen=True)
@@ -407,7 +407,9 @@ class GpuEvaluatorPool:
 
         self._cv = threading.Condition(threading.RLock())
         self._cursor = 0
+        self._closing = False
         self._closed = False
+        self._close_attempt: Future | None = None
         self._request_counter = 0
         self._in_flight = 0
         self._peak_in_flight = 0
@@ -434,9 +436,12 @@ class GpuEvaluatorPool:
                         worker = worker_factory(index, self.device)
                         slot = _WorkerSlot(index, self.device, worker, initialized=True)
                     created.append(slot)
-            except BaseException:
+            except BaseException as error:
                 for slot in created:
-                    _close_worker_quietly(slot.worker, self._worker_closer)
+                    try:
+                        _close_worker(slot.worker, self._worker_closer)
+                    except BaseException as cleanup:
+                        error.add_note(f"worker {slot.slot_index} cleanup failed: {cleanup!r}")
                 raise
             self._slots = created
 
@@ -460,11 +465,21 @@ class GpuEvaluatorPool:
             and slot.in_flight < self.max_inflight_per_worker
         ]
 
+    @property
+    def is_closing(self) -> bool:
+        with self._cv:
+            return self._closing or self._closed
+
+    @property
+    def is_closed(self) -> bool:
+        with self._cv:
+            return self._closed
+
     def _acquire_slot(self) -> tuple[_WorkerSlot, int, int]:
         """Select least-pending healthy worker slot with round-robin tie-breaking."""
         with self._cv:
             while True:
-                if self._closed:
+                if self._closing or self._closed:
                     raise WorkerPoolError("GpuEvaluatorPool is closed")
                 available = self._available_slots_locked()
                 if available:
@@ -493,7 +508,7 @@ class GpuEvaluatorPool:
             if self._worker_factory is None:
                 raise WorkerPoolError(f"Worker slot {slot.slot_index} has no worker_factory")
             with self._cv:
-                if self._closed:
+                if self._closing or self._closed:
                     raise WorkerPoolError("GpuEvaluatorPool is closed")
                 if slot.quarantined or not slot.healthy:
                     raise PoolExhaustedError(
@@ -501,13 +516,13 @@ class GpuEvaluatorPool:
                     )
             worker = self._worker_factory(slot.slot_index, slot.device)
             with self._cv:
-                rejected = self._closed or slot.quarantined or not slot.healthy
-                if not rejected:
-                    slot.worker = worker
-                    slot.initialized = True
+                rejected = self._closing or self._closed or slot.quarantined or not slot.healthy
+                # Publish ownership even on rejection: close waits for this
+                # executor lane, and quarantine cleanup retains failed handles.
+                slot.worker = worker
+                slot.initialized = True
             if rejected:
                 # The slot was fenced while the worker was being created.
-                _close_worker_quietly(worker, self._worker_closer)
                 raise PoolExhaustedError(
                     f"GPU worker slot {slot.slot_index} was quarantined during initialization"
                 )
@@ -551,12 +566,20 @@ class GpuEvaluatorPool:
                 and self._recycle_quarantined
                 and self._worker_factory is not None
                 and slot.recycled_count < self._max_recycles_per_worker
-                and not self._closed
+                and not (self._closing or self._closed)
             )
-        _close_worker_quietly(worker, self._worker_closer)
+        try:
+            _close_worker(worker, self._worker_closer)
+        except BaseException:
+            with self._cv:
+                slot.worker = worker
+                slot.initialized = worker is not None
+                slot.close_pending = False
+                self._cv.notify_all()
+            raise
         with self._cv:
             slot.close_pending = False
-            if can_recycle and not self._closed:
+            if can_recycle and not (self._closing or self._closed):
                 slot.recycled_count += 1
                 slot.generation += 1
                 slot.healthy = True
@@ -613,7 +636,7 @@ class GpuEvaluatorPool:
     def _slot_still_valid(self, slot: _WorkerSlot, generation: int) -> bool:
         with self._cv:
             return (
-                not self._closed
+                not (self._closing or self._closed)
                 and slot.generation == generation
                 and slot.healthy
                 and not slot.quarantined
@@ -733,7 +756,14 @@ class GpuEvaluatorPool:
             # The failing/in-flight request has released its reservation before
             # we consider tearing the worker down.
             if slot is not None:
-                self._maybe_close_quarantined_slot(slot)
+                try:
+                    self._maybe_close_quarantined_slot(slot)
+                except BaseException as cleanup:
+                    if error is None:
+                        error = cleanup
+                        ok = False
+                    else:
+                        error.add_note(f"quarantined worker cleanup failed: {cleanup!r}")
 
             future.telemetry = telemetry
             if ok:
@@ -746,7 +776,7 @@ class GpuEvaluatorPool:
         """Submit one request to the pool and return a ``PoolFuture``."""
         submitted_ns = time.monotonic_ns()
         with self._cv:
-            if self._closed:
+            if self._closing or self._closed:
                 raise WorkerPoolError("GpuEvaluatorPool is closed")
             if not self._healthy_slots_locked():
                 raise PoolExhaustedError(
@@ -830,47 +860,61 @@ class GpuEvaluatorPool:
 
     snapshot = telemetry
 
-    def _close_all_workers(self) -> None:
-        for slot in self._slots:
+    def _drain_and_close(self, attempt: Future) -> None:
+        # Joining also waits for lazy construction and quarantine cleanup. No
+        # other lane may touch these slots once shutdown returns.
+        try:
+            self._executor.shutdown(wait=True)
+            errors = []
+            for slot in self._slots:
+                try:
+                    _close_worker(slot.worker, self._worker_closer)
+                except BaseException as error:
+                    errors.append(error)  # retain failed handle for explicit retry
+                else:
+                    with self._cv:
+                        slot.worker = None
+                        slot.initialized = False
+            if errors:
+                for other in errors[1:]:
+                    errors[0].add_note(f"additional worker cleanup error: {other!r}")
+                raise errors[0]
+        except BaseException as error:
+            attempt.set_exception(error)
+        else:
             with self._cv:
-                if slot.close_pending:
-                    continue
-                slot.close_pending = True
-                worker = slot.worker
-                slot.worker = None
-                slot.initialized = False
-            _close_worker_quietly(worker, self._worker_closer)
-            with self._cv:
-                slot.close_pending = False
+                self._closed = True
+            attempt.set_result(None)
 
     def close(self, *, wait: bool = True) -> None:
-        """Stop accepting new requests, drain active work, and close all workers.
+        """Fence admission and join one cleanup pass (asynchronously if requested).
 
-        ``wait=False`` never tears down a worker that is still executing: the
-        executor is drained (and workers closed) on a daemon cleanup thread.
+        Concurrent closers share its result. An explicit close after a failed
+        pass retries only retained handles. No issued request is replayed.
         """
         with self._cv:
             if self._closed:
                 return
-            self._closed = True
-            self._cv.notify_all()
-        executor = self._executor
+            attempt = self._close_attempt
+            drive = attempt is None or attempt.done()
+            if drive:
+                self._close_attempt = attempt = Future()
+                self._closing = True
+                self._cv.notify_all()
+        if drive:
+            if wait:
+                self._drain_and_close(attempt)
+            else:
+                try:
+                    threading.Thread(
+                        target=self._drain_and_close, args=(attempt,),
+                        name="gpu-evaluator-pool-close", daemon=True,
+                    ).start()
+                except BaseException as error:
+                    attempt.set_exception(error)
+                    raise
         if wait:
-            executor.shutdown(wait=True)
-            self._close_all_workers()
-            return
-
-        def _deferred_close() -> None:
-            try:
-                executor.shutdown(wait=True)
-            finally:
-                self._close_all_workers()
-
-        threading.Thread(
-            target=_deferred_close,
-            name="gpu-evaluator-pool-close",
-            daemon=True,
-        ).start()
+            attempt.result()
 
     def __enter__(self) -> GpuEvaluatorPool:
         return self
@@ -878,3 +922,129 @@ class GpuEvaluatorPool:
     def __exit__(self, exc_type, exc, tb) -> bool:
         self.close(wait=True)
         return False
+
+
+_RUNNER_SHUTDOWN_LOCK_GUARD = threading.Lock()
+
+
+def runner_shutdown_lock(runner: Any) -> threading.RLock:
+    """Return the single per-runner shutdown owner lock, even for ``__new__`` instances."""
+    lock = getattr(runner, "_shutdown_lock", None)
+    if lock is not None:
+        return lock
+    with _RUNNER_SHUTDOWN_LOCK_GUARD:
+        lock = getattr(runner, "_shutdown_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            setattr(runner, "_shutdown_lock", lock)
+        return lock
+
+
+def close_runner_pool_worker(runner: Any, worker: Any) -> None:
+    """Close one pooled runner worker and track unresolved failures under ``_pool_lock``."""
+    try:
+        worker.shutdown()
+    except Exception as error:
+        pool_lock = getattr(runner, "_pool_lock", None)
+        with pool_lock if pool_lock is not None else nullcontext():
+            runner._cleanup_pending = True
+            errors = getattr(runner, "_pool_cleanup_errors", None)
+            if errors is None:
+                errors = []
+                runner._pool_cleanup_errors = errors
+            errors.append(error)
+            failed_workers = getattr(runner, "_failed_pool_workers", None)
+            if failed_workers is None:
+                failed_workers = []
+                runner._failed_pool_workers = failed_workers
+            if all(existing is not worker for existing in failed_workers):
+                failed_workers.append(worker)
+        # Ownership transferred to the runner retry list. Do not also retain
+        # this worker in its former slot. shutdown reports the recorded error.
+        return
+    except BaseException:
+        # Non-Exception BaseException (e.g. KeyboardInterrupt) propagates out of
+        # pool.close() with the slot worker preserved on the pool; keep the fence
+        # up without duplicating the worker in _failed_pool_workers.
+        pool_lock = getattr(runner, "_pool_lock", None)
+        with pool_lock if pool_lock is not None else nullcontext():
+            runner._cleanup_pending = True
+        raise
+
+
+def shutdown_runner_pool(
+    runner: Any,
+) -> tuple[list[BaseException], list[BaseException], bool]:
+    """Close ``runner._pool`` and retry failed workers under the single shutdown owner."""
+    pool_close_errors: list[BaseException] = []
+    pool_worker_errors: list[BaseException] = []
+    pool_lock = getattr(runner, "_pool_lock", None)
+
+    with pool_lock if pool_lock is not None else nullcontext():
+        pool = getattr(runner, "_pool", None)
+        failed_workers = list(getattr(runner, "_failed_pool_workers", None) or ())
+        if hasattr(runner, "_failed_pool_workers"):
+            runner._failed_pool_workers = []
+        prior_errors = list(getattr(runner, "_pool_cleanup_errors", None) or ())
+        if hasattr(runner, "_pool_cleanup_errors"):
+            runner._pool_cleanup_errors = []
+        untracked_prior_errors = [] if failed_workers else prior_errors
+        # Fence pool creation even when shutdown won the race before _get_pool.
+        runner._cleanup_pending = True
+
+    if pool is not None:
+        try:
+            pool.close(wait=True)
+        except BaseException as error:
+            pool_close_errors.append(error)
+        else:
+            pool_confirmed_closed = bool(getattr(pool, "is_closed", True))
+            if pool_confirmed_closed:
+                with pool_lock if pool_lock is not None else nullcontext():
+                    if getattr(runner, "_pool", None) is pool:
+                        runner._pool = None
+            else:
+                pool_close_errors.append(
+                    RuntimeError("GPU evaluator pool cleanup did not confirm worker shutdown")
+                )
+        with pool_lock if pool_lock is not None else nullcontext():
+            new_worker_errors = list(getattr(runner, "_pool_cleanup_errors", None) or ())
+            if hasattr(runner, "_pool_cleanup_errors"):
+                runner._pool_cleanup_errors = []
+        for error in new_worker_errors:
+            if all(error is not existing for existing in pool_close_errors):
+                pool_worker_errors.append(error)
+
+    if untracked_prior_errors:
+        pool_worker_errors.extend(untracked_prior_errors)
+        with pool_lock if pool_lock is not None else nullcontext():
+            existing_errors = getattr(runner, "_pool_cleanup_errors", None)
+            if existing_errors is None:
+                runner._pool_cleanup_errors = list(untracked_prior_errors)
+            else:
+                existing_errors.extend(untracked_prior_errors)
+
+    still_failed_workers: list[Any] = []
+    for worker in failed_workers:
+        try:
+            worker.shutdown()
+        except BaseException as error:
+            still_failed_workers.append(worker)
+            pool_worker_errors.append(error)
+    if still_failed_workers:
+        with pool_lock if pool_lock is not None else nullcontext():
+            existing_failed = getattr(runner, "_failed_pool_workers", None)
+            if existing_failed is None:
+                existing_failed = []
+                runner._failed_pool_workers = existing_failed
+            for worker in still_failed_workers:
+                if all(item is not worker for item in existing_failed):
+                    existing_failed.append(worker)
+
+    with pool_lock if pool_lock is not None else nullcontext():
+        pool_unresolved = (
+            getattr(runner, "_pool", None) is not None
+            or bool(getattr(runner, "_failed_pool_workers", None))
+            or bool(getattr(runner, "_pool_cleanup_errors", None))
+        )
+    return pool_close_errors, pool_worker_errors, pool_unresolved
