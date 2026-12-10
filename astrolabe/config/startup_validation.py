@@ -41,7 +41,7 @@ _STAGE_FIELDS = frozenset({
 
 def _check_evaluator_aggregation(cfg, errors):
     from astrolabe.evaluators.aggregation import (
-        configured_group_backends, evaluator_aliases, optional_members, scalar_aggregation_plan,
+        configured_group_backends, evaluator_aliases, native_current_slot_members, optional_members, scalar_aggregation_plan,
     )
 
     stages = cfg.get("stages") or {}
@@ -107,9 +107,28 @@ def _check_evaluator_aggregation(cfg, errors):
                 errors.append("native_scores_capture requires the ordinary initial-candidate owner")
             if search.get("prediction_artifact") or cfg.get("recovery") or cfg.get("root_prediction_receipt"):
                 errors.append(f"stages.{name}: group prediction capture/recovery correspondence is not qualified")
-            if ((cfg.get("mutator") or {}).get("proposal_batch")
-                    and (set(backends.values()) != {"dummy"} or search.get("algorithm") not in (None, "sequential"))):
-                errors.append(f"stages.{name}: group proposal slots require the qualified ordinary CPU scalar group")
+            mutator = cfg.get("mutator") or {}
+            if mutator.get("proposal_batch"):
+                from astrolabe.config.mutator_config import ProposalBatchConfig
+
+                batch = ProposalBatchConfig.parse(mutator["proposal_batch"])
+                aliases_used = stage.get("mutators")
+                if aliases_used is None:
+                    aliases_used = default.get("mutators") or ()
+                terms_used = mutator.get("mutator_terms") or {}
+                term = (terms_used.get(aliases_used[0]) or {}) if len(aliases_used) == 1 else {}
+                mcmc_defaults = mutator.get("MCMC") or {}
+                native = (native_current_slot_members(tuple(backends.values())) and not optional
+                          and batch.count == batch.dispatch_count == 1 and not batch.prefetch
+                          and batch.mode == "unordered" and not batch.structure_refs
+                          and mutator_implementation(term) == "mcmc"
+                          and term.get("mode", mcmc_defaults.get("mode", "substitution")) == "substitution"
+                          and not term.get("predocker", mcmc_defaults.get("predocker")))
+                if (search.get("algorithm") not in (None, "sequential")
+                        or set(backends.values()) != {"dummy"} and not native):
+                    errors.append(f"stages.{name}: group proposal slots require ordinary CPU scalar controls "
+                                  "or two required in-process CUDA ESMFold1 sources with one unordered MCMC substitution "
+                                  "mutator, count=dispatch_count=1 and prefetch=false")
             if stage.get("transition_consistency_gate") is not None:
                 errors.append(f"stages.{name}: multi-Evaluator transition consistency gate correspondence is unverified")
             if cfg.get("post_eval_hooks"):

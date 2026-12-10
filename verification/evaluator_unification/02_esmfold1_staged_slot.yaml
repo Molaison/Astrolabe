@@ -1,0 +1,49 @@
+enable_pyrosetta: false
+evaluator:
+  evaluator_terms:
+    E1:
+      _type: esmfold
+      execution_mode: in_process
+      model_name: esmfold_3B_v1
+    E2:
+      _type: esmfold
+      execution_mode: in_process
+      model_name: esmfold_3B_v1
+initializer:
+  kind: sequence_sampling
+  sampling:
+    method: random
+loss:
+  loss_terms: {}
+mutator:
+  mutator_terms:
+    MCMC:
+      _type: mcmc
+  proposal_batch:
+    count: 1
+    dispatch_count: 1
+    mode: unordered
+    prefetch: false
+native_scores_capture: false
+repeats: 1
+seed: 71
+seqs:
+  A: ACDE
+skip_complex_poses: true
+stages:
+  default:
+    active_loss_terms: []
+    evaluator:
+    - E1
+    - E2
+    mutation_num: 1
+    mutators:
+    - MCMC
+    oligo:
+    - A
+    weighted_score_expression: '0'
+steps: 2
+task_name: esmfold1_slot_engineering
+types:
+  A: p
+use_metropolis_acceptance: false

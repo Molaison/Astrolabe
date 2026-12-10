@@ -29,6 +29,7 @@ class EvaluationInvocation:
     speculative: bool = False
     proposal_slot_id: str | None = None
     proposal_input_identity: str | None = None
+    group_request_id: str | None = None
 
 
 @dataclass
@@ -39,6 +40,7 @@ class EvaluationJournal:
     invocations: list[EvaluationInvocation] = field(default_factory=list)
     transitions: list[dict[str, Any]] = field(default_factory=list)
     cache_reuses: list[dict[str, Any]] = field(default_factory=list)
+    group_slots: list[dict[str, Any]] = field(default_factory=list)
     observation_errors: list[dict[str, str]] = field(default_factory=list)
     _execution_stages: list[str | None] = field(default_factory=list, repr=False)
     esmfold2_fold_counts: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
@@ -61,17 +63,32 @@ class EvaluationJournal:
         return self._execution_stages[-1] if self._execution_stages else None
 
     def begin(self, *, step, committed_stage, execution_stage, backend_alias, inputs,
-              speculative=False, proposal_slot_id=None, proposal_input_identity=None):
+              speculative=False, proposal_slot_id=None, proposal_input_identity=None, group_request_id=None):
         invocation = EvaluationInvocation(
             invocation_id=f"{self.run_id}::evaluation-{len(self.invocations) + 1:06d}",
             step=int(step), committed_stage=committed_stage,
             execution_stage=execution_stage, backend_alias=backend_alias,
             inputs=tuple(inputs), speculative=speculative,
             proposal_slot_id=proposal_slot_id,
-            proposal_input_identity=proposal_input_identity,
+            proposal_input_identity=proposal_input_identity, group_request_id=group_request_id,
         )
         self.invocations.append(invocation)
         return invocation
+
+    def record_group_slot(self, slot, aliases, input_identity, scores):
+        """Freeze the bound reply after its single slot consumption; never reconstruct a score."""
+        try:
+            self.group_slots.append(_json_value({
+                "slot_id": slot["slot_id"], "parent_identity": slot["parent_identity"],
+                "proposal_candidate_identity": slot["candidate_identity"],
+                "step": slot["evaluation_step"], "stage": slot["stage"], "aliases": aliases,
+                "input_identity": input_identity, "binding": scores.loss_input_binding,
+                "scalars": [row for row in scores.overall.native
+                            if row.sample is None and row.reduction is not None
+                            and row.producer_kind in {"evaluator", "evaluator_aggregate"}],
+            }))
+        except Exception as exc:
+            self.record_error("record_group_slot", exc)
 
     def record_error(self, phase: str, error: Exception, invocation=None):
         record = {"phase": phase, "error_type": type(error).__name__}
@@ -150,6 +167,7 @@ def build_execution_audit(*, run_id: str, status: str, decisions=None, journal=N
             list(getattr(journal, "observation_errors", ()) or ())
             + list(getattr(decisions, "observation_errors", ()) or ())
         ),
+        **({"group_slots": journal.group_slots} if getattr(journal, "group_slots", ()) else {}),
         "assessments": assessments,
     })
 
