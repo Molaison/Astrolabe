@@ -1,0 +1,22 @@
+REMARK  Synthetic fixed coordinate example; no optimized or predicted structure.
+ATOM      1  N   GLY A   1      -0.500   1.360   0.000  1.00 20.00           N
+ATOM      2  CA  GLY A   1       0.000   0.000   0.000  1.00 20.00           C
+ATOM      3  C   GLY A   1       1.510   0.000   0.000  1.00 20.00           C
+ATOM      4  O   GLY A   1       2.120   1.060   0.000  1.00 20.00           O
+ATOM      5  N   GLY A   2       2.130  -1.170   0.000  1.00 20.00           N
+ATOM      6  CA  GLY A   2       3.560  -1.340   0.000  1.00 20.00           C
+ATOM      7  C   GLY A   2       4.010  -2.780   0.000  1.00 20.00           C
+ATOM      8  O   GLY A   2       5.220  -3.020   0.000  1.00 20.00           O
+ATOM      9  OXT GLY A   2       3.040  -3.570   0.000  1.00 20.00           O
+TER
+ATOM     10  N   GLY B   1      -0.500   1.360   8.000  1.00 20.00           N
+ATOM     11  CA  GLY B   1       0.000   0.000   8.000  1.00 20.00           C
+ATOM     12  C   GLY B   1       1.510   0.000   8.000  1.00 20.00           C
+ATOM     13  O   GLY B   1       2.120   1.060   8.000  1.00 20.00           O
+ATOM     14  N   GLY B   2       2.130  -1.170   8.000  1.00 20.00           N
+ATOM     15  CA  GLY B   2       3.560  -1.340   8.000  1.00 20.00           C
+ATOM     16  C   GLY B   2       4.010  -2.780   8.000  1.00 20.00           C
+ATOM     17  O   GLY B   2       5.220  -3.020   8.000  1.00 20.00           O
+ATOM     18  OXT GLY B   2       3.040  -3.570   8.000  1.00 20.00           O
+TER
+END

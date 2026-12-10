@@ -1,0 +1,25 @@
+# CPU readout of supplied coordinates. One assessment; no prediction or proposals.
+task_name: fixed_protein_centroids
+out_dir: ../outputs/fixed_protein_centroids
+seed: 17
+steps: 1
+seqs: {A: "+GG", B: "+GG"}
+types: {A: protein, B: protein}
+initializer: {kind: sequence_sampling, sampling: {method: random}}
+evaluator:
+  evaluator_terms:
+    archive:
+      _type: generated_structure
+      initial_structures: {AB: input/two_diglycines.pdb}
+mutator:
+  mutator_terms: {MCMC: {_type: MCMC}}
+loss:
+  loss_terms:
+    distance: {_type: protein_ca_centroid_distance, buried_protomer: A}
+stages:
+  default:
+    oligo: [AB]
+    evaluator: archive
+    mutators: [MCMC]
+    mutation_num: 0
+    weighted_score_expression: AB.distance

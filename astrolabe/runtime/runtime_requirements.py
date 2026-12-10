@@ -122,7 +122,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         initializer_cfg.get("generator") if isinstance(initializer_cfg, dict) else None,
     )
 
-    from astrolabe.config.startup_dependencies import dalphaball_required_by
+    from astrolabe.config.startup_dependencies import dalphaball_required_by, selected_loss_imports
 
     dalphaball_reasons = dalphaball_required_by(task_cfg)
     usage = analyze_runtime_usage(task_cfg)
@@ -526,11 +526,9 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         require_software("proton_pottsmpnn", scope)
     for alias in release_terms:
         require_software("proton_pottsmpnn", f"loss.loss_terms.{alias} (metric: release)")
-    from astrolabe.evaluators.rna_secondary_backends import RNA_SECONDARY_MODULES, selected_rna_secondary_backends
-
-    for alias, backend in selected_rna_secondary_backends(usage.loss_terms):
+    for alias, backend, module in selected_loss_imports(usage.loss_terms):
         require_software(backend, f"loss.loss_terms.{alias}")
-        req_imports.add(RNA_SECONDARY_MODULES[backend])
+        req_imports.add(module)
     proton_used = bool(shared_proton_scopes or any(
         t.lower() in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton"} for t in mutator_types_used
     ))
