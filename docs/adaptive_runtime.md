@@ -62,6 +62,16 @@ adapter and qualification.
 
 ## AF3 compilation buckets and persistent cache
 
+On native AF3 **3.0.0**, `ASTROLABE_AF3_REUSE_BUILTIN_CCD=1` opts into
+reusing the built-in dictionary during host input preparation. Default 0
+keeps the original constructor; other native versions reject the opt-in.
+This is independent of JAX compilation caching. In the measured three-request
+run it shortened warm request intervals but did **not** accelerate the full
+batch. A cache directory or an auxiliary kernel hit does not prove the model
+executable was reused. The [separate native Triton experiment](../verification/evaluator_unification/03_af3_semantic_triton_cache.md)
+proved such a hit across processes but did not match the original model’s
+per-sample outputs exactly. That patch is not installed by setup.
+
 With `evaluator.alphafold3.buckets: null`, the default `bucket_size: 40`
 rounds the native token count up to a multiple of 40. Before rounding, it
 prefers 256, 512 or 1024 when the count is within the inclusive interval

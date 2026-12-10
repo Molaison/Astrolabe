@@ -282,6 +282,15 @@ location and explicit `modelSeeds`. The public depth and count settings remain
 explicit request to enable OpenDDE-Kernel. The v2 evaluator accepts structure
 prediction through the served runner with default FoldCP settings.
 
+The v2 daemon indexes every component in the native CCD CIF on first use
+and passes its original block text to Biotite when the component is requested.
+This is an in-process directory of block offsets, **not** a reusable model
+trunk or result cache. Same-path file replacement is detected, not treated
+as an equivalent CCD. On the qualified eight-state RTX 3090 comparison this
+saved 4.31–4.42 seconds in the first inference phase in both execution orders;
+it did not improve steady-state publication rate.
+See [paired timings and exact-output checks](architecture_convergence.md#first-paired-gpu-measurements-f102-rtx-3090-existing-installations).
+
 ## Source verification
 
 The selected source root must contain a top-level `.git` marker. Its
