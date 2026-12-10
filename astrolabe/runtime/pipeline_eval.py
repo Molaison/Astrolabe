@@ -509,6 +509,7 @@ def _observe_evaluation(
     capture=None,
     confidence_data=None,
     native_request=None,
+    proposal_group=None,
     runtime_context=None,
     hooks=None,
 ) -> Any:
@@ -521,32 +522,51 @@ def _observe_evaluation(
                 sample_loss
                 or capture is not None
                 or confidence_data is not None
-                or _proposal_slot(runtime_config) is not None
             ):
                 raise ValueError(
-                    "Multi-Evaluator execution does not yet support sample Loss, frozen-confidence "
-                    "capture or proposal-supply identity; refusing before dispatch"
+                    "Multi-Evaluator execution does not support sample Loss or frozen-confidence "
+                    "capture; refusing before dispatch"
                 )
             from astrolabe.design.native_flow import native_group_score_capture
+            from astrolabe.evaluators.aggregation import ConfirmedMemberFailure
+
+            slot = _proposal_slot(runtime_config)
+            input_identity = None
+            if slot is not None:
+                if not evaluator.supports_candidate_input_preparation:
+                    raise ValueError("Group proposal slot requires qualified candidate input preparation")
+                input_identity = _proposal_input_identity(
+                    observe_evaluation_inputs(inputs), inputs, evaluator=evaluator,
+                    stage=evaluator.stage, step=step,
+                )
+                resolve_runtime_context(runtime_context).components.proposal_supply.verify_evaluator_input(
+                    slot["slot_id"], input_identity
+                )
 
             observe_fn = _hook(active_hooks, "_observe_evaluation", _observe_evaluation)
-            group_scores = evaluator.evaluate(
-                inputs,
-                runtime_config,
-                score_capture=native_group_score_capture(),
-                dispatch=lambda member, request: observe_fn(
-                    member,
-                    request.inputs,
-                    request.runtime_config,
-                    step=step,
-                    oligo_names=oligo_names,
-                    detail=detail,
-                    native_request=request,
-                ),
-            )
+            try:
+                group_scores = evaluator.evaluate(
+                    inputs,
+                    runtime_config,
+                    score_capture=native_group_score_capture(),
+                    dispatch=lambda member, request: observe_fn(
+                        member, request.inputs, request.runtime_config,
+                        step=step, oligo_names=oligo_names, detail=detail,
+                        native_request=request, **({"proposal_group": evaluator} if slot is not None else {}),
+                    ),
+                )
+            except ConfirmedMemberFailure as error:
+                if slot is not None:
+                    _record_proposal_evaluation(runtime_config, status="failed",
+                                                input_identity=input_identity, error=error)
+                raise
             from astrolabe.design.native_flow import native_bind_live_scores
 
             native_bind_live_scores(group_scores, group_scores.group_request_id())
+            if slot is not None:
+                _record_proposal_evaluation(runtime_config, status="evaluated",
+                                            input_identity=input_identity,
+                                            invocation_id=group_scores.group_request_id())
             return group_scores
         outgoing = snapshot_folding_inputs(inputs)
         # The factory assigns the configured alias. Take it from this dispatch,
@@ -579,7 +599,7 @@ def _observe_evaluation(
                     input_identity = _proposal_input_identity(
                         observations,
                         outgoing,
-                        evaluator=evaluator,
+                        evaluator=proposal_group if proposal_group is not None else evaluator,
                         stage=committed_stage,
                         step=step,
                     )
@@ -706,13 +726,11 @@ def _observe_evaluation(
             except BaseException as exc:
                 if invocation is not None:
                     journal.finish(invocation, error=exc)
-                record_proposal_fn(
-                    runtime_config,
-                    status="failed",
-                    input_identity=input_identity,
-                    invocation_id=None if invocation is None else invocation.invocation_id,
-                    error=exc,
-                )
+                if proposal_group is None:
+                    record_proposal_fn(
+                        runtime_config, status="failed", input_identity=input_identity,
+                        invocation_id=None if invocation is None else invocation.invocation_id, error=exc,
+                    )
                 raise
             if isinstance(evaluation_result, Scores) and observations is not None:
                 try:
@@ -754,12 +772,11 @@ def _observe_evaluation(
                     )
             if invocation is not None:
                 journal.finish(invocation, result=evaluation_result)
-            record_proposal_fn(
-                runtime_config,
-                status="evaluated",
-                input_identity=input_identity,
-                invocation_id=None if invocation is None else invocation.invocation_id,
-            )
+            if proposal_group is None:
+                record_proposal_fn(
+                    runtime_config, status="evaluated", input_identity=input_identity,
+                    invocation_id=None if invocation is None else invocation.invocation_id,
+                )
             span.finish(
                 artifact=_evaluation_artifact_summary(evaluation_result),
                 **_evaluation_result_event_fields(evaluation_result),

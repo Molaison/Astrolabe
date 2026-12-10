@@ -107,8 +107,9 @@ def _check_evaluator_aggregation(cfg, errors):
                 errors.append("native_scores_capture requires the ordinary initial-candidate owner")
             if search.get("prediction_artifact") or cfg.get("recovery") or cfg.get("root_prediction_receipt"):
                 errors.append(f"stages.{name}: group prediction capture/recovery correspondence is not qualified")
-            if (cfg.get("mutator") or {}).get("proposal_batch"):
-                errors.append(f"stages.{name}: proposal-batch slot identity is not qualified for a group")
+            if ((cfg.get("mutator") or {}).get("proposal_batch")
+                    and (set(backends.values()) != {"dummy"} or search.get("algorithm") not in (None, "sequential"))):
+                errors.append(f"stages.{name}: group proposal slots require the qualified ordinary CPU scalar group")
             if stage.get("transition_consistency_gate") is not None:
                 errors.append(f"stages.{name}: multi-Evaluator transition consistency gate correspondence is unverified")
             if cfg.get("post_eval_hooks"):

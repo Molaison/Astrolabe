@@ -152,7 +152,10 @@ def scalar_aggregation_plan(backends, *, stage, warn=True):
 class EvaluatorGroup:
     """A stage selection using existing model owners and the Core request path."""
 
-    supports_candidate_input_preparation = False
+    @property
+    def supports_candidate_input_preparation(self):
+        # This is qualification of the group, not the union of its members.
+        return all(contract.backend == "dummy" for contract in self.contracts.values())
 
     def __init__(self, evaluators, backends, *, stage):
         self.stage = stage

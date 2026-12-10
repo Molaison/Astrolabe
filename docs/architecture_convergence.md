@@ -45,6 +45,38 @@ memory measurement. See
 `/tmp/zpzeng/arch-remaining-native-1210-evidence/13_publisher_acceptance.tsv`.
 
 
+**Supply, group and slot integration.** `88ecae6b` keeps native batch count,
+dispatch count and buffering separate on ordinary and recoverable trajectories.
+With count=2, dispatch_count=2 and seed 17, capacities 2/3 both issued three
+requests (two draws each), consumed four draws, and produced five assessments.
+Peak occupied slots were 2/3; increasing the limit admitted two more prepared
+sibling inputs, not two more model samples. Both interrupted arms reused the
+committed first batch. For the exact four CLI runs and A3/A6/C2/C7/D2/D6
+controls see `/tmp/zpzeng/ab1210-credit/10_handoff.txt`.
+
+The ESMFold1 group scope is documented in the
+[multi-source acceptance record](../verification/evaluator_unification/01_group_scalar_acceptance.md).
+Root native qualification and ordinary **batched CPU controls** are separate.
+For the latter the group verifies the staged input, each member invocation
+records its backend and the same slot/input identity, and only the group
+consumes that permission. With the two Dummy aliases on `A=ACDE`, seed 71,
+count/dispatch_count=2, limits 2 and 3 each completed three assessments,
+six member calls, objective 0.55 and no journal observation errors. With E2
+failing on a real filesystem operation, the E1-only objective continued and
+all three E2 failures were observable. A batched ESMFold1 group was rejected
+at startup (exit 2): this input-preparation path has no native model qualification.
+No throughput or GPU equivalence claim follows from the CPU run.
+
+Reproduce from the integrated checkout in the existing f102 a13 SIF
+(`/alphafold3_venv/bin/python`, checkout on PYTHONPATH, no CUDA):
+`ASTROLABE_PROPOSAL_BUFFER_SIZE=2 python -m astrolabe run --standalone P/02_control.yaml --no-chdir -- out_dir=OUT raw_model_results_dir=RAW steps=3 ++mutator.proposal_batch.count=2 ++mutator.proposal_batch.dispatch_count=2 ++mutator.proposal_batch.mode=unordered`.
+Use fresh OUT/RAW for the capacity-3 and `P/optional.yaml` arms.
+P=`/tmp/zpzeng/evaluator-1210-evidence`; audit and score outputs are under
+`/tmp/zpzeng/arch-remaining-evidence-1210/{group-linked-cap2,group-linked-cap3,group-optional-sif}`.
+A2/A3/A6/B3/B4/C6/D6/F5/G3 PASS only for these controls.
+The first optional run on the host lacked the daemon Torch dependency; the
+SIF attempt is the same control, not an additional outcome.
+
 ## Configured refinement retention, Beam refill and evaluator handles (2026-12-10)
 
 **Scope.** f102 CPU only; real local-source `python -m astrolabe --config-dir "$PWD/config" run --task beam_refinement --no-chdir`, seed 17, no GPU/Slurm submission. The old serial baseline was extracted with `git archive 257482d5 -- astrolabe config run.py scripts/astrolabe`; no other worktree was used. The two-slot timing control used the same modified code on both sides, restoring only the old zero-ready predicate. Historical production runs were not resumed or reclassified.

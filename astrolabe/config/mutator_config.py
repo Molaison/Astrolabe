@@ -636,9 +636,10 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
     evaluator_alias = selected_evaluators[0] if len(selected_evaluators) == 1 else None
     evaluator = evaluator_terms.get(evaluator_alias) or {}
     evaluator_kind = str(evaluator.get("_type", "")).strip().lower()
-    if batch.dispatch_count > 1 and selected_evaluators and evaluator_kind not in {
-        "sequence", "generated_structure", "dummy",
-    }:
+    if batch.dispatch_count > 1 and any(
+        str((evaluator_terms.get(member) or {}).get("_type", "")).strip().lower()
+        not in {"sequence", "generated_structure", "dummy"} for member in selected_evaluators
+    ):
         raise ValueError("mutator.proposal_batch.dispatch_count > 1 requires evaluator: [], "
                          "generated_structure or dummy in every stage")
     if trajectory and evaluator_kind == "generated_structure" and kinds != ["rfd4"]:
