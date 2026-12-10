@@ -65,13 +65,11 @@ seqs:
 
 ### 模型常驻与计时
 
-同一次 `astrolabe run` 的串行 repeat 默认共用一个兼容的 RFD4 模型进程。标准单卡推理在第一次采样后将权重留在 GPU 上，直到该批 repeat 结束。每次提案仍按当前母本准备输入、解析 selector、使用本次 seed 运行完整采样，并校验生成结构。模型或执行环境发生变化时会重新检查兼容性。独立启动的 CLI 进程各自管理模型。
+同一次 `astrolabe run` 的串行 repeat 默认共用一个兼容的 RFD4 模型进程。标准单卡推理在第一次采样后将权重留在 GPU 上，直到该批 repeat 结束。每次提案仍按当前母本准备输入、解析 selector、使用本次 seed 运行完整采样，并校验生成结构。运行使用启动时指定的解释器、源码与权重目录。更新这些安装后应启动新的运行。独立启动的 CLI 进程各自管理模型。
 
 每个实际生成样本的 `rfd4.backend.json` 在 `native_run.resident` 中保存 `pid`、`model_instance`、`request_number` 及采样前后的权重设备。`sampling_seconds` 计量原生 `run_generation`，mutator 完整耗时取 `logs/info.log` 中 `component=mutator alias=rfd4` 的 `duration_ms`。命中磁盘缓存时，manifest 中保留的是首次生成的信息。
 
-`native_run.resident.worker_seconds` 覆盖 worker 处理整个提案的时间。`native_run.identity_check_seconds.before` 和 `after` 分别记录派发前、生成后核验模型与运行环境所用的秒数。普通提案还会在冻结输入时绑定当时的后端指纹。完整指纹保存在样本 manifest 中，冻结记录引用其 SHA-256，恢复时也可读取旧版内嵌的完整指纹。
-
-批次内复用 CPU 配置进程，每次核验仍在原生环境中解析 Hydra 配置并重新发现已安装的分发包。安装清单相同可以复用其中的文件名，每次重新读取依赖文件状态。模型权重和源文件的设备号、inode、大小、mtime 或 ctime 变化会触发重新计算内容摘要。上述行为由 mutator 自动处理。
+`native_run.resident.worker_seconds` 记录 worker 处理整个提案的时间。每份新 manifest 的 `backend_config` 记录配置的解释器、源码和权重目录以及生成参数，`native_run.effective_config` 保存该次采样实际使用的 Hydra 配置。每次新建后端都有独立的结果缓存命名空间。冻结请求保留该命名空间，恢复可读取已有的生成证据，包括旧格式 manifest。提案沿用已加载的模型，直接校验本次输入、拓扑和生成坐标。
 
 ### 固定骨架反向折叠
 
@@ -412,7 +410,7 @@ of them, even as null, with inpaint mode is an error. Omitting both the mode and
 Partial generation needs an explicit trajectory fraction, two start times, or
 one start time with `couple_partial_t: true`. A supplied partial parameter also
 selects partial mode when the mode is omitted. The mode, steps and recycle
-strategy are included in the generation fingerprint.
+strategy are recorded in the generation configuration.
 
 With local repair enabled, opt in to `feedback.retention.repair_segment_length`
 to release one **complete, contiguous, fixed-length, indexed** binder segment.

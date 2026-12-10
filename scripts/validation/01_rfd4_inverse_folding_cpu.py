@@ -1,6 +1,6 @@
 """CPU integration canary. See docs/rfd4_codesign.md for the two environments.
 
-Use the real tmp15 input, configuration, model fingerprint, AtomWorks and
+Use the real tmp15 input, configuration, model directory, AtomWorks and
 Proteina Hydra config. Replace weight loading and inference only: the emitted
 CIF is an edited fixture, not a model prediction.
 """
@@ -298,7 +298,8 @@ def run():
         manifest = json.loads(Path(result.generated.manifest_path).read_text())
         assert manifest["native_run"]["mode"] == "inverse_folding"
         assert manifest["validation"]["fixed_atom_max_displacement_angstrom"] == 0
-        assert manifest["fingerprint"]["model"] == prepared["backend"]["model"]
+        assert manifest["backend_config"]["model_dir"] == str(mut.backend.model_dir)
+        assert manifest["request"]["cache_session"] == prepared["cache_session"]
         # Use an actual published proposal to exercise bootstrap -> accepted -> rejected.
         from types import SimpleNamespace
         from astrolabe.core.runtime_context import resolve_runtime_context

@@ -19,7 +19,7 @@ from astrolabe.mutators.state_protocol import (
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import MutatorCapabilities, PROTEIN_ONLY
-from astrolabe.mutators.rfd4_backend import fingerprint_digest
+from astrolabe.mutators.rfd4_backend import manifest_settings, record_digest
 from astrolabe.mutators.rfd4_types import (
     AtomRef, ChainSpec, ConditionPlan, CovalentLink, GenerationRequest, GenerationResult,
     HBondCondition, ResidueRef, sequence_release_sites,
@@ -37,7 +37,7 @@ def _prepared_backend_digest(prepared):
     # Older durable proposals embed the complete backend inventory.
     binding = prepared["backend"]
     if isinstance(binding, Mapping):
-        return fingerprint_digest(binding)
+        return record_digest(binding)
     if not isinstance(binding, str) or len(binding) != 64 or any(c not in "0123456789abcdef" for c in binding):
         raise ValueError("Invalid frozen RFD4 backend identity")
     return binding
@@ -665,7 +665,6 @@ class RFD4Mutator(Mutator):
 
     def _state_identity(self, binding):
         # Asset digests/environment are supplied by the durable owner; calling
-        # backend.fingerprint here would start a native CPU interpreter.
         return {"binding": binding, "assembly": self.assembly,
                 "binder": self.binder_chains, "target": self.target_chains,
                 **({"output_kind": self.output_kind} if self.output_kind != "structure" else {}),
@@ -749,11 +748,8 @@ class RFD4Mutator(Mutator):
             **({"structure_path": request.structure_path} if request and (self.bootstrap_reference or self.structure_source) else {}),
             "input_hex": Path(request.structure_path).read_bytes().hex() if request else None,
             "input_suffix": Path(request.structure_path).suffix.lower() if request else None,
-            "backend": fingerprint_digest(self.backend.fingerprint()),
-            "adapter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-            "feedback_sha256": hashlib.sha256(Path(__file__).with_name("rfd4_feedback.py").read_bytes()).hexdigest(),
-            "reconstruction_sha256": hashlib.sha256(Path(__file__).with_name("rfd4_reconstruction.py").read_bytes()).hexdigest(),
-            "artifact_sha256": hashlib.sha256(Path(__file__).parents[1].joinpath("design/generated_structure.py").read_bytes()).hexdigest(),
+            "backend": record_digest(self.backend.execution_settings()),
+            "cache_session": self.backend.cache_session,
         }
 
     def mutate_prepared(self, prepared, protomers, evaluation_scores, runtime_config):
@@ -775,9 +771,10 @@ class RFD4Mutator(Mutator):
             record = manifest["request"]
             source_digest = hashlib.sha256(bytes.fromhex(prepared["input_hex"])).hexdigest()
             if (any(record[k] != v for k, v in prepared["request"].items())
+                    or record.get("cache_session") != prepared.get("cache_session")
                     or record["source_sha256"] != source_digest
-                    or record["model_assets"] != manifest["fingerprint"]["model"]
-                    or fingerprint_digest(manifest["fingerprint"]) != _prepared_backend_digest(prepared)):
+                    or record["model_assets"] != manifest_settings(manifest)["model"]
+                    or record_digest(manifest_settings(manifest)) != _prepared_backend_digest(prepared)):
                 raise ValueError("RFD4 publication does not belong to the frozen inverse_folding request")
         return request
 
@@ -793,8 +790,8 @@ class RFD4Mutator(Mutator):
         source = root / ("source" + prepared["input_suffix"])
         manifest = json.loads((root / "manifest.json").read_bytes())
         request = self.restore_prepared_request(prepared, str(source), manifest=manifest)
-        identity = manifest["fingerprint"]
-        return request, backend.read_sequence_evidence(request, identity, evidence_digest, cache_hit)
+        identity = manifest_settings(manifest)
+        return request, backend.read_sequence_evidence(request, identity, evidence_digest, cache_hit, prepared.get("cache_session"))
 
     def generate_prepared(self, prepared):
         if prepared["request"] is None:
@@ -811,9 +808,9 @@ class RFD4Mutator(Mutator):
                     raise ValueError("RFD4 prepared source sequence no longer matches working state")
             generate_bound = getattr(self.backend, "generate_bound", None)
             if generate_bound is not None:
-                generated = generate_bound(request, expected_digest)
+                generated = generate_bound(request, expected_digest, cache_session=prepared.get("cache_session"))
             else:
-                if fingerprint_digest(self.backend.fingerprint()) != expected_digest:
+                if record_digest(self.backend.execution_settings()) != expected_digest:
                     raise ValueError("RFD4 assets changed after proposal preparation")
                 generated = self.backend.generate(request)
         return request, generated
