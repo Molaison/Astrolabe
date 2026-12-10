@@ -13,7 +13,7 @@ import numpy as np
 from astrolabe.core.chain_resolution import chain_ids_for_oligo, resolve_single_chain_id
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
-from astrolabe.config.loss_config import parse_tmscore_selector
+from astrolabe.config.loss_config import parse_tmscore_selector, resolve_structure_loss_selectors, validate_biotite_sasa_pair
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 from astrolabe.losses.structure_cache import (
     get_or_compute,
@@ -21,6 +21,7 @@ from astrolabe.losses.structure_cache import (
     load_readonly_model,
 )
 from astrolabe.selectors.measurement import CoordinateSelection
+from astrolabe.selectors.selection import SelectionContext
 
 
 def _read_gemmi_structure(resolved: pathlib.Path):
@@ -898,48 +899,100 @@ def _chain_coords_from_structure_file(path: str, chain_id: str, *, ca_only: bool
     return np.asarray(coords, dtype=np.float64)
 
 
-@loss_registry.register(
-    result_scope="object", unit="angstrom", required_params=["buried_protomer"],
-    supports_oligomer_specific=True,
-    description="Distance between the residue-weighted C-alpha centroids of one chain "
-                "and all other chains; single-model, unambiguous standard proteins only.",
-)
-def protein_ca_centroid_distance(eval_result, buried_protomer: str):
-    """Coordinate-only domain of com_distance; never fill atoms or request a Pose."""
+def _protein_ca_points(model, name):
+    """Preserve physical-chain and author residue labels; reject atom completion."""
     import gemmi
 
+    if sorted(chain.name for chain in model) != sorted(chain_ids_for_oligo(name)):
+        raise ValueError(f"{name}: expected exactly the declared physical protein chains")
+    by_chain = {}
+    for chain in model:
+        points = {}
+        seen = set()
+        for residue in chain:
+            info = gemmi.find_tabulated_residue(residue.name)
+            ca = [atom for atom in residue if atom.name == "CA"]
+            if (not info.is_amino_acid() or not info.is_standard() or residue.het_flag != "A"
+                    or residue.seqid in seen or len(ca) != 1 or ca[0].element.name != "C"
+                    or ca[0].has_altloc() or not ca[0].occ > 0):
+                raise ValueError(f"{name}.{chain.name}:{residue.seqid} {residue.name}: "
+                                 "expected an unambiguous standard protein C-alpha")
+            label = (residue.seqid.num, residue.seqid.icode.strip(), residue.name)
+            points[label] = tuple(ca[0].pos)
+            seen.add(residue.seqid)
+        if not points:
+            raise ValueError(f"{name}.{chain.name}: empty protein chain")
+        by_chain[chain.name] = points
+    return by_chain
+
+
+@loss_registry.register(
+    result_scope="object", unit="angstrom", optional_params=["buried_protomer", "left", "right"],
+    supports_oligomer_specific=True,
+    description="Distance between two residue-weighted C-alpha centroids on disjoint physical "
+                "chains: one chain versus the rest, or two evaluation-coordinate residue selections.",
+)
+def protein_ca_centroid_distance(eval_result, buried_protomer=None, left=None, right=None):
+    """Strict standard proteins. ROI labels and measured atoms bind the same coordinate model."""
+    resolve_structure_loss_selectors("protein_ca_centroid_distance", {
+        "buried_protomer": buried_protomer, "left": left, "right": right,
+    })
     result = {}
     for name in eval_result.names:
         target = resolve_single_chain_id(name, buried_protomer, context="protein_ca_centroid_distance")
-        expected = chain_ids_for_oligo(name)
-        if target is None or len(expected) < 2:
+        if (buried_protomer is not None and target is None) or len(chain_ids_for_oligo(name)) < 2:
             raise ValueError(f"{name}: need one identified protein chain and at least one partner")
         path = eval_result.artifacts.structures[name]
-        structure = get_or_compute(path, "gemmi_structure", _read_gemmi_structure, freeze=False)
-        if len(structure) != 1 or sorted(chain.name for chain in structure[0]) != sorted(expected):
-            raise ValueError(f"{name}: expected one coordinate model with physical chains {expected}")
-        groups = ([], [])
-        for chain in structure[0]:
-            points = groups[0 if chain.name == target else 1]
-            residues = set()
-            for residue in chain:
-                info = gemmi.find_tabulated_residue(residue.name)
-                ca = [atom for atom in residue if atom.name == "CA"]
-                if (not info.is_amino_acid() or not info.is_standard() or residue.het_flag != "A"
-                        or residue.seqid in residues or len(ca) != 1 or ca[0].element.name != "C"
-                        or ca[0].has_altloc() or not ca[0].occ > 0):
-                    raise ValueError(f"{name}.{chain.name}:{residue.seqid} {residue.name}: "
-                                     "expected an unambiguous standard protein C-alpha")
-                residues.add(residue.seqid)
-                points.append(tuple(ca[0].pos))
-            if not residues:
-                raise ValueError(f"{name}.{chain.name}: empty protein chain")
-        centers = [np.mean(points, axis=0, dtype=np.float64) for points in groups]
+        if left is None:
+            structure = get_or_compute(path, "gemmi_structure", _read_gemmi_structure, freeze=False)
+            if len(structure) != 1:
+                raise ValueError(f"{name}: expected one coordinate model")
+            points = _protein_ca_points(structure[0], name)
+            groups = [list(points[target].values()), [
+                xyz for chain, residues in points.items() if chain != target for xyz in residues.values()
+            ]]
+        else:
+            first = CoordinateSelection.from_evaluation(eval_result, name, left)
+            context = first.context
+            second = CoordinateSelection.from_evaluation(eval_result, name, right, context=context)
+            lhs, rhs = first.polymer_residues(), second.polymer_residues()
+            if lhs.keys() & rhs.keys() or (target is not None and lhs.keys() != {target}):
+                raise ValueError(f"{name}: centroid Selectors must stay within disjoint physical chain groups "
+                                 "and left must match buried_protomer when supplied")
+            points = _protein_ca_points(context.model(name), name)
+            groups = []
+            for region in (lhs, rhs):
+                xyz = []
+                for chain, by_label in region.items():
+                    xyz.extend(points[chain][label] for label in sorted(by_label, key=by_label.get))
+                groups.append(xyz)
+        centers = [np.mean(coords, axis=0, dtype=np.float64) for coords in groups]
         distance = float(np.linalg.norm(centers[0] - centers[1]))
         if not np.isfinite(distance):
             raise ValueError(f"{name}: nonfinite C-alpha centroid distance")
         result[name] = distance
     return result
+
+
+@loss_registry.register(
+    result_scope="object", unit="angstrom^2", required_params=["chain_a", "chain_b"],
+    supports_oligomer_specific=True,
+    description="Biotite two-sided heavy-atom delta SASA: isolated A + isolated B minus A:B "
+                "at fixed coordinates (angstrom^2); only the named protein chain pair participates.",
+)
+def biotite_interface_delta_sasa(eval_result, chain_a: str, chain_b: str):
+    """Use the same per-site areas as the Biotite buried-interface Selector, without thresholding."""
+    validate_biotite_sasa_pair(chain_a, chain_b)
+    scores = {}
+    for name in eval_result.names:
+        context = SelectionContext.from_structures({name: eval_result.artifacts.structures[name]})
+        pair = [context.by_chain.get((name, chain)) for chain in (chain_a, chain_b)]
+        if any(chain is None or chain.polymer_type != "p" for chain in pair):
+            raise ValueError(f"{name}: expected two observed physical protein chains {chain_a!r}, {chain_b!r}")
+        analysis = context.coordinates
+        scores[name] = sum(delta for source, partner in (pair, pair[::-1])
+                           for _, delta in analysis.residue_delta_sasa(source, partner))
+    return scores
 
 
 def compute_single_chain_rog(eval_result, included_protomers):

@@ -35,6 +35,7 @@ _PAIR_STRUCTURE_LOSSES = {
     "dynamic_binding_site_allowed_min_dist": (),
     "binding_site_framework_min_dist": (),
     "com_distance": (),
+    "protein_ca_centroid_distance": (),
     "contact_molecular_surface": _CONTACT_SURFACE_SCOPE,
     "contact_molecular_surface_norm": _CONTACT_SURFACE_SCOPE,
     "short_range_interface_pair_energy": (),
@@ -111,6 +112,8 @@ def resolve_structure_loss_selectors(kind, options):
     elif kind in _PAIR_STRUCTURE_LOSSES:
         fields = ("left", "right")
         legacy_fields = _PAIR_STRUCTURE_LOSSES[kind]
+        if kind == "protein_ca_centroid_distance":
+            required_legacy = "buried_protomer"
     elif kind in _PEPTIDE_PLUG_LOSSES:
         fields = ("left", "right")
         legacy_fields = ("binder_chain", "target_chains")
@@ -129,6 +132,12 @@ def resolve_structure_loss_selectors(kind, options):
         return peptide_region
     if specs.keys() != set(fields) or any(options.get(field) is not None for field in legacy_fields):
         raise ValueError(f"specify {' and '.join(fields)} together, or the legacy scope fields")
+    if kind == "protein_ca_centroid_distance":
+        # Both sides must bind one coordinate/identity model. A standalone
+        # physical context has no cross-assembly segment/protomer declaration.
+        physical = [resolve_selector_spec(spec).identity == "complex" for spec in specs.values()]
+        if physical[0] != physical[1]:
+            raise ValueError("centroid left/right require both physical complex identities or both shared identities")
     for field, spec in specs.items():
         if resolve_selector_spec(spec).source not in (None, EVALUATION):
             raise ValueError(f"{field} requires evaluation coordinates")
@@ -332,6 +341,11 @@ def loss_needs_sample_evidence(options, states):
     return scoped is None or bool(states.intersection(scoped))
 
 
+def validate_biotite_sasa_pair(chain_a, chain_b):
+    if not all(isinstance(chain, str) and chain.strip() for chain in (chain_a, chain_b)) or chain_a == chain_b:
+        raise ValueError("biotite_interface_delta_sasa needs two distinct physical chain IDs")
+
+
 def loss_parameter_errors(options, *, path, kind, required, optional):
     required = set(required or ())
     optional = set(optional or ())
@@ -341,6 +355,11 @@ def loss_parameter_errors(options, *, path, kind, required, optional):
     unexpected = set(options) - {"_type", "_for"} - INTRINSIC_PARAMS - required - optional - legacy_loss_params(kind)
     for key in sorted(unexpected):
         yield f"{path}.{key}: invalid parameter for loss {kind!r}"
+    if kind == "biotite_interface_delta_sasa":
+        try:
+            validate_biotite_sasa_pair(options.get("chain_a"), options.get("chain_b"))
+        except ValueError as exc:
+            yield f"{path}: {exc}"
     if kind in STRUCTURE_SELECTOR_LOSSES:
         try:
             resolve_structure_loss_selectors(kind, options)
