@@ -14,7 +14,7 @@ E1 和 E2 的原生样本分别属于自己的 alias，不合成一个样本或�
 操作系统返回该路径的 FileExistsError、且该路径实际是普通文件。单个可选成员的已确认失败在日志和来源归约记录中保留；
 不是一次候选拒绝。构造失败、取消、失联、未分类异常或完整原生捕获请求不降级。
 ESMFold2、隔离式精化 worker、proposal-batch slot、需要选区/样本 Loss、
-结构后处理和冻结置信度不在这次放行范围内。
+结构后处理和冻结置信度不在最初单根验收的放行范围内。普通单槽的后续原生资格见下文。
 
 ## 输入和结果
 
@@ -150,3 +150,72 @@ rtk proxy env ASTROLABE_RUNTIME_CONFIG="$P/cpu-runtime.json" "$W/scripts/astrola
 rtk proxy "$PY" "$W/scripts/validation/architecture_ratchet.py"
 rtk git -C "$W" diff --check
 ```
+
+## 普通 MCMC 的单个 staged ESMFold1 group slot
+
+基线 `919ae4ed`，复用 `1db5e9f5` 的 group/member 同槽绑定；不改 supply、
+缓存或成员失败分类。只放行两个必需的原版 ESMFold1（in_process CUDA）、
+一个普通 unordered MCMC substitution mutator、无结构引用、无 Predocker、
+count=dispatch_count=1、prefetch=false。消费已 staging 的当前 slot **不**等于支持
+提前准备 sibling。普通多来源 recovery、isolated refinement、eager native dispatch、
+ESMFold2 和混合模型的原门禁不变。
+
+[实际输入](02_esmfold1_staged_slot.yaml)：A=ACDE，请求 seed 71，一个 repeat，
+一次初始化和至多一个 MCMC 子候选，编辑预算 1。没有活动 Loss；目标恒为 0，
+pLDDT/pTM 仅作观测。新 OUT，不重试历史样本。
+此前根 run `8f36322246ac454c8414fa672cf49f11` 提交前已确认 terminal / delivered。
+本次 Uplift run `9eb90b549684466bb06fd31a6fa99d61`，唯一 attempt
+`42f8690c5bb343cdb20870b600e1759e`，1/1 delivered，0 failed、0 unknown。
+f102 GPU1 RTX 3090 shared/no-wait，领取时空闲 24125 MiB，预留 23500 MiB，
+worker=1，实际 proposal buffer size=1。相同 SIF 和三份只读原权重；
+登记到验证交付 125.09 秒，这是本次成本，不是性能比较。
+
+| 实际 step | 候选 | 两来源各自 pLDDT / pTM（fraction） | 记录 |
+|---|---|---|---|
+| 0 | ACDE | 0.5831782913208008 / 0.01603771559894085 | 根，2 次成员 Core 前向 |
+| 1 | VCDE | 0.6018943023681641 / 0.012080766260623932 | 1 个同父 slot，2 次成员 Core 前向；不是新的接受态 |
+
+step 1 的组只完成一次。冷读通过以下 **ID 连接**，不按数值相同或数组次序猜配对：
+
+- slot `0ac89ae83c428004b02feb63`；供给的 candidate identity
+  `e875e7f64e0160ecfc811035b016417a342c210e77a817f47f662ad7490bca54`。唯一
+  handoff 的 ready_slots、dispatch_capacity、configured_dispatch_count 都是 1。
+- group request `411c5dd4-4a23-46c6-97e4-eb443e435059`；打分 owner 绑定的
+  正式 Candidate `e23f4617aa7c6dc48a374a2762418d56e9952ac288e69914f1e146ffe4ed47a8`。
+  供给层的提案身份与正式 Candidate ID 不互相替代。
+- E1 的本运行 invocation 为 `evaluation-000003`，E2 为 `evaluation-000004`。
+  两者都记录上述 slot、同一输入身份和同一个 group request；两个 Core 均实际返回
+  各自的 `SampleKey(native_id='prediction', seed=None)`。71 是请求 seed。
+- 独立的无 GPU 进程读取公开 delivery manifest 指定的 execution_audit、info.log、
+  step proposal、readiness 和 scores.csv。审计的 group_slots 保存已绑定 Scalars 的
+  producer、单位、归约、候选/请求与实际值；这不是恢复用的 Scores checkpoint。
+  逐成员的值与各自的 assessment record 一致；两来源等权均值与输出 CSV 一致。
+  Uplift 将本 run 列作 non_coordinate_outputs，structset 已同步任务、0 份受管坐标。
+
+**命令和证据。** W/P/PY/AP/D 同上；E=`$P/09_native_slot`。`01_native.yaml`
+为本节保存的输入。`verified-step1.json` 中有完整 invocation ID、样本、候选、父本、
+输入身份、group 及成员数值。下面的 GPU 命令仅作来源说明，不应对该 OUT 重发。
+
+```bash
+E="$P/09_native_slot"
+rtk proxy env TMPDIR="$E" PATH="$AP:$PATH" uplift run astrolabe --input "$E/01_native.yaml" --output "$E/uplift" --config "$P/hosts.json" --astrolabe-runtime-config "$E/runtime.json" --backend local --devices 1 --jobs 1 --results all --keep-worker-attempts --task-memory-mib 23500 --gpu-admission shared --gpu-admission-wait no-wait --wait 0 --format jsonl
+rtk proxy uplift status "$E/uplift" --tasks --json >"$E/status.json"
+rtk proxy uplift status "$E/uplift" --attempt 42f8690c5bb343cdb20870b600e1759e --json >"$E/attempt.json"
+rtk proxy uplift catalog "$E/uplift" --json >"$E/catalog.json"
+rtk proxy env CUDA_VISIBLE_DEVICES= "$PY" "$W/verification/evaluator_unification/03_read_staged_group.py" "$E/status.json"
+rtk proxy structset ingest uplift "$E/uplift" --batch ESMFold1-ACDE-staged-slot --store "$P/structset.sqlite" --json
+for t in 01_native 03_eager 04_prefetch 05_recovery; do
+  rtk proxy env TMPDIR="$E" CUDA_VISIBLE_DEVICES= PYTHONPATH="$D" ASTROLABE_RUNTIME_CONFIG="$P/cpu-runtime.json" "$W/scripts/astrolabe" run --standalone "$E/$t.yaml" --dry-run --no-chdir
+done
+rtk proxy env TMPDIR="$E" CUDA_VISIBLE_DEVICES= PYTHONPATH="$D" ASTROLABE_RUNTIME_CONFIG="$P/cpu-runtime.json" "$W/scripts/astrolabe" run --standalone "$E/01_native.yaml" --dry-run --no-chdir ++mutator.mutator_terms.MCMC.mode=indel
+rtk proxy env TMPDIR="$E" PATH="$AP:$PATH" CUDA_VISIBLE_DEVICES= ASTROLABE_RUNTIME_CONFIG="$E/runtime.json" "$W/scripts/astrolabe" run --standalone "$E/02_control.yaml" --no-chdir out_dir="$E/cpu" raw_model_results_dir="$E/raw-cpu"
+rtk proxy "$PY" "$W/scripts/validation/architecture_ratchet.py"
+rtk git -C "$W" diff --check
+```
+
+A2/A3/A6/B1/B3/B4/C3/C6/D6/E3/E7/F1/F3–F6/G1/G4/G6 **PASS，仅限上述输入和边界**：
+preview.rc / final.rc（原配置 0，eager、prefetch、recovery、indel 各 2），
+CPU 控制（0.65 和 0.85，均值 0.75），原生 status.json / attempt.json、
+verified-step1.json、library-ingest.json 与 ratchet.log。C5 和端到端优化比较 N/A。
+没有验证多步 native prefetch、跨进程恢复、并发或其他模型，没有将 CPU 对照计作
+原生样本，也不包含父分支的 mkdir 故障来源修正。

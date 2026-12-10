@@ -162,6 +162,11 @@ def scalar_aggregation_plan(backends, *, stage, warn=True):
     return contracts
 
 
+def native_current_slot_members(backends):
+    """The staged lane is not permission to prepare speculative sibling inputs."""
+    return len(backends) == 2 and all(backend == "esmfold" for backend in backends)
+
+
 class EvaluatorGroup:
     """A stage selection using existing model owners and the Core request path."""
 
@@ -169,6 +174,12 @@ class EvaluatorGroup:
     def supports_candidate_input_preparation(self):
         # This is qualification of the group, not the union of its members.
         return all(contract.backend == "dummy" for contract in self.contracts.values())
+
+    @property
+    def supports_current_proposal_slot(self):
+        return self.supports_candidate_input_preparation or native_current_slot_members(
+            tuple(contract.backend for contract in self.contracts.values())
+        )
 
     def __init__(self, evaluators, backends, *, stage):
         self.stage = stage

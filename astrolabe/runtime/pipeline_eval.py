@@ -533,8 +533,8 @@ def _observe_evaluation(
             slot = _proposal_slot(runtime_config)
             input_identity = None
             if slot is not None:
-                if not evaluator.supports_candidate_input_preparation:
-                    raise ValueError("Group proposal slot requires qualified candidate input preparation")
+                if not evaluator.supports_current_proposal_slot:
+                    raise ValueError("Evaluator group is not qualified to consume the current proposal slot")
                 input_identity = _proposal_input_identity(
                     observe_evaluation_inputs(inputs), inputs, evaluator=evaluator,
                     stage=evaluator.stage, step=step,
@@ -567,6 +567,9 @@ def _observe_evaluation(
                 _record_proposal_evaluation(runtime_config, status="evaluated",
                                             input_identity=input_identity,
                                             invocation_id=group_scores.group_request_id())
+                journal = _hook(active_hooks, "_evaluation_journal", _evaluation_journal)()
+                if journal is not None:
+                    journal.record_group_slot(slot, evaluator.aliases, input_identity, group_scores)
             return group_scores
         outgoing = snapshot_folding_inputs(inputs)
         # The factory assigns the configured alias. Take it from this dispatch,
@@ -616,6 +619,7 @@ def _observe_evaluation(
                         speculative=False,
                         proposal_slot_id=None if slot is None else slot["slot_id"],
                         proposal_input_identity=input_identity,
+                        **({"group_request_id": native_request.request_id} if proposal_group is not None else {}),
                     )
             except Exception as exc:
                 if journal is not None:
