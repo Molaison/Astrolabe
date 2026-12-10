@@ -162,6 +162,7 @@ def _request_from_record(record: dict, structure_path: str, *, expected_mode=Non
             fixed_backbone=(tuple(ResidueRef(**s) for s in plan["fixed_backbone"])
                             if plan.get("fixed_backbone") is not None else None),
             fixed_sidechain=tuple(ResidueRef(**s) for s in plan.get("fixed_sidechain", ())),
+            movable_ligand_atoms=tuple(AtomRef(**a) for a in plan.get("movable_ligand_atoms", ())),
             conditions=tuple(NativeCondition.from_record(c) for c in plan.get("conditions", ())),
             sequence_release=(tuple(ResidueRef(**site) for site in plan["sequence_release"])
                               if plan.get("sequence_release") is not None else None),
@@ -178,7 +179,7 @@ class RFD4Mutator(Mutator):
                  source_dir, model_dir, cache_dir, generation=None,
                  max_fixed_atom_rmsd=None, request_timeout=1800, feedback=None,
                  position_selector=None, mutation_weight=1.0, seed=0, sequence_release=None,
-                 fixed_backbone_selector=None, fixed_sidechain_selector=None, conditions=(),
+                 fixed_backbone_selector=None, fixed_sidechain_selector=None, conditions=(), movable_ligand_selector=None,
                  bootstrap_structures=None, structure_source=None):
         from astrolabe.mutators.rfd4_backend import RFD4Backend, validate_generation
         if not isinstance(assembly, str) or not assembly:
@@ -234,11 +235,12 @@ class RFD4Mutator(Mutator):
             self.mode, sequence_release, self.binder_chains, self.feedback,
         ) or frozenset()
         from .rfd4_selectors import validate_selectors
-        validate_selectors(fixed_backbone_selector, fixed_sidechain_selector, conditions)
+        validate_selectors(fixed_backbone_selector, fixed_sidechain_selector, conditions, movable_ligand_selector, self.mode)
+        self.movable_ligand_selector = movable_ligand_selector
         self.fixed_backbone_selector = fixed_backbone_selector
         self.fixed_sidechain_selector = fixed_sidechain_selector
         self.conditions = list(conditions)
-        explicit_geometry = fixed_backbone_selector is not None or fixed_sidechain_selector is not None or bool(conditions)
+        explicit_geometry = any(s is not None for s in (fixed_backbone_selector, fixed_sidechain_selector, movable_ligand_selector)) or bool(conditions)
         legacy_plan = self.feedback.get("fixed_plan_path") or self.feedback.get("reconstruction")
         self.selector_geometry = explicit_geometry or (not legacy_plan and sequence_release is None and (
             self.mode == "inverse_folding" or not self.feedback.get("enabled") or position_selector is not None))
@@ -441,9 +443,9 @@ class RFD4Mutator(Mutator):
                          and position not in (protected_positions or {}).get(chain.protomer, ()))
         if self.selector_geometry:
             from .rfd4_selectors import resolve_conditions
-            backbone, sidechain, conditions = resolve_conditions(
+            backbone, sidechain, conditions, mobile = resolve_conditions(
                 self.assembly, evaluation_scores, all_protomers, self.fixed_backbone_selector,
-                self.fixed_sidechain_selector, self.conditions,
+                self.fixed_sidechain_selector, self.conditions, self.movable_ligand_selector,
             )
             # Proteina fixes the residue identity when a non-backbone atom is fixed.
             sequences = {c.chain: c.sequence for c in chains}
@@ -570,7 +572,7 @@ class RFD4Mutator(Mutator):
         if self.selector_geometry:
             ligands = tuple(ResidueRef(c.chain, 1) for c in chains if c.kind == "ligand")
             plan = replace(plan, sequence_release=plan.released, released=(), fixed_coordinates=ligands,
-                           fixed_backbone=backbone, fixed_sidechain=sidechain, conditions=conditions)
+                           fixed_backbone=backbone, fixed_sidechain=sidechain, conditions=conditions, movable_ligand_atoms=mobile)
         elif self.mode == "inverse_folding":
             fixed = tuple(ResidueRef(c.chain, i) for c in chains for i in range(1, c.residue_count + 1))
             plan = replace(plan, sequence_release=plan.released, released=(), fixed_coordinates=fixed)
@@ -637,6 +639,7 @@ class RFD4Mutator(Mutator):
                 "binder": self.binder_chains, "target": self.target_chains,
                 **({"output_kind": self.output_kind} if self.output_kind != "structure" else {}),
                 "feedback": self.feedback, "selector": self.position_selector,
+                **({"movable_ligand_selector": self.movable_ligand_selector} if self.movable_ligand_selector is not None else {}),
                 "fixed_plan": file_reference(self.feedback["fixed_plan_path"])
                 if self.feedback.get("fixed_plan_path") else None,
                 "backend": {key: str(getattr(self.backend, key, None)) for key in

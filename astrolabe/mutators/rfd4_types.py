@@ -112,6 +112,7 @@ class ConditionPlan:
     fixed_backbone: tuple[ResidueRef, ...] | None = None
     fixed_sidechain: tuple[ResidueRef, ...] = ()
     conditions: tuple[NativeCondition, ...] = ()
+    movable_ligand_atoms: tuple[AtomRef, ...] = ()
 
     @property
     def mutable_sites(self):
@@ -164,6 +165,12 @@ class GenerationRequest:
             anchor = self.topology.protein
             if self.mode != "inverse_folding" or ResidueRef(anchor.chain, anchor.position) in self.plan.mutable_sites:
                 raise ValueError("Covalent anchor requires inverse_folding with protected sequence")
+        mobile = self.plan.movable_ligand_atoms
+        if mobile:
+            ligand_chains = {c.chain for c in self.chains if c.kind == "ligand"}
+            if (self.mode != "inverse_folding" or self.plan.fixed_backbone is None or len(set(mobile)) != len(mobile)
+                    or any(a.chain not in ligand_chains or a.position != 1 or not a.atom for a in mobile)):
+                raise ValueError("Invalid inverse-folding movable ligand atom selection")
         if self.mode != "inverse_folding":
             if self.plan.fixed_backbone is None:
                 if self.plan.sequence_release is not None:

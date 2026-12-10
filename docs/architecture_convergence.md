@@ -5703,3 +5703,10 @@ Integrated verification on clean detached `HEAD` (`8e5ba306`) inside Apptainer S
 
 
 
+
+## RFD4 inverse folding 的配体坐标 selector（2026-12-10）
+
+`mutator.mutator_terms.rfd4.movable_ligand_selector` 随每轮已接受的母本解析，继续使用既有的 `inverse_folding` 注册项、RNG、Proteina 权重和采样循环。Astrolabe 对选中的原子取消 `C_CRD`，保留这些 token 的原生 flow 更新，对其余 token 继续应用原生目标坐标边际分布。原子名称、元素、电荷、连接关系和供受体条件仍通过原有输入路径传递。
+
+- A/B/D：TMP15–ZBV 实例的 CLI 与 f102 真 GPU 检查覆盖整体配体、默认配置及适用模式。CLI `run --standalone ... --dry-run` 对 `mode=partial` 加此 selector 返回启动错误。既有固定配体请求在当前 worker 的 `validate` 入口得到 43 个固定重原子，最大偏差 0.00072 Å。真实 ZBV 结构的原生 `prepare` 对单独放开 `O2D` 的请求生成 42 个固定原子和一个可动原子。
+- C/E/F：RTX 3090 上从 Stage C step 0 父本调用 `uplift run astrolabe`，seed 40549987 的 60 步原生模型加载 40 个序列位点、43 个采样配体原子和 0 个固定原子。模型输入中 Cys13 SG 与 ZBV CAB 的单键及产物电荷通过检查。候选相对父本的配体 RMSD 在蛋白 Cα 拟合后为 8.27 Å，在单独拟合配体后为 2.69 Å。首次技术失败保留为同一任务下的重试。项目运行 `6f4d390112f647cdbfa88d520ff78780`，配置名 `TMP15-RF3Pocket.v1-rfd4-mobile-20274993`。`scripts/validation/architecture_ratchet.py` 通过。

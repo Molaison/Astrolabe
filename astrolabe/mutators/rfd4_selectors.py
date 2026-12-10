@@ -8,8 +8,10 @@ from astrolabe.selectors.utils import select
 from .rfd4_types import AtomRef, NativeCondition, ResidueRef
 
 
-def validate_selectors(backbone, sidechain, conditions):
-    selectors = [s for s in (backbone, sidechain) if s is not None]
+def validate_selectors(backbone, sidechain, conditions, movable_ligand=None, mode=None):
+    if movable_ligand is not None and mode != "inverse_folding":
+        raise ValueError("movable_ligand_selector requires generation.mode=inverse_folding")
+    selectors = [s for s in (backbone, sidechain, movable_ligand) if s is not None]
     if not isinstance(conditions, Sequence) or isinstance(conditions, (str, bytes)):
         raise ValueError("RFD4 conditions must be a list of name, selector and value mappings")
     for rule in conditions:
@@ -33,9 +35,9 @@ def validate_selectors(backbone, sidechain, conditions):
             raise ValueError("RFD4 conditions must select from the accepted mutator input")
 
 
-def resolve_conditions(assembly, scores, protomers, backbone, sidechain, rules):
-    if backbone is None and sidechain is None and not rules:
-        return (), (), ()
+def resolve_conditions(assembly, scores, protomers, backbone, sidechain, rules, movable_ligand=None):
+    if backbone is None and sidechain is None and not rules and movable_ligand is None:
+        return (), (), (), ()
     accepted = SelectionContext.from_evaluation(scores, protomers, include_unobserved=True)
     context = SelectionContext(tuple(c for c in accepted.chains if c.complex == assembly),
                                {assembly: accepted.structures[assembly]}, evaluation_result=scores,
@@ -64,4 +66,10 @@ def resolve_conditions(assembly, scores, protomers, backbone, sidechain, rules):
             else:
                 whole.add(ResidueRef(site.chain, site.position))
         conditions.append(NativeCondition(rule["name"], rule["value"], tuple(sorted(whole)), tuple(sorted(named))))
-    return residues(backbone), residues(sidechain), tuple(conditions)
+    mobile = set()
+    if movable_ligand is not None:
+        for site in sites(movable_ligand, atoms=True):
+            if not isinstance(site.position, AtomName):
+                raise ValueError("movable_ligand_selector must select ligand atoms")
+            mobile.add(AtomRef(site.chain, 1, site.position.name))
+    return residues(backbone), residues(sidechain), tuple(conditions), tuple(sorted(mobile))

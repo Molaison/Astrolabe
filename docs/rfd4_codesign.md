@@ -94,8 +94,9 @@ conditions:
     value: DONOR
 ```
 
-- 两个 `fixed_*_selector` 都可省略。对普通等长设计，省略时该类蛋白原子的坐标没有额外固定条件。配体仍保留位置和身份。选择侧链固定时，具有侧链重原子的残基按 Proteina 规则保留序列身份，且不占用可变预算。坐标固定采用二值掩码。
+- 两个 `fixed_*_selector` 都可省略。对普通等长设计，省略时该类蛋白原子的坐标没有额外固定条件。默认保留配体位置和化学身份。选择侧链固定时，具有侧链重原子的残基按 Proteina 规则保留序列身份，且不占用可变预算。坐标固定采用二值掩码。
 - 原生 `inverse_folding` 使用 `resampled_forward_marginal`，始终以输入 Cα 为目标。需要 Cα 也重新生成时，选 `inpaint`，或配置 `partial` 及其起始时间。模式和 partial 参数均省略时，使用原生基础采样。旧实验若依赖 Astrolabe 隐式的 0.8/0.8，请显式提供两个起始时间。
+- 在 `generation.mode: inverse_folding` 下，`movable_ligand_selector: "ligand_atoms(chain='B')"` 让整条 B 链配体的重原子参与坐标采样。只放开部分原子时用 `ligand_atoms(chain='B', names=['OB', 'OC'])`。每次提案在当轮母本重新选择。省略时配体保持原有位置。选中原子保留 CCD 身份、共价拓扑与独立设置的 `C_HB` 角色；每一步使用模型的坐标更新，其余 token 继续使用 inverse folding 的目标坐标边际分布。输出坐标和共价键长应随结构一起复核。
 - `conditions` 按声明顺序交给原生单体条件处理器。`atoms` 在选中的蛋白残基内按名字赋值。配体直接用 `ligand_atoms(names=...)`。例如 `C_SEQ_PROB_ALA` 可在整个位点赋 `0.25`，其他氨基酸保留原生未指定值。`C_SEQ`、`C_CRD`、索引/坐标分组和成对条件不通过这个标量接口设置。
 - 源 CIF、实际掩码、逐原子条件、模式、seed 和后端指纹随提案冻结。恢复读取原提案的输入。worker 检查原子与序列身份，记录固定原子的源坐标系最大偏移和对齐 RMSD。原始坐标差包含坐标系平移。新 selector 默认只记录坐标偏移；显式设置 `max_fixed_atom_rmsd` 才按对齐 RMSD 拒收。生成坐标直接来自 Proteina。除了已经声明的采样参数，Astrolabe 只绑定输入、输出、seed、本地权重，并关闭由 evaluator 负责的原生指标。
 

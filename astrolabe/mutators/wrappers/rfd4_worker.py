@@ -441,6 +441,10 @@ def _projection(mapping, native_atom_count):
             "native_input_atom_count": native_atom_count, "omitted_atoms": omitted}
 
 
+def _mobile_ligand_atoms(request):
+    return {(a["chain"], a["position"], a["atom"]) for a in request["plan"].get("movable_ligand_atoms", ())}
+
+
 def _masks(arr, request, *, physical_chains=None):
     """Atom masks in normalized coordinates; do not fix released side chains."""
     import numpy as np
@@ -466,7 +470,12 @@ def _masks(arr, request, *, physical_chains=None):
         release_mask = np.array([s in released for s in sites])
         if np.any(fixed_mask & ~bb_atoms & release_mask):
             raise ValueError("Released sequence conflicts with a fixed sidechain atom")
-        return sites, release_mask, fixed_mask | np.array([s in ligands for s in sites])
+        mobile = _mobile_ligand_atoms(request)
+        ligand_keys = {(*s, str(name)) for s, name in zip(sites, arr.atom_name) if s in ligands}
+        if mobile - ligand_keys:
+            raise ValueError(f"Movable ligand atoms absent from Proteina input: {sorted(mobile - ligand_keys)}")
+        fixed_ligand = [s in ligands and (*s, str(name)) not in mobile for s, name in zip(sites, arr.atom_name)]
+        return sites, release_mask, fixed_mask | np.asarray(fixed_ligand)
     if inverse:
         if plan["released"] or not released or fixed != set(sites) or not released <= fixed:
             raise ValueError("Invalid inverse_folding coordinate or sequence mask")
@@ -804,11 +813,16 @@ def _inverse_model_class(base):
     class InverseProteina(base):
         covalent_request = None
         covalent_features = None
+        mobile_request = None
 
         def validation_step(self, batch, batch_idx, dataloader_idx=0):
             if self.covalent_request is not None:
                 self.covalent_features = _check_covalent_batch(batch, self.covalent_request)
-            return super().validation_step(batch, batch_idx, dataloader_idx)
+            if self.mobile_request is None:
+                return super().validation_step(batch, batch_idx, dataloader_idx)
+            from astrolabe.mutators.wrappers.rfd4_ligand_worker import mobile_ligand_sampling
+            with mobile_ligand_sampling(self.fm, self.mobile_request):
+                return super().validation_step(batch, batch_idx, dataloader_idx)
 
         def _process_single_sample_to_atom_array(self, coords, residue_type, padding_mask,
                                                  input_atom_array, **kwargs):
@@ -821,7 +835,7 @@ def _inverse_model_class(base):
                 # Never fit a transform here, move individual atoms or add edges.
                 aa = input_atom_array.copy()
                 fixed = C_CRD.mask(aa)
-                origin = np.nanmean(aa.coord[fixed], axis=0)
+                origin = np.nanmean(aa.coord[fixed] if fixed.any() else aa.coord, axis=0)
                 if not np.allclose(aa.coord_to_be_noised, aa.coord - origin, rtol=0, atol=1e-5):
                     raise ValueError("Unsupported Proteina inverse-folding export frame")
                 if kwargs.get("atom_mask") is None:
@@ -830,7 +844,8 @@ def _inverse_model_class(base):
                 coords = coords + coords.new_tensor(origin) * kwargs["atom_mask"][..., None]
                 # atom_site is written at 0.001 Å, C_CRD retains higher
                 # precision. Do not recreate C_CRD from rounded atom_site.
-                C_CRD.set_annotation(aa, C_CRD.annotation(aa) + origin)
+                if fixed.any():
+                    C_CRD.set_annotation(aa, C_CRD.annotation(aa) + origin)
                 input_atom_array = aa
             return super()._process_single_sample_to_atom_array(
                 coords, residue_type, padding_mask, input_atom_array, **kwargs)
@@ -859,12 +874,17 @@ def _load(settings):
         resolved = OmegaConf.to_container(cfg, resolve=True)
         (root / "native_config.json").write_text(json.dumps(resolved, sort_keys=True, indent=2))
         covalent = payload["request"].get("topology") is not None
+        mobile = _mobile_ligand_atoms(payload["request"])
+        if mobile:
+            model.mobile_request = mobile
         if covalent:
             model.covalent_request = payload["request"]
             model.covalent_features = None
         try:
             run_generation(cfg, model=model)
         finally:
+            if mobile:
+                model.mobile_request = None
             if covalent:
                 model.covalent_request = None
         if covalent and model.covalent_features is None:
@@ -874,6 +894,7 @@ def _load(settings):
             raise RuntimeError(f"Native RFD4 must emit exactly one full generated CIF, got {len(outputs)}")
         return {"structure_path": str(outputs[0]), "provenance": {"mode": mode, "effective_config": resolved,
                 **({"covalent_features": model.covalent_features} if covalent else {}),
+                **({"sampled_ligand_atoms": len(mobile)} if mobile else {}),
                 "loader": "Proteina.from_pretrained(local_files_only=True)",
                 "generation": "run_generation(cfg, model=resident)", "uplift": False,
                 "structure_status": ("sequence_evidence_only" if payload["request"].get("output_kind") == "sequence_only"
