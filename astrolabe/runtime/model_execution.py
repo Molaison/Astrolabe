@@ -827,12 +827,63 @@ def host_result(value):
     return value
 
 
+_CUDA_ENDPOINT_PROTOCOL = "private-torch-cuda-endpoint/v1"
+
+
+def _private_cuda_binding(client, declaration, torch_device):
+    """Bind an adapter's code opt-in to the owned daemon session and real broker."""
+    from astrolabe.runtime.admission import GPU_ADMISSION_WAIT_ENV
+
+    if (not _KERNEL_CONTEXT.get() or os.getsid(0) != os.getpid()
+            or os.environ.get("ASTROLABE_MODEL_PARENT_PID") != str(os.getppid())
+            or os.environ.get("ASTROLABE_MODEL_OWNER", "daemon") != "daemon"):
+        raise ValueError("Brokered CUDA endpoints require a private model daemon session")
+    if client is None or os.environ.get(GPU_ADMISSION_WAIT_ENV) != "no-wait":
+        raise ValueError("Brokered CUDA endpoints require native no-wait GPU admission")
+    if (declaration.get("request_local_rng") is not True or declaration.get("resource") != "gpu"
+            or declaration.get("device") != "cuda:0" or torch_device != "cuda:0"):
+        raise ValueError("Private CUDA endpoint requires explicit request-local keys and cuda:0")
+    if type(declaration.get("concurrency_certified", False)) is not bool:
+        raise TypeError("Private CUDA concurrency certification must be boolean")
+    for name in ("resident_bytes", "scratch_bytes"):
+        if type(declaration.get(name)) is not int or declaration[name] <= 0:
+            raise ValueError(f"Private CUDA endpoint requires a positive declared {name}")
+    device = client.resolve_device(torch_device)
+    if os.environ.get("CUDA_VISIBLE_DEVICES") != device:
+        raise ValueError("Private CUDA endpoint needs exactly one broker-bound visible GPU UUID")
+    return {"protocol": _CUDA_ENDPOINT_PROTOCOL, "device": device,
+            "broker_socket": str(Path(client.socket_path).resolve())}
+
+
+def _endpoint_host_result(value):
+    """Materialize only known data; an opaque handle is not a completed host result."""
+    import torch
+
+    if isinstance(value, torch.Tensor):
+        return value.detach().cpu()
+    if type(value) is dict and all(type(key) is str for key in value):
+        return {key: _endpoint_host_result(item) for key, item in value.items()}
+    if type(value) is tuple:
+        return tuple(_endpoint_host_result(item) for item in value)
+    if type(value) is list:
+        return [_endpoint_host_result(item) for item in value]
+    if value is None or type(value) in (bool, int, float, str, bytes):
+        return value
+    raise TypeError("Private CUDA endpoints must return tensors or plain scalar/container data")
+
+
 def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
-                   provider_owns_load=False):
+                   provider_owns_load=False, private_cuda_endpoint=False):
     """Load once; Torch CUDA kernels declare 'auto' or their configured device.
 
     CPU and JAX kernels carry CUDA state opaquely. Default-generator operations
     are serialized; explicitly qualified host stages can overlap those sections.
+
+    private_cuda_endpoint is an adapter contract, not a user config override.
+    Import, prepare and finalize must be host-only. Load has a fixed resident
+    envelope; infer uses only its explicit rng_seed, not any default RNG.
+    A dedicated daemon materializes the result and synchronizes its sole GPU
+    inside the inference lease. No production model opts in by default.
     """
     context = dict(_KERNEL_CONTEXT.get() or {})
     pipeline_enabled = os.environ.get("ASTROLABE_MODEL_PIPELINE", "0")
@@ -860,11 +911,23 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
     loader_settings = {key: value for key, value in settings.items()
                        if key != "_runtime_profile"}
     from astrolabe.runtime.evaluation import require_private_evaluator_owner
-    require_private_evaluator_owner(declaration.get("request_local_rng", False))
-    client = _resource_client()
-    require_private_evaluator_owner(declaration.get("request_local_rng", False), broker=client)
+    endpoint = None
+    if private_cuda_endpoint is True:
+        # Only adapter code may declare this protocol, not settings, an
+        # environment flag, or a resource profile supplied by a caller.
+        from astrolabe.runtime.loading import StagedLoader
+        if profile or provider_owns_load or isinstance(loader, StagedLoader):
+            raise ValueError("Private CUDA endpoint requires its adapter's own fixed load envelope")
+        client = _resource_client()
+        endpoint = _private_cuda_binding(client, declaration, torch_device)
+    else:
+        if private_cuda_endpoint is not False:
+            raise TypeError("private_cuda_endpoint must be boolean")
+        require_private_evaluator_owner(declaration.get("request_local_rng", False))
+        client = _resource_client()
+        require_private_evaluator_owner(declaration.get("request_local_rng", False), broker=client)
     model_id = f"{identity}:{os.getpid()}:{uuid.uuid4().hex}"
-    initial_state = settings.get("_initial_random_state") or capture_random_state()
+    initial_state = {} if endpoint else settings.get("_initial_random_state") or capture_random_state()
     cpu_only = torch_device == "cpu" or declaration.get("resource") == "cpu"
     device_hint = declaration.get("device")
     if device_hint is None and str(torch_device).startswith("cuda:"):
@@ -940,7 +1003,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                 output_bytes=0 if borrowed or host_reserved else int(declaration.get("output_bytes", 0)),
                 concurrency_certified=(profile_active and concurrency_allowed and
                                        bool(declaration.get("concurrency_certified", False))),
-                timeout=timeout,
+                timeout=0 if endpoint is not None and resource == "gpu" else timeout,
                 device=device_hint if resource == "gpu" else None,
                 **({"prepared_model_id": prepared_model_id}
                    if prepared_model_id is not None else {}),
@@ -1048,6 +1111,10 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         del prepared
     else:
         def load():
+            if endpoint is not None:
+                # A private keyed adapter neither consumes nor returns a default
+                # RNG stream. Only its own explicit load settings are inputs.
+                return loader({k: v for k, v in loader_settings.items() if k != "_initial_random_state"})
             with _kernel_random_scope(initial_state, torch_device):
                 if isinstance(loader, StagedLoader):
                     # Unknown host-memory needs retain the original conservative
@@ -1067,18 +1134,28 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                     metadata = {**metadata, "execution_provider": provider_report}
             else:
                 infer, metadata = load()
+            if endpoint is not None:
+                if (not isinstance(infer, EvaluatorStages) or infer.request_local_rng is not True
+                        or infer.resource != "gpu" or infer.prepare_resource != "cpu"
+                        or infer.finalize_resource != "cpu" or infer.adaptive is not None
+                        or infer.host_prepare is not None or infer.host_finalize is not None
+                        or metadata.get("device") != torch_device):
+                    raise ValueError("Private CUDA endpoint requires CPU prepare/finalize and one keyed GPU infer")
+                import torch
+                torch.cuda.synchronize(torch_device)
             register_loaded(metadata)
     load_seconds = time.perf_counter() - started
-    initialized_state = capture_random_state()
+    initialized_state = {} if endpoint else capture_random_state()
     if isinstance(infer, EvaluatorStages) and type(infer.request_local_rng) is not bool:
         raise ValueError("request_local_rng must be boolean")
     request_local_rng = isinstance(infer, EvaluatorStages) and infer.request_local_rng
     if (isinstance(infer, EvaluatorStages) and "request_local_rng" in declaration
             and declaration["request_local_rng"] is not request_local_rng):
         raise ValueError("Evaluator request-local RNG differs from its pre-load owner declaration")
-    require_private_evaluator_owner(request_local_rng, broker=client)
+    if endpoint is None:
+        require_private_evaluator_owner(request_local_rng, broker=client)
     controller = None
-    if request_local_rng:
+    if request_local_rng and endpoint is None:
         explicit_cpu = (cpu_only and infer.resource == "cpu"
                         and infer.prepare_resource == infer.finalize_resource == "cpu")
         if not explicit_cpu and (backend != "alphafold3" or torch_device is not None):
@@ -1141,6 +1218,9 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         "active_requests": 0,
         "peak_active_requests": 0,
     }
+    if endpoint is not None:
+        status.update(private_cuda_endpoint=endpoint, request_queue_workers=1,
+                      request_queue_certified=False, pipeline_contract=_CUDA_ENDPOINT_PROTOCOL)
     if isinstance(infer, EvaluatorStages):
         if infer.host_prepare is not None and not callable(infer.host_prepare):
             raise TypeError("Evaluator host_prepare must be callable")
@@ -1293,6 +1373,12 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                         if strict:
                             with span("evaluator.completion_wait", resource=resource, stage=name):
                                 result = _complete_native(result)
+                                if endpoint is not None and resource == "gpu":
+                                    # Never infer completion from a host return or a Pending
+                                    # callback. This daemon owns the only visible device.
+                                    import torch
+                                    result = _endpoint_host_result(result)
+                                    torch.cuda.synchronize(torch_device)
                         elif resource == "gpu":
                             with span("model.completion_wait", resource=resource, stage=name):
                                 result = _complete_device(result)
@@ -1315,6 +1401,9 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
             "wait_seconds": admitted - begin,
             "run_seconds": time.perf_counter() - admitted,
         }
+        if endpoint is not None and resource == "gpu":
+            timings[name].update(completion="torch.cuda.synchronize", device=acquired_lease.device,
+                                 lease_token=acquired_lease.token)
         if evidence:
             timings[name].update(started_unix=wall_begin, admitted_unix=wall_admitted,
                                  finished_unix=time.time())
@@ -1673,6 +1762,10 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         timings = {}
         shape = "unclassified"
         profile_active = False
+        if endpoint is not None:
+            payload = request["payload"]
+            if not isinstance(payload, Mapping) or type(payload.get("rng_seed")) is not int:
+                raise ValueError("Private CUDA endpoint requires an explicit integer rng_seed")
         with status_lock:
             if status["state"] == "quarantined":
                 raise EvaluatorRequestCancelled("Kernel is quarantined; request was not executed; rebuild its owner")
@@ -1814,9 +1907,32 @@ def _resident_model_endpoint(spec, identity, socket_path):
     return endpoint, broker
 
 
-def _require_shareable_pool_slot(lifecycle):
+def _require_shareable_pool_slot(lifecycle, broker):
     if lifecycle.get("request_local_rng") is not True:
         raise ValueError("Shared resident pools require request_local_rng=True on every owner")
+    endpoint = lifecycle.get("private_cuda_endpoint")
+    if broker and isinstance(endpoint, Mapping) and endpoint.get("protocol") == _CUDA_ENDPOINT_PROTOCOL:
+        from astrolabe.runtime.admission import ResourceClient, GPU_ADMISSION_WAIT_ENV
+
+        if os.environ.get(GPU_ADMISSION_WAIT_ENV) != "no-wait":
+            raise ValueError("Attaching a private CUDA endpoint requires no-wait admission")
+        client = ResourceClient(broker)
+        if (endpoint.get("broker_socket") != str(Path(broker).resolve())
+                or endpoint.get("device") != client.resolve_device("cuda:0")):
+            raise ValueError("Private CUDA endpoint broker or physical GPU mismatch")
+        records = [record for record in client.snapshot()["models"]
+                   if record["model_id"] == lifecycle["model_id"]]
+        if (len(records) != 1 or records[0]["pid"] != lifecycle["pid"]
+                or records[0]["worker_epoch"] != lifecycle["epoch"]
+                or records[0]["process_epoch"] != _process_epoch(lifecycle["pid"])
+                or records[0]["device"] != endpoint["device"] or records[0]["unknown"]
+                or not records[0]["resident_bytes"]):
+            raise ValueError("Private CUDA endpoint lacks its live physical residency registration")
+        return
+    if endpoint is not None:
+        raise ValueError("Private CUDA endpoint requires its original live broker")
+    from astrolabe.runtime.evaluation import require_private_evaluator_owner
+    require_private_evaluator_owner(True, broker=broker)
     if lifecycle.get("device") != "cpu" or lifecycle.get("cpu_only_stages") is not True:
         raise ValueError("Shared GPU endpoints require qualified physical device admission")
 
@@ -1824,9 +1940,12 @@ def _require_shareable_pool_slot(lifecycle):
 def _resident_pool_endpoints(spec, identity, workers):
     """A v1 multi-slot entry pins each socket to one live model incarnation."""
     entry, broker = _resident_model_entry(spec, identity)
-    from astrolabe.runtime.evaluation import require_private_evaluator_owner
-    require_private_evaluator_owner(True, broker=broker)
     records = entry.get("endpoints")
+    if broker and entry.get("protocol") != _CUDA_ENDPOINT_PROTOCOL:
+        from astrolabe.runtime.evaluation import require_private_evaluator_owner
+        require_private_evaluator_owner(True, broker=broker)
+    if not broker and "protocol" in entry:
+        raise ValueError("Private CUDA endpoint registry requires its owning resource broker")
     if "socket" in entry or not isinstance(records, list) or len(records) != workers:
         raise ValueError("Resident registry requires exactly workers_per_gpu distinct endpoints")
     slots = []
@@ -1840,7 +1959,7 @@ def _resident_pool_endpoints(spec, identity, workers):
         slots.append((path, pid, model_id))
     if any(len(set(column)) != workers for column in zip(*slots)):
         raise ValueError("Resident pool sockets, PIDs and model IDs must each be distinct")
-    return slots
+    return slots, broker
 
 
 def _shared_model_metadata(metadata, owner, spec, identity, broker):
@@ -2294,7 +2413,7 @@ class NativeModelClient:
                 max_frame_bytes=max_frame_bytes, provider=provider,
             ))
             identity = model_identity(spec, max_pending=max_pending)
-            slots = _resident_pool_endpoints(spec, identity, workers)
+            slots, shared_broker = _resident_pool_endpoints(spec, identity, workers)
 
         children: list[NativeModelClient] = []
         try:
@@ -2316,10 +2435,10 @@ class NativeModelClient:
                     raise ValueError("workers_per_gpu > 1 requires request_local_rng=True on every owner")
                 if slots:
                     _, pid, model_id = slots[index]
-                    child.metadata = _shared_model_metadata(child.metadata, child.owner, spec, identity, None)
+                    child.metadata = _shared_model_metadata(child.metadata, child.owner, spec, identity, shared_broker)
                     if child.pid != pid or lifecycle["model_id"] != model_id or lifecycle.get("state") not in {"ready", "busy"}:
                         raise ValueError("Resident endpoint PID/model_id/state differs from registry or is not ready")
-                    _require_shareable_pool_slot(lifecycle)
+                    _require_shareable_pool_slot(lifecycle, shared_broker)
                     if lifecycle.get("resource_profile") != (child._resource_profile or {}):
                         raise ValueError("Resident resource profile differs from requested profile")
                     child._resident_model_id = model_id
@@ -2462,6 +2581,14 @@ class NativeModelClient:
             self.metadata = description["metadata"]
             lifecycle = self.metadata.get("runtime_lifecycle") or {}
             request_local_rng = lifecycle.get("request_local_rng") is True
+            if "private_cuda_endpoint" in lifecycle:
+                if direct_payload or not getattr(self.owner, "socket_path", None):
+                    raise ValueError("Private CUDA endpoints require the typed daemon transport")
+                if (lifecycle.get("identity") != identity or lifecycle.get("backend") != backend
+                        or lifecycle.get("pid") != self.owner.pid):
+                    raise ValueError("Private CUDA endpoint describe differs from the selected daemon")
+                _require_shareable_pool_slot(lifecycle, os.environ.get("ASTROLABE_RESOURCE_SOCKET"))
+                self._resident_model_id = lifecycle["model_id"]
             if request_local_rng:
                 # Explicit per-request keys make caller-global RNG transfer both
                 # unnecessary and a serialization bottleneck. The kernel still
@@ -2520,9 +2647,7 @@ class NativeModelClient:
         if self._closed:
             raise RuntimeError("Cannot publish a closed model client")
         children = self._pool_children or (self,)
-        if self._pool_children:
-            from astrolabe.runtime.evaluation import require_private_evaluator_owner
-            require_private_evaluator_owner(True)
+        broker = os.environ.get("ASTROLABE_RESOURCE_SOCKET")
         endpoints = []
         for child in children:
             owner = child.owner
@@ -2534,9 +2659,12 @@ class NativeModelClient:
             if len(children) == 1:
                 return {"backend": owner.spec.backend, "socket": str(path)}
             lifecycle = child.metadata["runtime_lifecycle"]
-            _require_shareable_pool_slot(lifecycle)
+            _require_shareable_pool_slot(lifecycle, broker)
             endpoints.append({"socket": str(path), "pid": owner.pid, "model_id": lifecycle["model_id"]})
-        return {"backend": self.owner.spec.backend, "endpoints": endpoints}
+        entry = {"backend": self.owner.spec.backend, "endpoints": endpoints}
+        if broker:
+            entry["protocol"] = _CUDA_ENDPOINT_PROTOCOL
+        return entry
 
     def request(self, payload):
         if self._resident_model_id is None:
