@@ -65,6 +65,32 @@ ESMFold2.1 `/tmp/zpzeng/worktrees/astrolabe-qualified-ef21-1210/outputs/ef21/14_
 OpenDDE2 `/tmp/zpzeng/worktrees/astrolabe-qualified-dde2-1210/.dde2/04_acceptance.md`.
 These cases do not address long inputs, multi-GPU scaling or saturation of all three models together.
 
+**AF3 follow-up.** Stock CCD construction remains the production default.
+`ASTROLABE_AF3_REUSE_BUILTIN_CCD=1` is an explicit host-preparation option
+for native 3.0.0; an ALA override did not leak into the next request; 3.0.1
+rejects that opt-in. Separately, the non-installed experimental patches removed
+a print host callback and used the two actual native dot-precision constants
+to specialize Triton. With independent copies of the same warmed cache, new
+owners with stable specialization vs original closure naming delivered four
+samples in **70.81 vs 116.18 s** (1.64×). The full model executable hit in the
+new candidate owner; XLA reported 5.01 vs 59.41 s. Candidate cold writer and
+hot reader matched in coordinates, B factors and 25 native numerical fields;
+**candidate vs control did not** (up to 6.643 Å). Repeated baseline owners
+also drifted despite identical actual forward keys. Do not enable this patch
+by default, infer changed precision, or treat same-candidate reproducibility
+as proof of baseline equivalence. Per-arm receipts, complete sample identities
+and negative specialization checks: [AF3 qualification](../verification/evaluator_unification/03_af3_semantic_triton_cache.md).
+
+**ESMFold2.1 follow-up.** The 53.82 s measured CPU load included 17.53 s
+of weight rearrangement, 12.15 s of the model’s *existing* ESMC bf16 conversion
+and 6.94 s of CCD unpickling. Source shards were already page-cache hot.
+The fold seed reached native CUDA sampling; the baseline’s variability is
+not explained away as a seed override or a pure rigid transform. The
+[offline qualification](../verification/esmfold21_weight_parts/02_qualification.md)
+exercised a real fused tensor, a small packed piece and native reload, **not**
+a complete model cache or whole-model init RNG receipt. No production wrapper
+change or cross-repeat pool was enabled on that evidence.
+
 **OpenDDE v2 follow-up (accepted).** The staged owner in `6af59fee`
 separates CPU request binding, native prediction/device completion and output
 validation; its two-state AB/BA result above is not a speedup claim.
