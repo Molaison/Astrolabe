@@ -466,7 +466,9 @@ def propose_pair_including_existing(**kwargs):
 def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
                           mutable_positions, library_path, reference_sequence,
                           max_total_mutations, max_edits, sites, parameters=None,
-                          excluded_aas=(), _pair_set=None, _accept_unchanged=False):
+                          excluded_aas=(), _pair_set=None, _accept_unchanged=False,
+                          _library_snapshot=None, _candidate_record_index=None, _clash_checker=None,
+                          _placement_filter=None):
     """Shared original-input search; optionally retain bounded valid options."""
     params = _parameters(parameters)
     sequence = _sequence(binder_sequence, 'binder_sequence')
@@ -497,7 +499,8 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
                  (params['preserve_disulfides'] and sequence[p] == 'C')}
     effective = mask-protected
     specs, choices = _sites(sites, binder_chain, chains, effective)
-    pairs, library_sha, library_size, available_families = _selected_library(library_path, params)
+    pairs, library_sha, library_size, available_families = (
+        _selected_library(library_path, params) if _library_snapshot is None else _library_snapshot)
     stats = {name: 0 for name in (
         'position_pairs', 'rejected_duplicate_site', 'rejected_separation', 'rejected_identity',
         'rejected_excluded_aa',
@@ -527,6 +530,7 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
                               if observed_sequence[position] in library_endpoint_types]
     elif library_size and not pairs:
         raise ValueError("vdm_pair library contains none of the requested legacy partner_types; use pair_types for a v2 library")
+    current_reference_mutations = sum(a!=b for a,b in zip(sequence,reference))
     target_sequences = {chain: seq for chain, (_, seq) in chains.items() if chain != binder_chain}
     metadata = dict(parameters=params, statistics=stats, library_sha256=library_sha,
                     structure_sha256=hashlib.sha256(Path(structure_path).read_bytes()).hexdigest(),
@@ -542,16 +546,19 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
                     repack_sampling='same-identity natural library templates on actual N/CA/C; not full Dunbrack repack',
                     placed_sidechains=[], sites=[], direct_pair_hbonds=[], source=None)
     # Expand both library role assignments. Identity filtering precedes fitting.
-    records = []
-    for index, pair in pairs.items():
-        edges = _edges(pair)
-        if not edges:
-            stats['rejected_source_hbond'] += 1
-            continue
-        first, second = _library_roles(pair)
-        for roles in ((first, second), (second, first)):
-            mobile = np.array([pair[role]['backbone'][a] for role in roles for a in BACKBONE], float)
-            records.append((index, roles, mobile, edges))
+    if _candidate_record_index is not None:
+        records = _candidate_record_index.records
+    else:
+        records = []
+        for index, pair in pairs.items():
+            edges = _edges(pair)
+            if not edges:
+                stats['rejected_source_hbond'] += 1
+                continue
+            first, second = _library_roles(pair)
+            for roles in ((first, second), (second, first)):
+                mobile = np.array([pair[role]['backbone'][a] for role in roles for a in BACKBONE], float)
+                records.append((index, roles, mobile, edges))
     def fit_sites(first):
         # Fit independently, then join in input order. Geometry choice and
         # truncation remain in the original global ranking below.
@@ -572,7 +579,9 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
             target = np.array([r[a].coord for r in residues for a in BACKBONE], float)
             ca_distance = np.linalg.norm(target[1]-target[4])
             selected = []
-            for record in records:
+            site_records = records if _candidate_record_index is None else _candidate_record_index.query(target, params['max_backbone_rmsd'],
+                site_types=[([actual] if spec['sequence']=='fixed' else spec['residue_type']) for spec,actual in zip(specs,actual_types)],site_keys=keys)
+            for record in site_records:
                 index, roles, mobile, edges = record
                 identities = [pairs[index][role]['aa'] for role in roles]
                 if any(spec['sequence'] == 'mutable' and aa != actual and aa in excluded_aas
@@ -600,12 +609,14 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
             counts['rejected_backbone'] += int(np.count_nonzero(rmsds > params['max_backbone_rmsd']))
             for k in np.flatnonzero(rmsds <= params['max_backbone_rmsd']):
                 index, roles, mobile, edges = selected[k]
-                proposed = list(sequence)
-                for spec, p, role in zip(specs, positions, roles):
-                    if spec['sequence'] == 'mutable':
-                        proposed[p] = pairs[index][role]['aa']
-                proposed = ''.join(proposed)
-                edits = sum(a != b for a, b in zip(sequence, proposed))
+                rotation = rotations[k]
+                translation = target.mean(0)-mobile.mean(0) @ rotation
+                if _placement_filter is not None and not _placement_filter(keys, pairs[index], roles, rotation, translation):
+                    counts['rejected_target_distance'] += 1
+                    continue
+                proposed = tuple((p,pairs[index][role]['aa']) for spec,p,role in zip(specs,positions,roles) if spec['sequence']=='mutable')
+                edits=sum(sequence[p]!=aa for p,aa in proposed)
+                reference_mutations=current_reference_mutations+sum((reference[p]!=aa)-(reference[p]!=sequence[p]) for p,aa in proposed)
                 if not edits and _pair_set is None and not _accept_unchanged:
                     counts['rejected_noop'] += 1
                     continue
@@ -614,7 +625,7 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
                 recoverable = (0 if _pair_set is None else
                                min(max_edits-edits, 2*(_pair_set['pair_count']-1)))
                 if (edits > max_edits or
-                        sum(a != b for a, b in zip(reference, proposed)) > max_total_mutations+recoverable):
+                        reference_mutations > max_total_mutations+recoverable):
                     counts['rejected_budget'] += 1
                     continue
                 rotation = rotations[k]
@@ -627,7 +638,7 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
         for fits, counts in results:
             candidates.extend(fits)
             for key, count in counts.items():
-                stats[key] += count
+                stats[key] = stats.get(key, 0)+count
 
     workers = min(params.get('scan_workers', 1), len(choices[0]))
     if workers > 1:
@@ -717,9 +728,17 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
             if not distances or any(d['distance_A'] > params['max_hbond_distance'] for d in distances):
                 stats['rejected_hbond'] += 1
                 continue
-            if _clash(environment, keys, options, params['clash_radius_scale']):
+            deferred = []
+            clash = _clash(environment, keys, options, params['clash_radius_scale']) if _clash_checker is None else _clash_checker(
+                environment, keys, options, [pair[role]['aa'] for role in roles], deferred)
+            if clash:
                 stats['rejected_clash'] += 1
                 continue
+            if not isinstance(proposed,str):
+                projection=list(sequence)
+                for p,aa in proposed:
+                    projection[p]=aa
+                proposed=''.join(projection)
             site_records, placed = [], []
             for i, (spec, key, role, option) in enumerate(zip(specs, keys, roles, options)):
                 residue = chains[key[0]][0][key[1]]
@@ -742,7 +761,7 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
                             mode=[s['sidechain'] for s in specs], backbone_rmsd_A=rmsd,
                             pair_transform=dict(convention='row_vector: xyz @ rotation + translation',
                                                 rotation=rotation.tolist(), translation=translation.tolist()),
-                            direct_pair_hbonds=distances,
+                            direct_pair_hbonds=distances, conditional_replacements=deferred,
                             edits=[dict(position_zero_based=p, position_one_based=p+1, **{'from': a, 'to': b})
                                    for p, (a, b) in enumerate(zip(sequence, proposed)) if a != b],
                             total_mutations=sum(a != b for a, b in zip(reference, proposed)),

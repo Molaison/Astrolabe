@@ -40,3 +40,31 @@ def run(namespace):
         cavity_volumes_A3=serialized['cavities']['class_volumes_A3'],
         interpretation=serialized['protocol']['interpretation'], wall_seconds=serialized['wall_seconds']), indent=2))
     return 0
+
+
+def add_repair_arguments(parser):
+    parser.add_argument('--diagnosis',required=True,type=Path,help='Parent pocket-diagnose JSON, tied to its structure hash.')
+    parser.add_argument('--binder-chain',default='A',help='Protein chain (default A).')
+    parser.add_argument('--mutable-positions',required=True,nargs='+',type=int,help='Effective 0-based polymer-order positions; covalent endpoints are narrowed automatically.')
+    parser.add_argument('--pair-library',type=Path,help='Read-only native residue-pair library; all families remain eligible.')
+    parser.add_argument('--ligand-placements',type=Path,help='Existing compact ligand CG placement JSONL.')
+    parser.add_argument('--output',required=True,type=Path,help='Repair-node JSON; no model inference is performed.')
+    parser.add_argument('--max-candidates',type=int,help='Optional explicit work quota; default exhaustive. A reached quota is never reported as exhaustion.')
+    parser.set_defaults(_cuda_preinitialize=False)
+    return parser
+
+
+def run_repairs(namespace):
+    from astrolabe.mutators.pocket_repairs import build_repair_nodes
+    diagnosis=json.loads(namespace.diagnosis.read_text())
+    placements=[]
+    if namespace.ligand_placements:
+        placements=[json.loads(line) for line in namespace.ligand_placements.read_text().splitlines() if line.strip()]
+    report=build_repair_nodes(structure_path=diagnosis['structure'],binder_chain=namespace.binder_chain,
+        mutable_positions=namespace.mutable_positions,diagnosis=diagnosis,library_path=namespace.pair_library,
+        max_candidates=namespace.max_candidates,ligand_placements=placements,
+        progress=lambda stage,seconds: print(f'pocket-repair {stage}: {seconds:.3f} s',file=sys.stderr,flush=True))
+    namespace.output.parent.mkdir(parents=True,exist_ok=True)
+    namespace.output.write_text(json.dumps(report,indent=2)+'\n')
+    print(json.dumps({k:v for k,v in report.items() if k not in ('nodes','pair_searches')},indent=2))
+    return 0

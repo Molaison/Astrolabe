@@ -414,6 +414,12 @@ def _cmd_design_pocket_diagnose(ns: argparse.Namespace) -> int:
     return run(ns)
 
 
+def _cmd_design_pocket_repair(ns: argparse.Namespace) -> int:
+    from astrolabe.cli.pocket_cli import run_repairs
+
+    return run_repairs(ns)
+
+
 def _vdm_library_requirements(ns, consume_run_config):
     if ns.command == "inspect":
         return cli_defs.CommandRequirements()
@@ -4744,6 +4750,11 @@ def _build_parser() -> argparse.ArgumentParser:
     pocket_diagnose = design_sub.add_parser("pocket-diagnose", help="Report atom-level pocket targets under explicit chemistry.")
     add_pocket_arguments(pocket_diagnose)
     cli_defs.set_handler(pocket_diagnose, _cmd_design_pocket_diagnose)
+
+    from astrolabe.cli.pocket_cli import add_repair_arguments
+    pocket_repair = design_sub.add_parser("pocket-repair", help="Build target-directed sidechain nodes for the shared vdM combinator.")
+    add_repair_arguments(pocket_repair)
+    cli_defs.set_handler(pocket_repair, _cmd_design_pocket_repair)
 
     design_ph_p = design_sub.add_parser(
         "ph-binder",
