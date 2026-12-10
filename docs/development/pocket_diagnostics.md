@@ -166,3 +166,9 @@ Their origins/normals may change under a rigid coordinate transformation.
 membrane_frame_unchanged and per-structure source-hash binding are separate
 evidence fields. Manual frames without provenance cannot establish an unchanged
 method when their coordinates differ.
+
+Enclosed component counts and volumes are clipped to the same ligand shell as the
+pocket total. Component details retain original grid voxel IDs and centroids.
+Separate local_domain_enclosed fields describe the whole bounding box; they may
+include enclosed cells outside the ligand shell and must not be summed as the
+pocket volume.

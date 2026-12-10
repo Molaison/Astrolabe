@@ -128,6 +128,11 @@ class FrozenParentRepairReplay(unittest.TestCase):
         prefix.with_suffix('.log').write_text(completed.stdout+completed.stderr)
         self.assertEqual(completed.returncode,0,completed.stderr[-2000:])
         diagnosed=json.loads(output.read_text())
+        cavities=diagnosed['cavities']
+        self.assertAlmostEqual(sum(cavities['enclosed_component_volumes_A3']),
+            cavities['class_volumes_A3'].get('enclosed',0.),places=9)
+        self.assertEqual(sum(len(c['voxel_ids']) for c in cavities['enclosed_component_details']),
+            cavities['class_counts'].get('enclosed',0))
         delta=diagnosed['comparison']
         self.assertTrue(delta['protocol_unchanged'])
         self.assertTrue(delta['cavity_grid_unchanged'])

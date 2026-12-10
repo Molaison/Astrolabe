@@ -145,12 +145,23 @@ def pocket_voids(atoms, *, spacing=.6, shell=6., probe_radius=1.2, membrane=None
     classes,reachable=_boundary_connection_classes(grid,points,mask,membrane)
     counts = Counter(classes.tolist())
     enclosed_labels, ncomponents = label(grid & ~reachable)
-    component_sizes = np.bincount(enclosed_labels.ravel())[1:]
+    component_sizes = np.bincount(enclosed_labels.ravel(),minlength=ncomponents+1)[1:]
+    pocket_sizes=np.bincount(enclosed_labels.ravel()[mask],minlength=ncomponents+1)[1:]
+    components=[]
+    for index in np.flatnonzero(pocket_sizes):
+        voxel_ids=np.flatnonzero(mask&(enclosed_labels.ravel()==index+1))
+        components.append(dict(component_id=int(index+1),pocket_voxel_count=int(pocket_sizes[index]),
+            pocket_volume_A3=float(pocket_sizes[index]*spacing**3),
+            centroid_A=points[voxel_ids].mean(axis=0).tolist(),voxel_ids=voxel_ids.tolist(),
+            local_domain_voxel_count=int(component_sizes[index])))
     return dict(definition='unoccupied probe-center volume within ligand shell, local boundary connectivity',
         spacing_A=spacing, probe_radius_A=probe_radius, shell_A=shell, grid_shape=shape, grid_origin_A=lower.tolist(),
         voxel_count=int(mask.sum()), volume_A3=float(mask.sum()*spacing**3),
         class_counts=dict(counts), class_volumes_A3={k:float(v*spacing**3) for k,v in counts.items()},
-        enclosed_components=int(ncomponents), enclosed_component_volumes_A3=(component_sizes*spacing**3).tolist(),
+        enclosed_components=len(components), enclosed_component_volumes_A3=[c['pocket_volume_A3'] for c in components],
+        enclosed_component_details=components,
+        local_domain_enclosed_components=int(ncomponents),
+        local_domain_enclosed_component_volumes_A3=(component_sizes*spacing**3).tolist(),
         membrane=membrane, environment_unresolved=membrane is None,
         coordinates=selected, classes=classes)
 
