@@ -61,6 +61,7 @@ class StageUnit:
     ignored_complexes: List[str] | None = field(default_factory=list)
     negative_design_complexes: List[str] | None = field(default_factory=list)
     evaluator: str | tuple[str, ...] | None = None
+    optional_evaluators: List[str] | None = None
     active_loss_terms: List[str] | None = None
     mutators: List[str] | None = None
     mutator_weights: list[float] | None = None
@@ -133,6 +134,7 @@ class StageState:
 class StageManager:
     def __init__(self, stage_args, *, loss_computer: "LossEngine", runtime_context=None):
         # Allow disabling stages via overlays by setting them to `null`.
+        self._evaluator_groups = {}
         self.loss_computer = loss_computer
         self.runtime_context = resolve_runtime_context(runtime_context)
         stage_args = {k: v for k, v in stage_args.items() if v is not None}
@@ -519,33 +521,64 @@ class StageManager:
         stage = next((name for name, unit in self.stage_args.items() if unit is stage_unit), "default")
         return self._resolve_evaluator_selection(alias, stage=stage)
 
+    def _group_dependencies(self, stage, optional):
+        """Fail closed unless the stage consumes only surviving publications."""
+        from astrolabe.evaluators.evaluation_metric_reference import parse_score_expression
+
+        if len(self.stage_args) > 1:
+            return dict.fromkeys(optional, "stage transition evidence")
+        # For supported group Losses every whole-object scalar uses the fixed
+        # membership. Even a non-objective active Loss is a declared consumer.
+        if self.loss_computer.loss_specs:
+            return dict.fromkeys(optional, f"active Loss {sorted(self.loss_computer.loss_specs)}")
+        state = self.state_for_stage(stage)
+        expressions = [getattr(state, field) for field in STAGE_EXPRESSIONS if field != "_entrance"]
+        terms = self.loss_computer.expression_terms
+        visited = set()
+        dependencies = {}
+        while expressions:
+            expression = expressions.pop()
+            if expression is None:
+                continue
+            parsed = parse_score_expression(expression)
+            for ref in parsed.references:
+                if ref.alias in optional:
+                    dependencies[ref.alias] = str(ref)
+            for name in parsed.names - visited:
+                visited.add(name)
+                if name in terms:
+                    expressions.append(terms[name])
+                elif name not in {"step"}:
+                    # No qualified source for this dependency.
+                    dependencies.update(dict.fromkeys(optional, str(expression)))
+        return dependencies
+
     def _resolve_evaluator_selection(self, selection, *, stage):
         from astrolabe.evaluators.aggregation import (
-            EvaluatorGroup, SCALAR_CONTRACTS, evaluator_aliases,
+            EvaluatorGroup, evaluator_aliases,
         )
 
         aliases = evaluator_aliases(selection)
-        if len(aliases) > 1:
-            raise ValueError(
-                f"stages.{stage}.evaluator: multiple Evaluators are disabled because "
-                "native backend and Loss consumer qualification has not passed"
-            )
         if not aliases:
             return None
         evaluators = self.runtime_context.components.evaluators
         if len(aliases) > 1:
+            key = (stage, aliases)
+            group = self._evaluator_groups.get(key)
+            if group is not None and group.evaluators is evaluators:
+                return group
             select = getattr(evaluators, "select_evaluators", None)
             if select is not None:
-                return select(aliases, stage=stage)
-            backends = {}
-            for alias in aliases:
-                if alias not in evaluators:
-                    raise ValueError(f"stages.{stage}: unknown/disabled evaluator alias {alias!r}")
-                member = evaluators[alias]
-                implementation = (type(member).__module__, type(member).__name__)
-                backends[alias] = next((name for name, contract in SCALAR_CONTRACTS.items()
-                                        if implementation == contract.implementation), None)
-            return EvaluatorGroup(evaluators, backends, stage=stage)
+                group = select(aliases, stage=stage)
+            else:
+                group = EvaluatorGroup.from_instances(evaluators, aliases, stage=stage)
+            from astrolabe.evaluators.aggregation import optional_members
+
+            group.optional = optional_members(self.stage_args[stage].optional_evaluators, aliases, stage=stage)
+            if group.optional:
+                group.dependencies = self._group_dependencies(stage, group.optional)
+            self._evaluator_groups[key] = group
+            return group
         alias = aliases[0]
         try:
             return evaluators[alias]
