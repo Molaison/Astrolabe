@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 import warnings
 
 from astrolabe.core.folding_input import ProteinChain, snapshot_folding_inputs
@@ -95,22 +97,33 @@ def configured_group_backends(section, aliases, *, stage):
 
 
 class ConfirmedMemberFailure(RuntimeError):
-    """Local file operation failed, or the native owner reported terminal failure."""
+    """An identified group member could not produce its requested output."""
 
 
-def dispatch_member(operation, *args, **kwargs):
-    from astrolabe.runtime.model_daemon import DaemonRequestFailed
-
+@contextmanager
+def member_failure_boundary(member, request):
+    """Do not infer a native request outcome from a Python/transport I/O error."""
     try:
-        return operation(*args, **kwargs)
-    except (FileNotFoundError, FileExistsError, NotADirectoryError, PermissionError, DaemonRequestFailed) as exc:
-        # Do not turn timeouts, lost workers, admission, cancellation, contract
-        # bugs or evidence attachment failures into optional skips.
+        yield
+    except FileExistsError as exc:
         from astrolabe.design.runtime import outcome_is_unknown
+        from astrolabe.evaluators.dummy import DummyEvaluator
 
-        if outcome_is_unknown(exc) or getattr(exc, "cancelled", False):
+        # The synchronous CPU control's required directory is an existing
+        # regular file. The reported OS path must be that exact configured
+        # destination. A failed model reply, journal write or other filesystem
+        # error is not proof that an external request failed.
+        if type(member) is not DummyEvaluator or not member._write_structure or outcome_is_unknown(exc):
             raise
-        raise ConfirmedMemberFailure(f"{type(exc).__name__}: {exc}") from exc
+        directory = member._structure_dir
+        if (directory is None or exc.filename is None or Path(exc.filename) != directory
+                or not directory.is_file()
+                or request.runtime_config.get("_trajectory_coordinate_slot")
+                or request.runtime_config.get("proposal_supply_slot")):
+            raise
+        raise ConfirmedMemberFailure(
+            f"{member.alias}, request {request.request_id}: {type(exc).__name__}: {exc}"
+        ) from exc
 
 
 def scalar_aggregation_plan(backends, *, stage, warn=True):
@@ -230,7 +243,8 @@ class EvaluatorGroup:
         for alias, member in members.items():
             try:
                 if dispatch is None:
-                    core = dispatch_member(member.evaluate_core, request)
+                    with member_failure_boundary(member, request):
+                        core = member.evaluate_core(request)
                     for receipt in core.condition_receipts:
                         if receipt.status == "skipped":
                             warnings.warn(f"{alias}/{request.request_id}: {receipt}", UserWarning)

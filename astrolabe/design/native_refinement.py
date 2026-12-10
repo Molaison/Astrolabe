@@ -37,6 +37,7 @@ import threading
 import time
 from typing import Any
 
+from astrolabe.evaluators.aggregation import ConfirmedMemberFailure
 from astrolabe.evaluators.scores import Scores
 from astrolabe.runtime.model_execution import register_model_owner
 from astrolabe.profiling import event as profile_event, span
@@ -1070,6 +1071,7 @@ class DurableNativeRefinementOwner:
             request_codec=_PREDICTION_REQUEST_CODEC,
             result_codec=_RAW_PREDICTION_CODEC,
             paid_boundary="predict",
+            terminal_errors=(ConfirmedMemberFailure,),
             **common,
         )
         self.measurement_operation = operation(

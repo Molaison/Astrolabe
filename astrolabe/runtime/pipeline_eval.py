@@ -672,9 +672,10 @@ def _observe_evaluation(
                     if native_request is None:
                         core = evaluate_live_core(evaluator, request, sample_loss=sample_loss)
                     else:
-                        from astrolabe.evaluators.aggregation import dispatch_member
+                        from astrolabe.evaluators.aggregation import member_failure_boundary
 
-                        core = dispatch_member(evaluate_live_core, evaluator, request, sample_loss=sample_loss)
+                        with member_failure_boundary(evaluator, request):
+                            core = evaluate_live_core(evaluator, request, sample_loss=sample_loss)
                     # Consume the receipt before projecting its canonical Scores.
                     log_event(
                         logger=logger,

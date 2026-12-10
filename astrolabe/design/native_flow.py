@@ -22,6 +22,7 @@ import sys
 import threading
 from typing import Any, Callable
 
+from astrolabe.evaluators.aggregation import ConfirmedMemberFailure
 from astrolabe.evaluators.contract import CoreProjectionRejected
 
 from . import coordinator
@@ -540,7 +541,7 @@ class NativeFlow(NativeDecisionBindings):
             phase: operation(phase, NativeInvocation, NativeReceipt, self._invoke,
                 version="native-flow/v1", model_identity=self.identity,
                 paid_boundary=boundary, reference_codecs=(self.resources.codec,),
-                terminal_errors=(CoreProjectionRejected,) if phase == "prediction" else (),
+                terminal_errors=(CoreProjectionRejected, ConfirmedMemberFailure) if phase == "prediction" else (),
                 on_result=self._on_result)
             for phase, boundary in _BOUNDARIES.items()
         }
