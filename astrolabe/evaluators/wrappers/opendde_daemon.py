@@ -505,15 +505,62 @@ def _verify_v2_checkpoint(checkpoint):
     return manifest["source"]["revision"]
 
 
+def _v2_stages(batch, inference, runner, options, samples):
+    from astrolabe.runtime.model_execution import EvaluatorStages
+
+    device = runner.device
+    search = any(options.get(key, False) for key in ("use_msa", "use_template", "use_rna_msa"))
+
+    def prepare(payload):
+        path, out = payload["input_json"], payload["out_dir"]
+        # With all searches off, 2.0.0 preprocess_input only parses the
+        # original JSON and returns its path. Parse and validate it once.
+        if search:
+            path = _preprocess(batch, options, path, out)
+        jobs = inference.load_inference_jobs(path)
+        if any(not job.get("modelSeeds") for job in jobs):
+            raise ValueError("The OpenDDE served runner requires modelSeeds for every job")
+        return path, out, jobs
+
+    def execute(prepared):
+        path, out, jobs = prepared
+        # run_jobs owns reseeding before featurization and mutable model
+        # configuration. Do not move either outside the kernel RNG scope.
+        runner.configs.dump_dir = runner.dumper.base_dir = out
+        runner.configs["input_json_path"] = path
+        runner.error_dir = str(Path(out) / "ERR")
+        _, profile = _run_with_deep_profile("opendde.infer", lambda: runner.run_jobs(jobs))
+        if device.type == "cuda":
+            inference.torch.cuda.synchronize(device)
+        return prepared, profile
+
+    def finalize(completed):
+        (path, out, jobs), profile = completed
+        for job in jobs:
+            _validate_prediction_outputs(out, job["name"], job["modelSeeds"], samples)
+        result = {"input_json": path, "out_dir": out}
+        if profile is not None:
+            result["deep_profile"] = profile
+        return result
+
+    return EvaluatorStages(
+        prepare, execute, finalize, resource="cpu" if device.type == "cpu" else "gpu",
+        prepare_resource="cpu", finalize_resource="cpu", pipeline_slots=1,
+    )
+
+
 def create_served_handler(settings: Mapping[str, Any]):
     """Keep a release-matched native OpenDDE runner resident across requests."""
     from astrolabe.runtime.model_execution import kernel_handler
-    from astrolabe.runtime.provider_runtime import PROVIDER_REQUEST_KEY
 
     v2 = settings.get("model_name") == "opendde_v2"
     if v2 and os.environ.get("OPENDDE_KERNEL") != "0":
         raise ValueError("The opendde_v2 served worker must start with OPENDDE_KERNEL=0")
-    exact = not v2 and settings[PROVIDER_REQUEST_KEY]["mode"] == "exact"
+    exact = False
+    if not v2:
+        from astrolabe.runtime.provider_runtime import PROVIDER_REQUEST_KEY
+
+        exact = settings[PROVIDER_REQUEST_KEY]["mode"] == "exact"
     expected_version = OPENDDE_V2_RELEASE if v2 else "1.1.1"
     stock = distribution("opendde")
     if stock.version != expected_version:
@@ -573,31 +620,21 @@ def create_served_handler(settings: Mapping[str, Any]):
             input_json = payload["input_json"]
             out_dir = payload["out_dir"]
             preprocessed = _preprocess(batch, options, input_json, out_dir)
-            if v2:
-                jobs = inference.load_inference_jobs(preprocessed)
-            else:
-                with Path(preprocessed).open(encoding="utf-8") as handle:
-                    jobs = batch.validate_inference_jobs(json.load(handle))
+            with Path(preprocessed).open(encoding="utf-8") as handle:
+                jobs = batch.validate_inference_jobs(json.load(handle))
             if any(not job.get("modelSeeds") for job in jobs):
                 raise ValueError("The OpenDDE served runner requires modelSeeds for every job")
             configs = runner.configs
             configs.dump_dir = out_dir
             configs["input_json_path"] = preprocessed
-            if v2:
-                # Native run_jobs reads both destinations from the runner, not
-                # just configs.dump_dir. Bind them to this request before use.
-                runner.dumper.base_dir = out_dir
-                runner.error_dir = str(Path(out_dir) / "ERR")
-                _, deep_profile = _run_with_deep_profile("opendde.infer", lambda: runner.run_jobs(jobs))
-            else:
-                runner.init_basics()
-                runner.init_dumper(
-                    need_atom_confidence=configs.need_atom_confidence,
-                    sorted_by_ranking_score=configs.sorted_by_ranking_score,
-                )
-                _, deep_profile = _run_with_deep_profile(
-                    "opendde.infer", lambda: batch.infer_predict(runner, configs),
-                )
+            runner.init_basics()
+            runner.init_dumper(
+                need_atom_confidence=configs.need_atom_confidence,
+                sorted_by_ranking_score=configs.sorted_by_ranking_score,
+            )
+            _, deep_profile = _run_with_deep_profile(
+                "opendde.infer", lambda: batch.infer_predict(runner, configs),
+            )
             for job in jobs:
                 _validate_prediction_outputs(out_dir, job["name"], job["modelSeeds"], flags["n_sample"])
             if kit_stack is not None:
@@ -629,7 +666,8 @@ def create_served_handler(settings: Mapping[str, Any]):
                 result["deep_profile"] = deep_profile
             return result
 
-        return infer, {
+        handler = _v2_stages(batch, inference, runner, options, flags["n_sample"]) if v2 else infer
+        return handler, {
             **metadata,
             "backend": "opendde",
             "residency": "resident_model",
