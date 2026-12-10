@@ -871,8 +871,16 @@ class Scores:
             result.candidate_groups = filter_candidate_groups(self.candidate_groups, allowed)
         return result
 
+    def group_request_id(self):
+        """All group means (including unavailable ones) belong to one issue."""
+        requests = {row.request_id for row in self.overall.native
+                    if row.producer_kind == "evaluator_aggregate"}
+        if len(requests) != 1 or None in requests:
+            raise ValueError("Expected one issued multi-Evaluator group request")
+        return requests.pop()
+
     @classmethod
-    def aggregate_evaluators(cls, results, *, contracts, assemblies, request_id, stage):
+    def aggregate_evaluators(cls, results, *, contracts, assemblies, request_id, stage, failures=None):
         """Reduce verified native samples, then equally weight fixed sources.
 
         ``contracts`` is frozen before execution. Missing results never define
@@ -885,6 +893,24 @@ class Scores:
             raise ValueError("Evaluator aggregation requires verified native output contracts")
         if set(results) - set(contracts):
             raise ValueError("Evaluator result is not an expected source")
+        failures = failures or {}
+        if set(failures) - set(contracts) or set(failures) & set(results):
+            raise ValueError("Evaluator failure receipt conflicts with expected or delivered members")
+        candidates = set()
+        for alias, scores in results.items():
+            if scores is None:
+                continue
+            if not isinstance(scores, cls):
+                raise TypeError(f"{alias}: expected canonical Scores")
+            for owner in scores.scopes.values():
+                for row in owner.native:
+                    if (row.producer, row.request_id) != (alias, request_id):
+                        raise ValueError(f"{alias}: foreign producer/request in group member output")
+                    if row.candidate_id is not None:
+                        candidates.add(row.candidate_id)
+        if len(candidates) > 1:
+            raise ValueError("Evaluator group members belong to different candidates")
+        candidate_id = next(iter(candidates), None)
         retained = []
         reduced = {}
         expected = {}
@@ -892,7 +918,7 @@ class Scores:
         for alias, contract in contracts.items():
             item = results.get(alias)
             if item is not None:
-                if not isinstance(item, cls) or set(item.names) - set(assemblies):
+                if set(item.names) - set(assemblies):
                     raise ValueError(f"{alias}: result contains an unexpected object")
                 for assembly, origin in item.origins.items():
                     if origin.producer != alias or origin.request_id != request_id:
@@ -921,7 +947,20 @@ class Scores:
                 previous[0].append(alias)
                 for assembly in assemblies:
                     value = None
-                    if item is not None:
+                    if item is not None and contract.sample_id is None:
+                        # A control scalar is not a model sample. Read only the
+                        # actual assembly publication bound by evaluate_core.
+                        origin = item.origins.get(assembly)
+                        observation = item.confidence.read(native_name, assembly)
+                        if observation.status == "present":
+                            if origin is None or (origin.producer, origin.request_id) != (alias, request_id):
+                                raise ValueError(f"{alias}/{assembly}: unbound control scalar")
+                            values = np.asarray(item.confidence.values(native_name, assembly))
+                            if values.size != 1 or item.overall.units.get(native_name) != unit:
+                                raise ValueError(f"{alias}/{assembly}: incompatible control scalar")
+                            scalar = float(values.item())
+                            value = scalar if np.isfinite(scalar) else None
+                    elif item is not None:
                         selection = item.artifacts.selected_predictions.get(assembly)
                         if selection is not None:
                             producer, invocation, sample = selection
@@ -947,7 +986,9 @@ class Scores:
                     reduced[alias, assembly, metric] = ScoreObservation(
                         Metric(metric, value, unit, definition=definition), assembly, "assembly",
                         producer=alias, producer_kind="evaluator", request_id=request_id,
-                        reduction=contract.reduction,
+                        reduction=contract.reduction, candidate_id=candidate_id,
+                        definition=(f"optional Evaluator failed: {failures[alias]}"
+                                    if alias in failures else "source reduction"),
                         availability="present" if value is not None else "unavailable",
                     )
         result = cls.merge(retained) if retained else cls(names=list(assemblies))
@@ -983,7 +1024,7 @@ class Scores:
                 result.overall.native += (ScoreObservation(
                     Metric(metric, value, unit, definition=definition), assembly, "assembly",
                     producer="evaluator_mean", producer_kind="evaluator_aggregate", request_id=request_id,
-                    reduction=rule, availability="unavailable" if missing else "present",
+                    reduction=rule, candidate_id=candidate_id, availability="unavailable" if missing else "present",
                     input_origins=tuple(ScoreOrigin(alias, request_id, contracts[alias].reduction) for alias in aliases),
                 ),)
         result.validate()

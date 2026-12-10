@@ -1597,6 +1597,13 @@ def measure_configured_scores(
     from .configured_sample_confidence import configured_sample_score_view
     from .native_refinement import NativeMeasurement
 
+    if candidate_id is not None and any(
+        row.producer_kind == "evaluator_aggregate" for row in scores.overall.native
+    ):
+        # The score job has its own request ID. Do not relabel model samples
+        # with it when binding the actual group reply to its candidate.
+        scores.bind_candidate(candidate_id, request_id=scores.group_request_id())
+
     producer_scores = runtime_config.get("producer_scores")
     if producer_scores is not None:
         from astrolabe.evaluators.evaluation_metric_reference import bind_producer_scores
@@ -2459,6 +2466,12 @@ def run_configured_refinement(cfg: Any, repeat: RepeatRun) -> dict[str, Any]:
 
     if not isinstance(repeat, RepeatRun):
         raise TypeError("repeat must be a design.repeats.RepeatRun")
+    from astrolabe.config.startup_validation import _check_evaluator_aggregation
+
+    errors = []
+    _check_evaluator_aggregation(cfg, errors)
+    if errors:
+        raise ValueError("; ".join(errors))
     search = _search_settings(cfg)
     if (search.score_startup_timeout_s is not None
             and cfg.get("root_prediction_receipt") is not None
@@ -2633,10 +2646,8 @@ def _run_configured_refinement_locked(
         if not mutator_aliases:
             raise ValueError("configured refinement stage selects no mutators")
         selected_evaluators = evaluator_aliases(stage.get("evaluator"))
-        if len(selected_evaluators) > 1:
-            raise ValueError("configured refinement supports at most one Evaluator")
         # This names the existing Score-only operation, not a model/backend.
-        evaluator_alias = selected_evaluators[0] if selected_evaluators else "score-only"
+        evaluator_alias = "+".join(selected_evaluators) if selected_evaluators else "score-only"
         assemblies = tuple(str(name) for name in (stage.get("oligo") or ()))
         if not assemblies:
             raise ValueError("configured refinement stage selects no assemblies")

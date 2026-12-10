@@ -530,7 +530,7 @@ def _observe_evaluation(
             from astrolabe.design.native_flow import native_group_score_capture
 
             observe_fn = _hook(active_hooks, "_observe_evaluation", _observe_evaluation)
-            return evaluator.evaluate(
+            group_scores = evaluator.evaluate(
                 inputs,
                 runtime_config,
                 score_capture=native_group_score_capture(),
@@ -544,6 +544,10 @@ def _observe_evaluation(
                     native_request=request,
                 ),
             )
+            from astrolabe.design.native_flow import native_bind_live_scores
+
+            native_bind_live_scores(group_scores, group_scores.group_request_id())
+            return group_scores
         outgoing = snapshot_folding_inputs(inputs)
         # The factory assigns the configured alias. Take it from this dispatch,
         # not from the active stage or the fallback event label.
@@ -596,7 +600,7 @@ def _observe_evaluation(
             except Exception as exc:
                 if journal is not None:
                     journal.record_error("begin_evaluation_observation", exc)
-                if slot is not None:
+                if slot is not None or native_request is not None:
                     record_proposal_fn(
                         runtime_config,
                         status="failed",
@@ -645,7 +649,12 @@ def _observe_evaluation(
                             invocation.invocation_id if invocation is not None else uuid4().hex
                         ),
                     )
-                    core = evaluate_live_core(evaluator, request, sample_loss=sample_loss)
+                    if native_request is None:
+                        core = evaluate_live_core(evaluator, request, sample_loss=sample_loss)
+                    else:
+                        from astrolabe.evaluators.aggregation import dispatch_member
+
+                        core = dispatch_member(evaluate_live_core, evaluator, request, sample_loss=sample_loss)
                     # Consume the receipt before projecting its canonical Scores.
                     log_event(
                         logger=logger,
@@ -722,7 +731,8 @@ def _observe_evaluation(
                         evaluation_result,
                         observations,
                         invocation_id=(
-                            invocation.invocation_id if invocation is not None else uuid4().hex
+                            invocation.invocation_id if invocation is not None
+                            else native_request.request_id if native_request is not None else uuid4().hex
                         ),
                         step=step,
                         committed_stage=committed_stage,
@@ -735,6 +745,10 @@ def _observe_evaluation(
                 except Exception as exc:
                     if journal is not None:
                         journal.record_error("attach_evaluation_records", exc, invocation)
+                    if native_request is not None:
+                        if invocation is not None:
+                            journal.finish(invocation, error=exc)
+                        raise
                     logger.exception(
                         "Could not attach evaluator evidence; returning scientific result"
                     )

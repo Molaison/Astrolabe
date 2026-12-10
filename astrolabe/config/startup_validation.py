@@ -34,13 +34,15 @@ _INHERITED_STAGE_EXPRESSIONS = {
 _STAGE_FIELDS = frozenset({
     "oligo", "weighted_score_expression", "acceptance_gate", "acceptance_threshold",
     "early_stopping", "prefix_early_stopping", "ignored_complexes",
-    "negative_design_complexes", "evaluator", "active_loss_terms", "mutators",
+    "negative_design_complexes", "evaluator", "optional_evaluators", "active_loss_terms", "mutators",
     "mutator_weights", "transition_consistency_gate", "mutation_num", "_entrance",
 })
 
 
 def _check_evaluator_aggregation(cfg, errors):
-    from astrolabe.evaluators.aggregation import evaluator_aliases, scalar_aggregation_plan
+    from astrolabe.evaluators.aggregation import (
+        configured_group_backends, evaluator_aliases, optional_members, scalar_aggregation_plan,
+    )
 
     stages = cfg.get("stages") or {}
     if not isinstance(stages, Mapping):
@@ -62,13 +64,7 @@ def _check_evaluator_aggregation(cfg, errors):
             continue
         try:
             aliases = evaluator_aliases(selection)
-            if len(aliases) > 1:
-                errors.append(
-                    f"stages.{name}.evaluator: multiple Evaluators are disabled because "
-                    "native backend and Loss consumer qualification has not passed; "
-                    "select one Evaluator, or [] for a sequence-only stage"
-                )
-                continue
+            optional = optional_members(stage.get("optional_evaluators"), aliases, stage=name)
             if not aliases:
                 # Match StageManager._resolve_stage_state: explicit [] and None
                 # differ; active_loss_terms does not inherit; expression flags
@@ -99,12 +95,20 @@ def _check_evaluator_aggregation(cfg, errors):
                 continue
             if len(aliases) < 2:
                 continue
-            missing = [alias for alias in aliases if terms.get(alias) is None]
-            if missing:
-                errors.append(f"stages.{name}.evaluator: undefined/disabled evaluator aliases {missing}")
-            backends = {alias: str(terms[alias].get("_type", "")).strip().lower()
-                        if isinstance(terms.get(alias), Mapping) else None for alias in aliases}
-            scalar_aggregation_plan(backends, stage=name)
+            backends = configured_group_backends(section, aliases, stage=name)
+            contracts = scalar_aggregation_plan(backends, stage=name)
+            metrics = {metric for c in contracts.values() for metric, *_ in c.metrics}
+            if cfg.get("native_scores_capture") and (optional or any(c.sample_id is None for c in contracts.values())):
+                errors.append("native_scores_capture requires complete, required native model samples")
+            search = cfg.get("search") or {}
+            if (search.get("execution") or {}).get("mode") == "isolated":
+                errors.append(f"stages.{name}: isolated refinement has no qualified group model-sharing or failure owner")
+            if cfg.get("native_scores_capture") and search.get("algorithm") not in (None, "sequential"):
+                errors.append("native_scores_capture requires the ordinary initial-candidate owner")
+            if search.get("prediction_artifact") or cfg.get("recovery") or cfg.get("root_prediction_receipt"):
+                errors.append(f"stages.{name}: group prediction capture/recovery correspondence is not qualified")
+            if (cfg.get("mutator") or {}).get("proposal_batch"):
+                errors.append(f"stages.{name}: proposal-batch slot identity is not qualified for a group")
             if stage.get("transition_consistency_gate") is not None:
                 errors.append(f"stages.{name}: multi-Evaluator transition consistency gate correspondence is unverified")
             if cfg.get("post_eval_hooks"):
@@ -115,13 +119,23 @@ def _check_evaluator_aggregation(cfg, errors):
             active = stage.get("active_loss_terms")
             loss_section = cfg.get("loss") or {}
             loss_terms = loss_section.get("loss_terms") or {}
+            from astrolabe.runtime.runtime_usage import selected_losses
+            effective_stage = dict(stage)
+            for field in _INHERITED_STAGE_EXPRESSIONS:
+                if field not in effective_stage:
+                    effective_stage[field] = default.get(field)
+            if active is not None:
+                effective_stage["active_loss_terms"] = list(active)
+            _, implicit = selected_losses({"stages": {"default": effective_stage}, "loss": loss_section})
+            for kind in sorted((implicit & loss_index().keys()) - metrics):
+                errors.append(f"stages.{name}: implicit Loss {kind!r} is not a qualified group scalar")
             for loss_alias, term in loss_terms.items():
                 if term is None or active is not None and loss_alias not in active:
                     continue
                 if not isinstance(term, Mapping):
                     continue
-                if term.get("_type") not in {"plddt", "ptm"}:
-                    errors.append(f"stages.{name}: multi-Evaluator Loss {loss_alias!r} requires an unverified metric/object; only whole-protein plddt and ptm are supported")
+                if str(term.get("_type")).lower() not in metrics:
+                    errors.append(f"stages.{name}: multi-Evaluator Loss {loss_alias!r} requires an unverified metric/object; qualified whole-protein scalar(s): {sorted(metrics)}")
                 elif term.get("selector") is not None or term.get("selector_mode") is not None:
                     errors.append(f"stages.{name}: multi-Evaluator selected residue metrics are unverified")
                 elif loss_needs_sample_evidence(term, set(oligomers)):
@@ -142,7 +156,7 @@ def _literal_names(path, decorator):
     return names
 
 
-def _check_stage_metric_references(stages, expression_dependencies, qualified, errors, *, producer_kinds=None):
+def _check_stage_metric_references(stages, expression_dependencies, qualified, errors, *, producer_kinds=None, evaluator_options=None):
     default = stages.get("default")
     if not isinstance(default, dict):
         return
@@ -186,6 +200,15 @@ def _check_stage_metric_references(stages, expression_dependencies, qualified, e
             for ref in references:
                 if (producer_kinds or {}).get(ref, ref.producer_kind) not in (None, "evaluator"):
                     continue
+                from astrolabe.evaluators.aggregation import SCALAR_CONTRACTS
+                for members, oligomers in scopes:
+                    if (isinstance(members, (list, tuple)) and len(members) > 1
+                            and ref.alias in members and ref.oligomer in oligomers):
+                        kind, _options = (evaluator_options or {}).get(ref.alias, (None, {}))
+                        contract = SCALAR_CONTRACTS.get(kind)
+                        if contract and (ref.metric not in {row[0] for row in contract.metrics}
+                                         or ref.sample is not None or ref.seed is not None):
+                            errors.append(f"{path}: {ref}: group consumer requires a qualified whole-object scalar, not sample evidence")
                 if not scopes or any(
                     ref.alias in (alias if isinstance(alias, (list, tuple)) else (alias,))
                     and ref.oligomer in oligomers
@@ -1170,7 +1193,7 @@ def validate_startup_config(
                     f"{path}: {ref}: unsupported scalar metric; available: {', '.join(SCALAR_METRICS)}"
                 )
     _check_stage_metric_references(stages, dependencies, qualified_references, errors,
-                                   producer_kinds=reference_kinds)
+                                   producer_kinds=reference_kinds, evaluator_options=evaluator_options)
     from astrolabe.config.structure_reference_config import REFERENCE_SCORE_SYMBOLS
     from astrolabe.evaluators.per_residue_scores import mutator_selector_expression_symbols
     errors.extend(validate_score_expressions(

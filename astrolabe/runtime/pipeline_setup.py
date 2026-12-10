@@ -529,17 +529,9 @@ class LazyEvaluatorMap(Mapping):
             return tuple(self._instances.items())
 
     def select_evaluators(self, aliases, *, stage):
-        from astrolabe.evaluators.aggregation import EvaluatorGroup
+        from astrolabe.evaluators.aggregation import EvaluatorGroup, configured_group_backends
 
-        backends = {}
-        for alias in aliases:
-            if alias not in self:
-                raise ValueError(
-                    f"stages.{stage}: unknown/disabled evaluator alias {alias!r}"
-                )
-            backends[alias] = str(
-                self._config.evaluator_terms[alias].get("_type", "")
-            ).strip().lower()
+        backends = configured_group_backends(self._config, aliases, stage=stage)
         return EvaluatorGroup(self, backends, stage=stage)
 
 
