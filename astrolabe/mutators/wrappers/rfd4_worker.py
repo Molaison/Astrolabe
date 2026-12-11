@@ -549,9 +549,10 @@ def _condition(arr, request):
     for aa in request["plan"]["excluded_amino_acids"]:
         condition = SEQUENCE_PROBABILITY_CONDITION_BY_TOKEN[_AA3[aa]]
         values = condition.annotation(arr, default="generate").copy()
-        if np.any(np.isfinite(values[release_mask]) & (values[release_mask] != 0)):
+        prohibited = release_mask & (arr.res_name != "CYS") if aa == "C" else release_mask
+        if np.any(np.isfinite(values[prohibited]) & (values[prohibited] != 0)):
             raise ValueError(f"Explicit sequence probability conflicts with exclude_AA for {aa}")
-        values[release_mask] = 0
+        values[prohibited] = 0
         condition.set_annotation(arr, values)
     return arr
 
@@ -605,6 +606,17 @@ def prepare(payload):
     from atomworks.io.utils.io_utils import to_cif_file
     root, request = Path(payload["root"]), payload["request"]
     arr, mapping = _normalize(root, request)
+    if ref := request.get("peptide_reference"):
+        from astrolabe.mutators.state_protocol import validate_reference
+        from astrolabe.mutators.wrappers.rfd4_peptide_input import repair_peptide_inputs
+        reference = _raw_structure(Path(validate_reference(ref)), inverse=True,
+                                   ligand_codes={c["sequence"] for c in request["chains"] if c.get("kind") == "ligand"},
+                                   topology=_topology(request))
+        proteins = {c["chain"] for c in request["chains"] if c.get("kind", "protein") == "protein"}
+        _, _, fixed = _masks(arr, request)
+        repairs = repair_peptide_inputs(arr, reference, proteins, fixed)
+        if repairs:
+            (root / "peptide_input_repairs.json").write_text(json.dumps(repairs, indent=2))
     arr = _condition(arr, request)
     path = root / "annotated_input.cif"
     to_cif_file(arr, path, save_standard_annotations=True, chain_disambiguation="chain_iid")
@@ -677,7 +689,8 @@ def validate(payload):
         for ordinal, (old, new) in enumerate(zip(chain["sequence"], actual), 1):
             if (chain["chain"], ordinal) not in released and old != new:
                 raise ValueError(f"Native output changed a fixed identity: {chain['chain']}/{ordinal}")
-            if (chain["chain"], ordinal) in released and new in excluded:
+            if ((chain["chain"], ordinal) in released and new in excluded
+                    and not (old == new == "C")):
                 raise ValueError(f"Native output violated a sequence exclusion: {chain['chain']}/{ordinal}")
     source_coords, generated_coords = [], []
     if inverse:
@@ -821,6 +834,23 @@ def _inverse_model_class(base):
             with mobile_ligand_sampling(self.fm, mobile, conformer):
                 return super().validation_step(batch, batch_idx, dataloader_idx)
 
+        def _format_sample_local_latents(self, x, ret_mode, batch):
+            # Constrain the sequence readout BEFORE the native coordinate decoder.
+            # Only changing to a banned identity is forbidden; the parent identity remains legal.
+            import torch
+            from rfproteina.encoding import UNIFIED_ATOM37_ENCODING
+            exclusions = getattr(self, "new_identity_exclusions", ())
+            if exclusions and batch.get("sequence_logits") is not None:
+                logits = batch["sequence_logits"].clone()
+                for member, atoms in enumerate(batch["atom_array_batch"]):
+                    for aa in exclusions:
+                        component = _AA3[aa]
+                        sites = (atoms.atom_name == "CA") & (atoms.res_name != component)
+                        tokens = torch.as_tensor(atoms.token_id[sites].copy(), device=logits.device, dtype=torch.long)
+                        logits[member, tokens, UNIFIED_ATOM37_ENCODING.token_to_idx[component]] = -torch.inf
+                batch = {**batch, "sequence_logits": logits}
+            return super()._format_sample_local_latents(x, ret_mode, batch)
+
         def _process_single_sample_to_atom_array(self, coords, residue_type, padding_mask,
                                                  input_atom_array, **kwargs):
             if self.covalent_request is not None:
@@ -935,6 +965,7 @@ def _load(settings):
         devices_before = sorted({str(parameter.device) for parameter in model.parameters()})
         if mode == "inverse_folding":
             model.batch_widths = []
+            model.new_identity_exclusions = [aa for aa in payload["request"]["plan"]["excluded_amino_acids"] if aa == "C"]
         sampling_start = time.monotonic()
         try:
             run_generation(cfg, model=model)
