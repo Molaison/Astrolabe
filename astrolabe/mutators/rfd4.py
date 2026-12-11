@@ -268,9 +268,12 @@ class RFD4Mutator(Mutator):
             raise ValueError("RFD4 coordinate selectors require an indexed dynamic plan")
         if max_fixed_atom_rmsd is None and not self.selector_geometry:
             max_fixed_atom_rmsd = 0.5
+        import os
         self.backend = RFD4Backend(
             python_bin=python_bin, source_dir=source_dir, model_dir=model_dir,
             cache_dir=cache_dir, generation=generation,
+            peptide_reference=(self.bootstrap_reference if self.mode == "inverse_folding"
+                               and os.environ.get("ASTROLABE_RFD4_REPAIR_PEPTIDE_INPUT") == "1" else None),
             max_fixed_atom_rmsd=max_fixed_atom_rmsd, request_timeout=request_timeout,
         )
         if self.feedback.get("reconstruction") is not None:

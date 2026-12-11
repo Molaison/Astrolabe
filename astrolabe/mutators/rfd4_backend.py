@@ -159,10 +159,11 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
     generation_request_type = GenerationRequest
 
     def __init__(self, *, python_bin, source_dir, model_dir, cache_dir, generation=None,
-                 max_fixed_atom_rmsd=0.5, request_timeout=1800):
+                 max_fixed_atom_rmsd=0.5, request_timeout=1800, peptide_reference=None):
         self.python_bin = str(Path(python_bin).absolute())
         self.source_dir = Path(source_dir).resolve()
         self.model_dir = Path(model_dir).resolve()
+        self.peptide_reference = peptide_reference
         self.cache_dir = Path(cache_dir).resolve()
         self.generation = validate_generation(generation)
         self.max_fixed_atom_rmsd = None if max_fixed_atom_rmsd is None else float(max_fixed_atom_rmsd)
@@ -325,6 +326,8 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         if not request.plan.movable_ligand_atoms:
             record["plan"].pop("movable_ligand_atoms")
         record.update(source_file="source" + suffix, source_sha256=hashlib.sha256(data).hexdigest())
+        if self.peptide_reference is not None:
+            record["peptide_reference"] = self.peptide_reference
         return json.loads(_json(record)), data
 
     def read_sequence_evidence(self, request, identity, digest, cache_hit, cache_session=None):
