@@ -8,6 +8,7 @@ import errno
 import os
 from pathlib import Path
 import shutil
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -16,6 +17,19 @@ import urllib.request
 _PROCESS_VALIDATIONS: set[tuple[str, int, int, int, int, int, str]] = set()
 _RESUME_PROGRESS_BYTES = 700 * 1024 * 1024
 _METADATA_SETTLE_NS = 2_000_000_000
+
+
+def open_asset_url(request, *, timeout):
+    """Use the host CA bundle when a relocatable Python cannot find its compiled-in file."""
+    url = request.full_url if isinstance(request, urllib.request.Request) else request
+    if (url.startswith("https://") and "SSL_CERT_FILE" not in os.environ
+            and "SSL_CERT_DIR" not in os.environ and ssl.get_default_verify_paths().cafile is None):
+        for cafile in ("/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/certs/ca-certificates.crt"):
+            if os.path.isfile(cafile):
+                context = ssl.create_default_context()
+                context.load_verify_locations(cafile=cafile)
+                return urllib.request.urlopen(request, timeout=timeout, context=context)
+    return urllib.request.urlopen(request, timeout=timeout)
 
 
 def _attempt_budget(minimum_size: int) -> int:
@@ -301,7 +315,7 @@ def _download_url_unlocked(
         request = urllib.request.Request(url, headers=headers)
         try:
             request_started = time.monotonic()
-            with urllib.request.urlopen(request, timeout=timeout_seconds) as response:  # noqa: S310
+            with open_asset_url(request, timeout=timeout_seconds) as response:
                 status = _response_status(response)
                 append = bool(offset and status == 206)
                 content_range = _response_header(response, "Content-Range")

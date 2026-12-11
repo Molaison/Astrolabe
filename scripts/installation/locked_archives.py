@@ -14,14 +14,14 @@ import tarfile
 import tempfile
 import time
 from urllib.parse import unquote, urljoin, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from installation.package_metadata import (
     Requirement, canonicalize_name, compatible_tags, cpython_tags, default_environment, parse_wheel_filename,
 )
 
 from astrolabe.config.software_catalog import af3_install_scope
-from astrolabe.utils.asset_download import download_url, sha256_file, validate_file
+from astrolabe.utils.asset_download import download_url, open_asset_url, sha256_file, validate_file
 from installation.qualified_setup import locked_wheel_inventory
 
 
@@ -63,7 +63,7 @@ def official_archive(pin, digests, ranks):
     if name in {"torch", "triton"}:
         index = f"https://download.pytorch.org/whl/cu126/{name}/"
         links = Links()
-        with urlopen(index, timeout=30) as response:
+        with open_asset_url(index, timeout=30) as response:
             links.feed(response.read().decode())
         for href in links.hrefs:
             url = urljoin(index, href)
@@ -72,7 +72,7 @@ def official_archive(pin, digests, ranks):
             if digest in digests:
                 candidates.append((unquote(parts.path.split("/")[-1]), url.split("#")[0], digest, None))
     else:
-        with urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=30) as response:
+        with open_asset_url(f"https://pypi.org/pypi/{name}/{version}/json", timeout=30) as response:
             entries = json.load(response)["urls"]
         for entry in entries:
             digest = entry["digests"]["sha256"]
@@ -95,7 +95,7 @@ def official_archive(pin, digests, ranks):
         raise ValueError(f"No compatible official archive matching the lock for {pin}")
     _, filename, url, digest, size = min(eligible)
     if not size:
-        with urlopen(Request(url, method="HEAD"), timeout=30) as response:
+        with open_asset_url(Request(url, method="HEAD"), timeout=30) as response:
             size = int(response.headers["Content-Length"])
     return {"pin": pin, "file": filename, "url": url, "sha256": digest, "bytes": size}
 
@@ -121,7 +121,7 @@ def cli_pins(repo, commit, locked, baseline):
             raise ValueError(f"No compatible locked distribution for {req} in {baseline}")
         if pin in groups:
             continue
-        with urlopen("https://pypi.org/pypi/" + pin.replace("==", "/") + "/json", timeout=30) as response:
+        with open_asset_url("https://pypi.org/pypi/" + pin.replace("==", "/") + "/json", timeout=30) as response:
             deps = json.load(response)["info"].get("requires_dist") or []
         groups[pin] = locked[pin]
         todo.extend(Requirement(raw) for raw in deps)
