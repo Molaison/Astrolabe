@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import sqlite3
+import stat
 
 import pytest
 
@@ -225,6 +226,10 @@ def test_packed_prune_reclaims_bytes_in_immediate_transaction(tmp_path, monkeypa
     keep = store.put({"keep": True}, codec)
     dead = store.put("discard" * 100000, codec)
     store.persist((keep, dead))
+    store.storage_path.chmod(0o640)
+    missing_temp = tmp_path / "missing-temp"
+    monkeypatch.setenv("SQLITE_TMPDIR", str(missing_temp))
+    monkeypatch.setenv("TMPDIR", str(missing_temp))
     statements, synced = [], []
     original_connect, original_fsync = sqlite3.connect, os.fsync
 
@@ -244,17 +249,81 @@ def test_packed_prune_reclaims_bytes_in_immediate_transaction(tmp_path, monkeypa
     assert stats == {"kept": 1, "removed": 1, "bytes_before": before,
                      "bytes_after": store.storage_path.stat().st_size}
     assert stats["bytes_after"] < before
-    assert "BEGIN IMMEDIATE" in statements and "VACUUM" in statements
+    assert "BEGIN IMMEDIATE" in statements
+    vacuum, = (sql for sql in statements if sql.startswith("VACUUM"))
+    assert vacuum.startswith("VACUUM INTO '")
+    destination = Path(vacuum[len("VACUUM INTO '"):-1].replace("''", "'"))
+    assert destination.parent == store.storage_path.parent
+    assert destination in synced
+    assert not destination.exists()
     assert store.storage_path.parent in synced
+    assert stat.S_IMODE(store.storage_path.stat().st_mode) == 0o640
     assert checkpoint_blobs.load(store.storage_path, keep) == codec.encode({"keep": True})
     assert checkpoint_blobs.load(store.storage_path, dead) is None
     statements.clear()
     again = checkpoint_blobs.prune(store.storage_path, (keep,))
     assert again["removed"] == 0 and again["bytes_before"] == again["bytes_after"]
-    assert "VACUUM" not in statements
+    assert not any(sql.startswith("VACUUM") for sql in statements)
     with pytest.raises(TypeError, match="Blob"):
         checkpoint_blobs.prune(store.storage_path, ("not a Blob",))
     assert checkpoint_blobs.load(store.storage_path, keep) is not None
+
+
+def test_packed_prune_keeps_committed_deletions_when_vacuum_is_full(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv(checkpoint_blobs.STORAGE_ENV, "sqlite")
+    store = DataStore(tmp_path / ".framework" / "data")
+    codec = JSONCodec()
+    keep = store.put("keep", codec)
+    dead = store.put("discard" * 100000, codec)
+    store.persist((keep, dead))
+    path = store.storage_path
+    before = path.stat().st_size
+    files_before = set(path.parent.iterdir())
+    original_connect = sqlite3.connect
+
+    class FullOnVacuum(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if sql.startswith("VACUUM"):
+                if sql == "VACUUM INTO ?":
+                    destination, = args[0]
+                    for suffix in ("-journal", "-wal", "-shm"):
+                        Path(destination + suffix).touch()
+                raise sqlite3.OperationalError("database or disk is full")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect(*args, **kwargs):
+        return original_connect(*args, **kwargs, factory=FullOnVacuum)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    stats = checkpoint_blobs.prune(path, (keep,))
+    assert stats == {"kept": 1, "removed": 1, "bytes_before": before, "bytes_after": before}
+    assert "database or disk is full" in caplog.text
+    assert set(path.parent.iterdir()) == files_before
+    assert checkpoint_blobs.load(path, keep) == codec.encode("keep")
+    assert checkpoint_blobs.load(path, dead) is None
+
+
+@pytest.mark.parametrize("suffix", ("", "-journal", "-wal", "-shm"))
+def test_packed_prune_refuses_database_and_sidecar_symlinks(tmp_path, monkeypatch, suffix):
+    monkeypatch.setenv(checkpoint_blobs.STORAGE_ENV, "sqlite")
+    store = DataStore(tmp_path / ".framework" / "data")
+    reference = store.put("keep", JSONCodec())
+    store.persist((reference,))
+    path = store.storage_path
+    protected = tmp_path / "protected"
+    link = path.with_name(path.name + suffix)
+    if suffix:
+        protected.write_bytes(b"not a SQLite sidecar")
+    else:
+        path.rename(protected)
+    original = protected.read_bytes()
+    link.symlink_to(protected)
+
+    with pytest.raises(ValueError, match="symlink"):
+        checkpoint_blobs.prune(path, ())
+
+    assert link.is_symlink()
+    assert protected.read_bytes() == original
 
 
 def test_prune_missing_database_does_not_create_it(tmp_path):

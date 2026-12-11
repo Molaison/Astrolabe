@@ -7,6 +7,8 @@ import os
 import socket
 import sys
 from pathlib import Path
+import stat
+import tempfile
 import threading
 import time
 
@@ -217,10 +219,25 @@ def test_attach_is_identity_checked_and_never_stops_owner(tmp_path: Path) -> Non
         owner.shutdown()
 
 
+def test_owner_serves_with_deep_tmpdir(tmp_path, monkeypatch):
+    deep_tmp = tmp_path / ("x" * 100)
+    deep_tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(deep_tmp))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    assert Path(tempfile.gettempdir()) == deep_tmp
 
+    with OwnedModelDaemon(_spec(tmp_path), startup_timeout=20) as owner:
+        assert owner.request({"action": "snapshot"})["pid"] == owner.pid
+        socket_path = owner.socket_path
+        assert socket_path.name == "model.sock"
+        assert len(str(socket_path).encode("utf-8")) <= 100
+        assert stat.S_IMODE(socket_path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(owner.temp_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE((owner.temp_dir / "spec.json").stat().st_mode) == 0o600
 
-
-
+    assert not socket_path.exists()
+    assert owner.log_path.is_file()
+    assert not list(deep_tmp.iterdir())
 
 
 def test_child_death_is_explicit(tmp_path: Path) -> None:

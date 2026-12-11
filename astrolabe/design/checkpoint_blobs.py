@@ -2,14 +2,18 @@
 
 from contextlib import closing, contextmanager
 import errno
+import logging
 import os
 from pathlib import Path
 import sqlite3
 import stat
+import tempfile
 
 from .types import Blob
 
 STORAGE_ENV = "ASTROLABE_FRAMEWORK_STORAGE"
+_LOG = logging.getLogger(__name__)
+_SQLITE_SIDECAR_SUFFIXES = ("-journal", "-wal", "-shm")
 
 
 def _is_checkpoint_root(root):
@@ -83,7 +87,7 @@ def validate_not_symlink(root, checkpoint_db=None, *, controlled_root=None):
         )
         # Check before journal checkpoint removal as well as before opening
         # SQLite: recovery can access its sidecars even for a read operation.
-        for suffix in ("-journal", "-wal", "-shm"):
+        for suffix in _SQLITE_SIDECAR_SUFFIXES:
             sidecar = checkpoint_db.with_name(checkpoint_db.name + suffix)
             try:
                 mode = sidecar.lstat().st_mode
@@ -265,8 +269,46 @@ def persist(path, objects):
         os.close(descriptor)
 
 
+def _compact_database(path, parent_fd, db_stat):
+    descriptor, temporary_path = tempfile.mkstemp(prefix=".checkpoint-vacuum-", dir=path.parent)
+    temporary_name = Path(temporary_path).name
+    try:
+        with _connect(path) as connection:
+            connection.execute("VACUUM INTO ?", (temporary_path,))
+
+        # Neither database can be renamed away from a remaining SQLite sidecar.
+        # Never unlink the source database's sidecars to force publication.
+        validate_not_symlink(None, path)
+        for name in (path.name, temporary_name):
+            for suffix in _SQLITE_SIDECAR_SUFFIXES:
+                try:
+                    os.lstat(name + suffix, dir_fd=parent_fd)
+                except FileNotFoundError:
+                    continue
+                _LOG.warning("Skipping SQLite checkpoint VACUUM for %s: %s still exists",
+                             path, name + suffix)
+                return
+        if not os.path.samestat(db_stat, os.lstat(path.name, dir_fd=parent_fd)):
+            raise ValueError(f"Packed checkpoint storage changed during compaction: {path}")
+        if not os.path.samestat(os.fstat(descriptor), os.lstat(temporary_name, dir_fd=parent_fd)):
+            raise ValueError(f"Temporary checkpoint database changed during compaction: {temporary_path}")
+        os.fchmod(descriptor, stat.S_IMODE(db_stat.st_mode))
+        os.fsync(descriptor)
+        os.replace(temporary_name, path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+    finally:
+        os.close(descriptor)
+        for suffix in ("", *_SQLITE_SIDECAR_SUFFIXES):
+            try:
+                os.unlink(temporary_name + suffix, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                _LOG.warning("Could not remove SQLite compaction file %s: %s",
+                             temporary_path + suffix, error)
+
+
 def prune(path, keep_references):
-    """Remove packed objects outside a committed reference set."""
+    """Remove packed objects outside a committed reference set with no active writers."""
 
     keep = set()
     for reference in keep_references:
@@ -281,6 +323,7 @@ def prune(path, keep_references):
     validate_not_symlink(raw_path)
     if path.name == "data":
         path = path.with_suffix(".sqlite")
+    path = path.absolute()
     validate_not_symlink(None, path)
     if not path.exists():
         return {"kept": 0, "removed": 0, "bytes_before": 0, "bytes_after": 0}
@@ -308,42 +351,37 @@ def prune(path, keep_references):
                 raise ValueError(
                     f"cannot compact a symlink or non-regular SQLite journal: {path}-journal"
                 )
-        before = db_stat.st_size
+        kept = removed = 0
+        with _connect(path) as connection:
+            connection.execute("PRAGMA synchronous=EXTRA")
+            connection.execute("BEGIN IMMEDIATE")
+            table = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='objects'"
+            ).fetchone()
+            if table is not None:
+                keys = connection.execute("SELECT codec, digest FROM objects").fetchall()
+                to_remove = [key for key in keys if key not in keep]
+                kept = len(keys) - len(to_remove)
+                if to_remove:
+                    connection.executemany(
+                        "DELETE FROM objects WHERE codec=? AND digest=?",
+                        to_remove,
+                    )
+                    removed = len(to_remove)
+            connection.commit()
+        if removed:
+            try:
+                _compact_database(path, parent_fd, db_stat)
+            except (sqlite3.OperationalError, OSError) as error:
+                _LOG.warning("Skipping SQLite checkpoint VACUUM for %s; deletions are committed: %s",
+                             path, error)
+        os.fsync(parent_fd)
+        after = os.lstat(path.name, dir_fd=parent_fd).st_size
     finally:
         os.close(parent_fd)
-
-    kept = removed = 0
-    with _connect(path) as connection:
-        connection.execute("PRAGMA synchronous=EXTRA")
-        connection.execute("BEGIN IMMEDIATE")
-        table = connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='objects'"
-        ).fetchone()
-        if table is not None:
-            keys = connection.execute("SELECT codec, digest FROM objects").fetchall()
-            to_remove = [key for key in keys if key not in keep]
-            kept = len(keys) - len(to_remove)
-            if to_remove:
-                connection.executemany(
-                    "DELETE FROM objects WHERE codec=? AND digest=?",
-                    to_remove,
-                )
-                removed = len(to_remove)
-        connection.commit()
-        if removed:
-            connection.execute("VACUUM")
-
-    parent = path.parent
-    if parent.is_dir():
-        descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-    after = path.stat().st_size if path.is_file() else 0
     return {
         "kept": kept,
         "removed": removed,
-        "bytes_before": before,
+        "bytes_before": db_stat.st_size,
         "bytes_after": after,
     }

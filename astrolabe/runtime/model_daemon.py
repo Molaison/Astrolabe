@@ -35,6 +35,7 @@ from astrolabe.runtime.process_lifetime import ManagedProcess, spawn_managed_pro
 
 PROTOCOL = "astrolabe-model-daemon/1"
 MAX_FRAME_BYTES = 8 * 1024 * 1024
+_MAX_SOCKET_PATH_BYTES = 100
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -520,6 +521,35 @@ def _peer_uid(connection: socket.socket) -> int:
     credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
     _, uid, _ = __import__("struct").unpack("3i", credentials)
     return int(uid)
+
+
+def _allocate_owned_socket_path() -> Path:
+    failures = []
+    for parent, prefix in ((None, "astrolabe-model-daemon-"), ("/tmp", "ad-"), ("/dev/shm", "ad-")):
+        try:
+            directory = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+        except OSError as error:
+            failures.append(f"{parent or 'tempfile default'}: {error}")
+            continue
+        try:
+            endpoint = directory.resolve(strict=True) / "model.sock"
+            path_bytes = len(str(endpoint).encode("utf-8"))
+        except (OSError, RuntimeError, UnicodeError) as error:
+            failures.append(f"{directory}: {error}")
+        else:
+            if path_bytes <= _MAX_SOCKET_PATH_BYTES:
+                return endpoint
+            failures.append(f"{endpoint} is {path_bytes} UTF-8 bytes")
+        try:
+            directory.rmdir()
+        except OSError as error:
+            raise DaemonStartupError(
+                f"Cannot remove rejected daemon directory {directory}: {error}"
+            ) from error
+    raise DaemonStartupError(
+        f"Cannot allocate a private daemon directory with a socket path of at most "
+        f"{_MAX_SOCKET_PATH_BYTES} UTF-8 bytes: {'; '.join(failures)}"
+    )
 
 
 def _validate_endpoint(path: Path) -> None:
@@ -1497,9 +1527,10 @@ class OwnedModelDaemon:
                 self._startup_deadline = time.monotonic() + self.startup_timeout
             if time.monotonic() >= self._startup_deadline:
                 self._startup_failed("startup deadline expired")
-            self.temp_dir = Path(tempfile.mkdtemp(prefix="astrolabe-model-daemon-")).resolve()
+            socket_path = _allocate_owned_socket_path()
+            self.temp_dir = socket_path.parent
             self.temp_dir.chmod(0o700)
-            self._socket_path = self.temp_dir / "model.sock"
+            self._socket_path = socket_path
             self.log_path = self.temp_dir / "owner.jsonl"
             spec_path = self.temp_dir / "spec.json"
             _atomic_json(
