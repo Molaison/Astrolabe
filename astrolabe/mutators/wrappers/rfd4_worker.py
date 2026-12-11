@@ -549,7 +549,7 @@ def _condition(arr, request):
     for aa in request["plan"]["excluded_amino_acids"]:
         condition = SEQUENCE_PROBABILITY_CONDITION_BY_TOKEN[_AA3[aa]]
         values = condition.annotation(arr, default="generate").copy()
-        prohibited = release_mask & (arr.res_name != _AA3[aa])
+        prohibited = release_mask & (arr.res_name != "CYS") if aa == "C" else release_mask
         if np.any(np.isfinite(values[prohibited]) & (values[prohibited] != 0)):
             raise ValueError(f"Explicit sequence probability conflicts with exclude_AA for {aa}")
         values[prohibited] = 0
@@ -689,7 +689,8 @@ def validate(payload):
         for ordinal, (old, new) in enumerate(zip(chain["sequence"], actual), 1):
             if (chain["chain"], ordinal) not in released and old != new:
                 raise ValueError(f"Native output changed a fixed identity: {chain['chain']}/{ordinal}")
-            if (chain["chain"], ordinal) in released and old != new and new in excluded:
+            if ((chain["chain"], ordinal) in released and new in excluded
+                    and not (old == new == "C")):
                 raise ValueError(f"Native output violated a sequence exclusion: {chain['chain']}/{ordinal}")
     source_coords, generated_coords = [], []
     if inverse:
@@ -964,7 +965,7 @@ def _load(settings):
         devices_before = sorted({str(parameter.device) for parameter in model.parameters()})
         if mode == "inverse_folding":
             model.batch_widths = []
-            model.new_identity_exclusions = payload["request"]["plan"]["excluded_amino_acids"]
+            model.new_identity_exclusions = [aa for aa in payload["request"]["plan"]["excluded_amino_acids"] if aa == "C"]
         sampling_start = time.monotonic()
         try:
             run_generation(cfg, model=model)
