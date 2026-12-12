@@ -141,19 +141,19 @@ def _timeline(trace, summary, result):
         if args.get("hostname") != host:
             skipped += 1
             continue
-        key = (args.get("original_pid"), args.get("original_tid"), event.get("name"))
+        source_lane = (args.get("original_pid"), args.get("original_tid"), event.get("name"))
         wall = args.get("wall_ts_ns")
         start_s = _scaled(wall - start, 1_000_000_000) if _ns(wall) else None
         timestamp = event.get("ts")
         duration_ns = _duration_ns(event.get("dur"))
-        if (not all(isinstance(part, str) and part for part in key)
+        if (not all(isinstance(part, str) and part for part in source_lane)
                 or start_s is None or (_ns(end) and wall > end)
                 or type(timestamp) not in (int, float) or timestamp != _scaled(wall - origin, 1000)
                 or duration_ns is None):
             result["warnings"].append("trace.json: invalid span identity or time alignment; timeline omitted.")
             return
         error = args.get("error")
-        lanes[key].append(dict(hostname=host, ts_ns=wall, duration_ns=duration_ns, error=error))
+        lanes[source_lane].append(dict(hostname=host, ts_ns=wall, duration_ns=duration_ns, error=error))
         if len(spans) < _MAX_SPANS:
             status = "error" if error is True else "completed" if error is False else "unknown"
             spans.append(dict(name=event["name"][:160], start_s=start_s,

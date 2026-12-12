@@ -53,13 +53,13 @@ class _ProgressConsoleHandler(logging.StreamHandler):
             return False
         if not self._is_pipeline_info(record):
             return True
+        if getattr(record, "astrolabe_progress", None) is not None:
+            return bool(record.astrolabe_progress)
 
         message = record.msg
         if not isinstance(message, str):
             return True
         if message.startswith((
-            "event=span_start ", "event=span_end ", "event=span_skip ",
-            "event=core_evaluation ", "event=sample_pae ",
             "component=", "Deleted auto-managed raw_model_results_dir: ",
         )):
             return False
@@ -73,12 +73,16 @@ class _ProgressConsoleHandler(logging.StreamHandler):
         )
 
     def format(self, record: logging.LogRecord) -> str:
+        if not self._is_pipeline_info(record):
+            return super().format(record)
+        progress = getattr(record, "astrolabe_progress", None)
+        if progress:
+            return progress
         message = super().format(record)
-        if self._is_pipeline_info(record):
-            if message.startswith("stage_enter stage="):
-                return message.partition(" evaluator=")[0]
-            if message == "Pipeline completed successfully":
-                return f"{message}. Results: {self.outdir}"
+        if message.startswith("stage_enter stage="):
+            return message.partition(" evaluator=")[0]
+        if message == "Pipeline completed successfully":
+            return f"{message}. Results: {self.outdir}"
         return message
 
     @staticmethod

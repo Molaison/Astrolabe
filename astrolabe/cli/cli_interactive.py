@@ -757,25 +757,25 @@ def _print_edit_summary(label: str, conf: dict) -> None:
 
 
 def _compose_edit_backend(component: str, terms: dict, alias: str) -> None:
-    conf = terms.get(alias) or {}
-    if not isinstance(conf, dict):
-        conf = {}
-    _print_edit_summary(f"{component} {alias}", conf)
+    draft = terms.get(alias) or {}
+    if not isinstance(draft, dict):
+        draft = {}
+    _print_edit_summary(f"{component} {alias}", draft)
     while True:
-        fields = [key for key in conf if key != "_type"]
+        draft_fields = [key for key in draft if key != "_type"]
         raw = _prompt_words(
             "edit> field (Tab) or key=value (:back to stop): ",
-            [":back", ":show", ":del"] + fields,
+            [":back", ":show", ":del"] + draft_fields,
         )
         if raw in {"", "b", "back", ":back"}:
             break
         if raw == ":show":
-            print(json.dumps(conf, indent=2, sort_keys=True))
+            print(json.dumps(draft, indent=2, sort_keys=True))
             continue
         if raw.startswith(":del"):
-            dk = _prompt_choice_from_list("delete key: ", sorted(fields), allow_empty=True)
+            dk = _prompt_choice_from_list("delete key: ", sorted(draft_fields), allow_empty=True)
             if dk:
-                conf.pop(dk, None)
+                draft.pop(dk, None)
             continue
         if "=" in raw:
             key, value = raw.split("=", 1)
@@ -783,22 +783,22 @@ def _compose_edit_backend(component: str, terms: dict, alias: str) -> None:
             if field == "_type":
                 print("ERR: _type locked; delete+re-add instead")
                 continue
-            conf[field] = _parse_scalar_value(value)
+            draft[field] = _parse_scalar_value(value)
             continue
 
         if raw == "_type":
             continue
-        current = conf.get(raw)
+        current = draft.get(raw)
         current_text = "" if current is None else str(current)
         prompt = f"{raw} [{current_text}]: " if current_text else f"{raw}: "
         value = _prompt_line(prompt, default=current_text)
         if not value:
             continue
         try:
-            conf[raw] = ast.literal_eval(value)
+            draft[raw] = ast.literal_eval(value)
         except (ValueError, SyntaxError):
-            conf[raw] = _parse_scalar_value(value)
-    terms[alias] = conf
+            draft[raw] = _parse_scalar_value(value)
+    terms[alias] = draft
 
 
 def _compose_section_evaluator(overlay_obj: dict) -> None:

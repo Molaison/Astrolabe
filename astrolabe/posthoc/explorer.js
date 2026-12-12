@@ -143,12 +143,12 @@
     selecting = true;
     $("compare").value = comparison?.id || "";
     $("compare").disabled = true;
-    const compareId = other ?? (same ? comparison?.id : "");
-    const second = runs.find(r => r.id === compareId && r.id !== id && r.rows);
+    const requestedId = other ?? (same ? comparison?.id : "");
+    const pendingComparison = runs.find(r => r.id === requestedId && r.id !== id && r.rows);
     try {
-      const [a, b] = await Promise.all([load(item, current), load(second, comparison)]);
+      const [a, b] = await Promise.all([load(item, current), load(pendingComparison, comparison)]);
       if (token !== request) return false;
-      if (a.revision !== item.revision || b?.revision !== second?.revision) {
+      if (a.revision !== item.revision || b?.revision !== pendingComparison?.revision) {
         throw Error("目录与详情的版本不同");
       }
       const changed = a !== current || b !== comparison;

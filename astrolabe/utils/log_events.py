@@ -118,9 +118,23 @@ def log_event(
     **fields: Any,
 ) -> None:
     target = logger if logger is not None else logging.getLogger()
+    event_status = fields.get("status")
+    progress = None
+    if event == "span_skip" or fields.get("measurement_status") == "unavailable":
+        alias = fields.get("alias")
+        label = f"{component} ({alias})" if isinstance(alias, str) and alias else component
+        reason = fields.get("reason")
+        status = "skipped" if event == "span_skip" else "unavailable"
+        detail = " ".join(reason.split())[:160] if isinstance(reason, str) else "see info.log"
+        progress = f"{label}: {status}; {detail}"
+    elif event in {"span_start", "span_end", "core_evaluation", "sample_pae"} and (
+        event_status in (None, "start", "success") and not fields.get("error")
+    ):
+        progress = ""
     target.log(
         level,
         build_event_message(event=event, component=component, **fields),
+        extra={"astrolabe_progress": progress},
     )
 
 

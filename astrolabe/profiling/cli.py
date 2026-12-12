@@ -50,6 +50,10 @@ def _print_summary(command: str, result: dict) -> None:
         elapsed = f"{duration / 1_000_000_000:.4g} s" if duration is not None else "unknown"
         errors = sum(module["errors"] for module in session_report["modules"].values())
         print(f"{label}: {status}, elapsed {elapsed}, observed span errors: {errors}")
+        if not session_report["session"]:
+            print("  Missing or invalid session.json. Check the profile directory.")
+        if not session_report["modules"]:
+            print("  No recorded spans. Check events-*.jsonl before interpreting timings.")
 
     warnings = summary["warnings"]
     if warnings:

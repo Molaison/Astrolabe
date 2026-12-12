@@ -31,8 +31,18 @@ def terminal_preview(ns: argparse.Namespace, cfg: Any, *, repeats=(), gpus=None)
         shown = ", ".join(str(item) for item in items[:4])
         return shown if len(items) <= 4 else f"{shown} (+{len(items) - 4} more)"
 
+    from astrolabe.config.configuration import (
+        SearchAlgorithm, selected_search_target, selects_proposal_only, selects_repeat_design,
+    )
+
     task = cfg.get("task_name") or getattr(ns, "task", None) or "unnamed task"
-    lines = [f"Preview: {task} (nothing started)"]
+    algorithm = selected_search_target(cfg) or SearchAlgorithm.SEQUENTIAL
+    proposal_only = selects_proposal_only(cfg)
+    repeat_design = selects_repeat_design(cfg)
+    mode = "proposal only" if proposal_only else algorithm.value
+    if repeat_design:
+        mode = f"repeat design, {mode}"
+    lines = [f"Preview: {task} / {mode} (nothing started)"]
     source = getattr(ns, "standalone", None) or getattr(ns, "task", None)
     if source and source != task:
         lines.append(f"Input: {source}")
@@ -48,7 +58,7 @@ def terminal_preview(ns: argparse.Namespace, cfg: Any, *, repeats=(), gpus=None)
                 evaluators.extend(name for name in names if isinstance(name, str))
         if evaluators:
             lines.append(f"Evaluators: {short_list(list(dict.fromkeys(evaluators)))}")
-    if cfg.get("steps") is not None:
+    if not proposal_only and not repeat_design and algorithm == SearchAlgorithm.SEQUENTIAL and cfg.get("steps") is not None:
         lines.append(f"Steps: {cfg['steps']}")
     if repeats:
         lines.append(f"Repeats: {len(repeats)}  Seeds: {short_list([r.seed for r in repeats])}")

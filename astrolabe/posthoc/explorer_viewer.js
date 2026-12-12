@@ -44,12 +44,12 @@ window.createStructureViewer = function createStructureViewer(canvas) {
         points.push({row, layer, color: colors[chains.get(chain) % colors.length]});
       }
     });
-    const center = low.map((value, i) => (value + high[i]) / 2);
+    const sharedCenter = low.map((value, i) => (value + high[i]) / 2);
     extent = 0;
     for (const p of points) {
-      p.x = p.row[0] - center[0];
-      p.y = p.row[1] - center[1];
-      p.z = p.row[2] - center[2];
+      p.x = p.row[0] - sharedCenter[0];
+      p.y = p.row[1] - sharedCenter[1];
+      p.z = p.row[2] - sharedCenter[2];
       extent = Math.max(extent, Math.hypot(p.x, p.y, p.z));
     }
     canvas.style.touchAction = points.length ? "none" : originalTouchAction;
