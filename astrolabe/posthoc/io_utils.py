@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import os
 import re
 from pathlib import Path
@@ -41,14 +42,23 @@ def parse_scores_csv(path: Path) -> Dict[int, Dict[str, Any]]:
     return {int(metrics["step"]): metrics for _, metrics in iter_scores_csv_rows(path)}
 
 
-def iter_scores_csv_rows(path: Path) -> Iterator[tuple[int, Dict[str, Any]]]:
+def iter_scores_csv_rows(
+    path: Path, *, snapshot: str | None = None
+) -> Iterator[tuple[int, Dict[str, Any]]]:
     """Yield every valid CSV record with its ordinal (header is record 1).
 
     The ordinal locates a source record, including repeated step/stage rows.
     It is not a candidate, request, sample or independent-observation identity.
+    A reader-pinned snapshot is parsed strictly, without reopening the path
+    or silently dropping incomplete records during publication.
     """
-    with Path(path).open("r", encoding="utf-8", newline="") as f:
-        r = csv.DictReader(f)
+    strict = snapshot is not None
+    source = (io.StringIO(snapshot, newline="") if strict
+              else Path(path).open("r", encoding="utf-8", newline=""))
+    with source as f:
+        r = csv.DictReader(f, strict=strict)
+        if strict and not any(name.strip() == "step" for name in r.fieldnames or ()):
+            raise ValueError("scores.csv is missing its step column")
         if r.fieldnames is None:
             return
         fieldnames = [str(name).strip() for name in r.fieldnames]
@@ -64,10 +74,14 @@ def iter_scores_csv_rows(path: Path) -> Iterator[tuple[int, Dict[str, Any]]]:
             )
         r.fieldnames = fieldnames
         for source_row, row in enumerate(r, start=2):
+            if strict and None in row.values():
+                raise ValueError("scores.csv record is incomplete")
             raw_step = row.get("step", "")
             try:
                 step = int(raw_step)
-            except Exception:
+            except (ValueError, TypeError):
+                if strict:
+                    raise ValueError("scores.csv has an invalid step")
                 continue
 
             out: Dict[str, Any] = {}
