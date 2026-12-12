@@ -346,6 +346,7 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
         planned_repeats = plan_repeat_runs(cfg)
 
     explain = bool(getattr(ns, "explain", False))
+    preview = None
     if explain or ns.dry_run:
         from astrolabe.design.repeats import materialize_repeat
         from astrolabe.config.startup_validation import validate_startup_config
@@ -362,6 +363,7 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
         from astrolabe.config.planning import build_execution_plan
 
         plan = build_execution_plan(cfg, repeats=preview_repeats, gpus=gpus)
+        preview = design_preset_builder.terminal_preview(ns, cfg, repeats=preview_repeats, gpus=gpus)
     if planned_repeats is not None:
         worker_by_repeat = {}
         if gpus is not None:
@@ -370,6 +372,7 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
             workers = plan_gpu_repeat_workers(planned_repeats, gpus, worker_count)
             worker_by_repeat = {repeat.index: worker.identity
                                 for worker in workers for repeat in worker.repeats}
+    if planned_repeats is not None and not preview:
         for repeat in planned_repeats:
             gpu = f", GPU {gpus[repeat.index % len(gpus)]}" if gpus is not None else ""
             worker = f", worker {worker_by_repeat[repeat.index]}" if gpus is not None else ""
@@ -377,14 +380,14 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
                 f"[astrolabe] Repeat {repeat.number}/{repeat.total}: seed {repeat.seed}{gpu}{worker}",
                 file=sys.stderr,
             )
-    if explain or ns.dry_run:
+    if not preview and (explain or ns.dry_run):
         print(plan.render(), file=sys.stderr if ns.print_config or ns.dry_run else sys.stdout)
     if ns.print_config or ns.dry_run:
         from astrolabe.config.loss_config import canonicalize_legacy_loss_selectors
 
         effective = OmegaConf.to_container(cfg, resolve=False)
         canonicalize_legacy_loss_selectors(effective, cfg)
-        print(OmegaConf.to_yaml(effective, resolve=False))
+        print(preview or OmegaConf.to_yaml(effective, resolve=False))
         if explain or ns.dry_run:
             return 0
     if explain:
@@ -434,7 +437,7 @@ def _add_ph_binder_arguments(parser: argparse.ArgumentParser) -> None:
     _add_repeat_seed_arguments(parser)
     parser.add_argument("--chdir", action=argparse.BooleanOptionalAction, default=True,
                         help="Resolve standalone task paths relative to its directory (default: true).")
-    parser.add_argument("--dry-run", action="store_true", help="Validate and print the composed run without loading models.")
+    parser.add_argument("--dry-run", action="store_true", help=design_preset_builder.DRY_RUN_HELP)
     parser.add_argument("--print-config", action="store_true", help="Print the composed run before execution.")
     parser.add_argument("--proposal-only", action="store_true", help="Return proposals without evaluating or accepting them.")
     parser.set_defaults(overrides=None, overrides_file=None, hydra_overrides=[])
@@ -445,24 +448,6 @@ def _cmd_completion_bash(_ns: argparse.Namespace) -> int:
 
     print(render_bash_completion(init=bool(getattr(_ns, "init", False))), end="")
     return 0
-
-
-def _cmd_profile_report(ns: argparse.Namespace) -> int:
-    from astrolabe.profiling.cli import main
-
-    arguments = ["report", ns.directory]
-    if ns.output:
-        arguments.extend(["--output", ns.output])
-    return main(arguments)
-
-
-def _cmd_profile_compare(ns: argparse.Namespace) -> int:
-    from astrolabe.profiling.cli import main
-
-    arguments = ["compare", ns.baseline, ns.candidate]
-    if ns.output:
-        arguments.extend(["--output", ns.output])
-    return main(arguments)
 
 
 def _cmd_completion_zsh(_ns: argparse.Namespace) -> int:
@@ -2203,7 +2188,7 @@ def _add_common_one_shot_run_args(
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print config and exit without running.",
+        help=design_preset_builder.DRY_RUN_HELP,
     )
 
 
@@ -4504,18 +4489,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    from astrolabe.profiling import cli as profile_cli
+
     profile_p = sub.add_parser("profile", help="Summarize and compare module profiling sessions.")
     profile_p.set_defaults(_cuda_preinitialize=False)
-    profile_sub = profile_p.add_subparsers(dest="profile_cmd", required=True)
-    profile_report = profile_sub.add_parser("report", help="Write HTML, JSON and Perfetto timeline.")
-    profile_report.add_argument("directory", help="Directory containing session.json.")
-    profile_report.add_argument("--output", default=None, help="Report output directory.")
-    cli_defs.set_handler(profile_report, _cmd_profile_report, requirements=cli_defs.core_requirements)
-    profile_compare = profile_sub.add_parser("compare", help="Compare two diagnostic sessions.")
-    profile_compare.add_argument("baseline")
-    profile_compare.add_argument("candidate")
-    profile_compare.add_argument("--output", default=None, help="Comparison output directory.")
-    cli_defs.set_handler(profile_compare, _cmd_profile_compare, requirements=cli_defs.core_requirements)
+    for command in profile_cli.register_commands(profile_p):
+        cli_defs.set_handler(command, profile_cli.run_command, requirements=cli_defs.core_requirements)
 
     from astrolabe.posthoc.paper import register_commands as register_paper_commands
     register_paper_commands(sub)
@@ -4606,7 +4585,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print YAML to stdout and the execution plan to stderr, without starting workers or loading models.",
+        help=design_preset_builder.DRY_RUN_HELP,
     )
     run_p.add_argument(
         "--proposal-only",
@@ -4881,7 +4860,7 @@ def _build_parser() -> argparse.ArgumentParser:
     design_multitarget_p.add_argument("--steps", type=int, default=None, help="Override steps (default: template value).")
     design_multitarget_p.add_argument("--dump-config", default=None, help="Optional: write the filled overlay YAML to this path.")
     design_multitarget_p.add_argument("--print-config", action="store_true", help="Print composed config before running.")
-    design_multitarget_p.add_argument("--dry-run", action="store_true", help="Print config and exit without running.")
+    design_multitarget_p.add_argument("--dry-run", action="store_true", help=design_preset_builder.DRY_RUN_HELP)
     cli_defs.set_handler(design_multitarget_p, _cmd_design_multitarget_binder, _composes_run_config=True)
 
     design_pep_p = design_sub.add_parser(
@@ -5161,7 +5140,7 @@ def _build_parser() -> argparse.ArgumentParser:
     bench_pseudocycle_p.add_argument("--steps", type=int, default=None, help="Override steps (default: template value).")
     bench_pseudocycle_p.add_argument("--dump-config", default=None, help="Optional: write the filled overlay YAML to this path.")
     bench_pseudocycle_p.add_argument("--print-config", action="store_true", help="Print composed config before running.")
-    bench_pseudocycle_p.add_argument("--dry-run", action="store_true", help="Print config and exit without running.")
+    bench_pseudocycle_p.add_argument("--dry-run", action="store_true", help=design_preset_builder.DRY_RUN_HELP)
     cli_defs.set_handler(bench_pseudocycle_p, _cmd_bench_pseudocycle_v1, _composes_run_config=True)
 
     bench_tandem_p = sub.add_parser(
@@ -5192,7 +5171,7 @@ def _build_parser() -> argparse.ArgumentParser:
     bench_tandem_p.add_argument("--steps", type=int, default=None, help="Override steps (default: template value).")
     bench_tandem_p.add_argument("--dump-config", default=None, help="Optional: write the filled overlay YAML to this path.")
     bench_tandem_p.add_argument("--print-config", action="store_true", help="Print composed config before running.")
-    bench_tandem_p.add_argument("--dry-run", action="store_true", help="Print config and exit without running.")
+    bench_tandem_p.add_argument("--dry-run", action="store_true", help=design_preset_builder.DRY_RUN_HELP)
     cli_defs.set_handler(bench_tandem_p, _cmd_bench_tandem_repeat_v1, _composes_run_config=True)
 
     refine_hetero_p = sub.add_parser(
@@ -5224,7 +5203,7 @@ def _build_parser() -> argparse.ArgumentParser:
     refine_hetero_p.add_argument("--steps", type=int, default=None, help="Override steps (default: template value).")
     refine_hetero_p.add_argument("--dump-config", default=None, help="Optional: write the filled overlay YAML to this path.")
     refine_hetero_p.add_argument("--print-config", action="store_true", help="Print composed config before running.")
-    refine_hetero_p.add_argument("--dry-run", action="store_true", help="Print config and exit without running.")
+    refine_hetero_p.add_argument("--dry-run", action="store_true", help=design_preset_builder.DRY_RUN_HELP)
     cli_defs.set_handler(refine_hetero_p, _cmd_refine_heterooligomer_v1, _composes_run_config=True)
 
     posthoc_p = sub.add_parser("posthoc", help="Post-hoc tools (collect/filter/refold).")
@@ -5673,7 +5652,7 @@ def _build_parser() -> argparse.ArgumentParser:
     wiz_p.add_argument(
         "--dry-run",
         action="store_true",
-        help="Compose/print config and exit without running (if --execute).",
+        help="With --execute, preview the task without starting it. Add --print-config for YAML.",
     )
     wiz_p.add_argument(
         "--execute",

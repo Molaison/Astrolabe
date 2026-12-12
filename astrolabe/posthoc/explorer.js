@@ -241,12 +241,15 @@
     if (comparison) notes.push(...comparison.warnings.map(w => title(comparison) + ": " + w));
     $("currentValue").textContent = fmt(point?.metrics[metric]);
     $("currentValue").title = String(point?.metrics[metric] ?? "");
-    $("currentStep").textContent = point ? "Step " + point.step + " · 第 " + point.row + " 行" : "";
+    $("currentStep").textContent = point ? "Step " + point.step : "";
     $("decision").textContent = decision(point);
     $("columnMetric").textContent = metric || "分数";
     $("legend").replaceChildren();
     $("plot").replaceChildren();
     const length = Math.max(...series.map(([run]) => run.history.length));
+    $("plot").classList.toggle("single", length <= 1);
+    const stack = $(length <= 1 ? "curve" : "viewer").parentElement;
+    if ($("point").parentElement !== stack) stack.append($("point"));
     let low = Infinity, high = -Infinity;
     for (const [run, color] of series) {
       let count = 0;
@@ -268,6 +271,11 @@
     message("runWarning", notes.join(" · "));
     if (!Number.isFinite(low)) {
       $("plot").append(node("div", "没有可显示的评分记录", "empty"));
+      return;
+    }
+    if (length === 1 && !comparison) {
+      $("plot").append(node("p", "只有一次评估，暂无趋势可比较。", "dim"));
+      $("legend").replaceChildren();
       return;
     }
     const pad = high > low ? (high - low) / 10 : (Math.abs(high) || 1) / 10;
@@ -356,6 +364,7 @@
     const point = current.history[index];
     $("rowLabel").textContent = point ? "Step " + point.step + " · CSV " + point.row : "无记录";
     $("sequence").replaceChildren();
+    $("chains").hidden = !Object.keys(point?.sequences || {}).length;
     for (const [name, seq] of Object.entries(point?.sequences || {})) {
       const para = node("p", seq);
       para.prepend(node("small", name));
@@ -368,7 +377,7 @@
     }
     const assets = point?.structures || [];
     options("model", assets.map(file => [file.id, file.label]), $("model").value);
-    $("model").hidden = !assets.length;
+    $("model").hidden = assets.length < 2;
     selectModel();
   }
 
@@ -396,7 +405,6 @@
     const file = current.history[cursor]?.structures.find(f => f.id === key);
     download($("coords"), current.id, file);
     $("reset").disabled = !file;
-    $("overlayBox").hidden = !file;
     const layers = [["", "不叠加"]];
     for (const run of [current, comparison]) {
       if (!run) continue;
@@ -407,6 +415,7 @@
       }
     }
     options("overlay", layers, $("overlay").value);
+    $("overlayBox").hidden = !file || layers.length === 1;
     showModels();
   }
   async function showModels() {
@@ -453,18 +462,29 @@
     row.append(node("span", label), track, node("small", description));
     return row;
   }
-  function session(profile) {
+  function session(profile, index) {
     const box = node("section", null, "panel");
     const header = node("div", null, "section-title");
-    header.append(node("h2", profile.name), state(profile));
+    header.append(node("h2", "性能记录 " + (index + 1)), state(profile));
     box.append(header);
-    box.append(facts([["会话墙钟", fmt(profile.wall_s, " s")], ["CPU RSS 峰值", fmt(profile.cpu_peak_mb, " MB")],
-      ["GPU 利用率", fmt(profile.gpu_util_pct, "%")], ["显存峰值", fmt(profile.gpu_peak_mb, " MB")],
-      ["采样覆盖率", fmt(profile.coverage_pct, "%")], ["排队累计", fmt(profile.queue_wait_s, " s")],
-      ["积压", profile.backlog], ["出错调用数", profile.failures]]));
+    const visible = [["会话用时", fmt(profile.wall_s, " s")], ["出错调用数", profile.failures]];
+    if (profile.cpu_peak_mb != null) visible.push(["CPU RSS 峰值", fmt(profile.cpu_peak_mb, " MB")]);
+    if (profile.gpu_util_pct != null) visible.push(["GPU 利用率", fmt(profile.gpu_util_pct, "%")]);
+    if (profile.gpu_peak_mb != null) visible.push(["显存峰值", fmt(profile.gpu_peak_mb, " MB")]);
+    if (profile.queue_wait_s != null) visible.push(["排队累计", fmt(profile.queue_wait_s, " s")]);
+    if (profile.backlog != null) visible.push(["积压", profile.backlog]);
+    box.append(facts(visible));
+    const info = node("details");
+    info.append(node("summary", "记录来源与采样说明"), node("p", profile.name, "dim"));
+    if (profile.coverage_pct != null) info.append(node("p", "采样覆盖率 " + fmt(profile.coverage_pct, "%"), "dim"));
+    for (const warning of profile.warnings) {
+      const important = /exception|invalid|incomplete|missing|omitted|unavailable|truncat/i.test(warning);
+      (important ? box : info).append(node("p", warning, important ? "message" : "dim"));
+    }
     const stages = profile.stages || [];
     if (stages.length) {
-      box.append(node("p", "阶段累计时间 · 包含重叠区间，不可相加", "dim"));
+      const breakdown = node("details");
+      breakdown.append(node("summary", "阶段用时"), node("p", "累计时间包含重叠区间，不可相加。", "dim"));
       const max = Math.max(...stages.map(s => s.seconds)) || 1;
       for (const stage of stages) {
         const row = bar(stage.name, fmt(stage.seconds, " s") + " / " + stage.calls + " 次");
@@ -472,8 +492,9 @@
         const fill = node("i");
         fill.style.width = stage.seconds / max * 100 + "%";
         row.children[1].append(fill);
-        box.append(row);
+        breakdown.append(row);
       }
+      box.append(breakdown);
     }
     if (profile.spans?.length && profile.wall_s > 0) {
       const details = node("details");
@@ -499,14 +520,15 @@
       }
       box.append(details);
     }
-    for (const warning of profile.warnings) box.append(node("p", warning, "dim"));
+    box.append(info);
     return box;
   }
   function monitor(sample) {
     const box = $("monitor");
     box.replaceChildren();
     if (!sample) {
-      box.append(node("p", "没有采集设备或队列状态。实时模式可指定 --gpu 或 --daemon-directory DIR。", "dim"));
+      box.append(node("p", snapshot ? "此快照不含设备或队列采样。" :
+        "未采集设备或队列状态。启动时可指定 --gpu 或 --daemon-directory DIR。", "dim"));
       return;
     }
     $("sampleTime").textContent = new Date(sample.sampled_at * 1000).toLocaleString();

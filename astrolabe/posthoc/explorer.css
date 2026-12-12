@@ -78,6 +78,8 @@ main { padding: 0 clamp(17px,3.1vw,52px) 24px; min-width: 0; max-width: 1700px; 
 #currentValue { font: 550 26px/1.2 var(--mono); letter-spacing: -1px; color: var(--ink) }
 #plot { margin: 8px 0 4px; min-height: 185px; display: grid; align-items: center }
 #plot svg { display: block; width: 100%; overflow: visible }
+#plot.single { min-height: 0; margin-top: 13px }
+#legend:empty { display: none }
 #plot text,.spark text { fill: var(--dim); font: 11px var(--mono) }
 #plot circle[tabindex] { cursor: pointer }
 #plot circle[tabindex]:hover { stroke-width: 4 }

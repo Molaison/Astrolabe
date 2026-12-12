@@ -941,7 +941,12 @@ def _cmd_doctor(namespace: argparse.Namespace) -> int:
 
 def _cmd_demo(namespace: argparse.Namespace) -> int:
     result = run_cpu_demo(namespace.out_dir)
-    print(json.dumps(result, indent=2, allow_nan=False, sort_keys=True))
+    if namespace.json or not sys.stdout.isatty():
+        print(json.dumps(result, indent=2, allow_nan=False, sort_keys=True))
+    else:
+        print("CPU demo complete. Analyzed bundled coordinates without model inference.")
+        print(f"Report: {result['output']}/report/posthoc_report.md")
+        print(f"View: astrolabe explore {shlex.quote(result['output'])}")
     return 0
 
 
@@ -1103,6 +1108,8 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     demo_parser.set_defaults(_cuda_preinitialize=False)
+    demo_parser.add_argument("--json", action="store_true",
+                             help="Print all metrics as JSON (automatic when stdout is redirected).")
     demo_parser.add_argument(
         "--out-dir",
         required=True,

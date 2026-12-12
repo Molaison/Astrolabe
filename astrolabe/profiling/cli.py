@@ -7,8 +7,6 @@ import json
 import sys
 from textwrap import shorten
 
-from .report import compare_sessions, report_session
-
 
 def register_commands(
     parser: argparse.ArgumentParser,
@@ -45,18 +43,17 @@ def _print_summary(command: str, result: dict) -> None:
     for label, session_report in sessions:
         status = session_report["session"].get("status")
         status = (_terminal_line(status, 40) if isinstance(status, str) else "") or "unknown"
+        exception = session_report["session"].get("exception_type")
+        if isinstance(exception, str) and exception:
+            status += f" ({_terminal_line(exception, 64)})"
         duration = session_report["full_run_window"]["duration_ns"]
         elapsed = f"{duration / 1_000_000_000:.4g} s" if duration is not None else "unknown"
         errors = sum(module["errors"] for module in session_report["modules"].values())
         print(f"{label}: {status}, elapsed {elapsed}, observed span errors: {errors}")
 
     warnings = summary["warnings"]
-    print(f"Warnings: {len(warnings)}")
-    shown = warnings[:3]
-    for warning in shown:
-        print(f"  - {_terminal_line(warning, 140)}")
-    if len(warnings) > len(shown):
-        print(f"  ... {len(warnings) - len(shown)} more; use --json for the full list")
+    if warnings:
+        print(f"Warnings: {len(warnings)}. Use --json for details.")
 
     if result["paths"]:
         print("Artifacts:")
@@ -67,6 +64,8 @@ def _print_summary(command: str, result: dict) -> None:
 
 
 def run_command(args: argparse.Namespace) -> int:
+    from .report import compare_sessions, report_session
+
     try:
         if args.profile_cmd == "report":
             result = report_session(args.directory, args.output)
