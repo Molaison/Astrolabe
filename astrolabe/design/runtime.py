@@ -356,27 +356,13 @@ class Runtime:
 
                     for suffix in ("-journal", "-wal", "-shm"):
                         _check_not_symlink_sidecar(root_fd, self.root, "journal.sqlite" + suffix)
-                    try:
-                        journal_fd = os.open("journal.sqlite", open_flags, 0o600, dir_fd=root_fd)
-                    except OSError as error:
-                        if error.errno == errno.ELOOP:
-                            raise ValueError(
-                                f"cannot open symlink runtime journal: {self.root / 'journal.sqlite'}"
-                            ) from error
-                        raise
-                    try:
-                        journal_stat = os.fstat(journal_fd)
-                        if not stat.S_ISREG(journal_stat.st_mode):
-                            raise ValueError(
-                                f"runtime journal is not a regular file: {self.root / 'journal.sqlite'}"
-                            )
-                        self._journal_identity = (journal_stat.st_dev, journal_stat.st_ino)
-                    finally:
-                        os.close(journal_fd)
+                    journal = self.root / "journal.sqlite"
+                    journal_stat = checkpoint_blobs.database_stat(journal, create=True, dir_fd=root_fd)
+                    self._journal_identity = (journal_stat.st_dev, journal_stat.st_ino)
 
                     self._verify_data_containment(root_fd)
                     self._connection = sqlite3.connect(
-                        str(self.root / "journal.sqlite"), check_same_thread=False
+                        journal.as_uri() + "?mode=rw", uri=True, check_same_thread=False
                     )
                     post_stat = os.lstat("journal.sqlite", dir_fd=root_fd)
                     if (

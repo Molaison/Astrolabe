@@ -169,30 +169,40 @@ def publish_layout(root, *, packed):
     yield
 
 
+def database_stat(path, *, create=False, dir_fd=None):
+    """Validate a database without closing a descriptor behind SQLite's back."""
+    name = path if dir_fd is None else path.name
+    try:
+        status = os.lstat(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        if not create:
+            raise
+        # Even closing a separate fd drops this process's POSIX locks on the
+        # inode. Create a private regular file without opening it.
+        try:
+            os.mknod(name, stat.S_IFREG | 0o600, dir_fd=dir_fd)
+        except FileExistsError:
+            pass
+        status = os.lstat(name, dir_fd=dir_fd)
+    if stat.S_ISLNK(status.st_mode):
+        raise ValueError(f"cannot open symlink SQLite database: {path}")
+    if not stat.S_ISREG(status.st_mode):
+        raise ValueError(f"SQLite database is not a regular file: {path}")
+    return status
+
+
 @contextmanager
 def _connect(path, *, write=False):
     path = Path(os.path.abspath(path))
     validate_not_symlink(None, path)
-    flags = os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
     if write:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        flags |= os.O_CREAT | os.O_WRONLY
-    else:
-        flags |= os.O_RDONLY  # never create a missing checkpoint on a read
-    try:
-        fd = os.open(path, flags, 0o600)
-    except OSError as error:
-        if error.errno == errno.ELOOP:
-            raise ValueError(f"cannot open symlink object store: {path}") from error
-        raise
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"Packed checkpoint storage is not a regular file: {path}")
-    finally:
-        os.close(fd)
+    before = database_stat(path, create=write)
     # Rollback journaling (not WAL) works across Lustre nodes with file locks.
     # Open read operations in rw mode so SQLite can recover a hot journal.
     with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=60)) as connection:
+        if not os.path.samestat(before, path.lstat()):
+            raise ValueError(f"Packed checkpoint storage changed while opening: {path}")
         yield connection
 
 
