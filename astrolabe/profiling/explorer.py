@@ -6,7 +6,7 @@ from json import JSONDecodeError
 from pathlib import Path
 
 from astrolabe.utils.report_io import read_report, report_directory
-from .report import _dict, _json, _ns, _span_stats
+from .report import _dict, _json, _ns, _scaled, _span_stats, gpu_sampling
 
 
 _MAX_SPANS = 1024
@@ -34,12 +34,6 @@ def _document(directory, filename, warnings):
         warnings.append(f"{filename}: {reason} at line {error.lineno}, column {error.colno}.")
     except (ValueError, RecursionError):
         warnings.append(f"{filename}: invalid JSON document.")
-    return None
-
-
-def _scaled(value, divisor, maximum=2**63 - 1):
-    if type(value) in (int, float) and 0 <= value <= maximum:
-        return value / divisor
     return None
 
 
@@ -71,24 +65,25 @@ def _stages(summary, result):
 def _resources(summary, result):
     resources = _dict(summary.get("resources"))
     hosts = resources.get("cpu_totals_by_hostname")
-    devices = resources.get("gpu")
-    cpu = gpu = {}
+    cpu = {}
     if isinstance(hosts, list) and len(hosts) == 1:
         cpu = _dict(hosts[0])
         result["cpu_peak_mb"] = _scaled(cpu.get("sampled_tree_rss_sum_peak_bytes"), 1_000_000)
     elif hosts:
         result["warnings"].append("No single CPU host total; host peaks are not combined.")
-    if isinstance(devices, list) and len(devices) == 1:
-        gpu = _dict(devices[0])
-        result["gpu_util_pct"] = _scaled(gpu.get("utilization_time_weighted_mean_percent"), 1, 100)
-        result["gpu_peak_mb"] = _scaled(gpu.get("sampled_device_memory_peak_bytes"), 1_000_000)
-    elif devices:
-        result["warnings"].append("No single GPU sample series; device statistics are not combined.")
-    cpu_only = not devices and _dict(summary["session"].get("config")).get("gpu") is False
-    coverage = (cpu if cpu_only else gpu).get("full_session_coverage_fraction")
-    result["coverage_pct"] = _scaled(coverage, 0.01, 1)
-    if cpu_only and result["coverage_pct"] is not None:
-        result["warnings"].append("coverage_pct describes CPU sampling; GPU sampling was disabled.")
+    sampling = gpu_sampling(summary)
+    result["gpu_sampling"] = sampling
+    if sampling["omitted"]:
+        result["warnings"].append(f"GPU series omitted (invalid or beyond limit): {sampling['omitted']}.")
+    elif len(sampling["series"]) == 1:
+        device = sampling["series"][0]
+        result["gpu_util_pct"] = device["util_pct"]
+        result["gpu_peak_mb"] = device["peak_mb"]
+        result["coverage_pct"] = device["coverage_pct"]
+    elif sampling["status"] == "disabled":
+        result["coverage_pct"] = _scaled(cpu.get("full_session_coverage_fraction"), 0.01, 1)
+        if result["coverage_pct"] is not None:
+            result["warnings"].append("coverage_pct describes CPU sampling; GPU sampling was disabled.")
 
 
 def _duration_ns(microseconds):
@@ -179,7 +174,7 @@ def read_profile(directory: Path) -> dict:
     """
     directory = Path(directory).absolute()
     warnings = []
-    result = dict(name=directory.name, status="unknown", wall_s=None, cpu_peak_mb=None,
+    result = dict(name=directory.name, status="unknown", wall_s=None, cpu_peak_mb=None, gpu_sampling=None,
                   gpu_util_pct=None, gpu_peak_mb=None, coverage_pct=None, queue_wait_s=None,
                   backlog=None, failures=None, stages=[], spans=[], warnings=warnings)
     with ExitStack() as stack:

@@ -11,7 +11,7 @@
   }));
   let runs = [], current = null, comparison = null, selected = "", metric = "";
   let cursor = -1, page = 0, request = 0, rendering = 0, refreshing = false;
-  let diagnostic = false, selecting = false, stale = false;
+  let diagnostic = false, selecting = false, stale = false, reportsOnly = false, monitoring = false;
 
   const node = (tag, value, css) => {
     const element = document.createElement(tag);
@@ -190,16 +190,27 @@
     else sidebar(list);
   }
   async function refresh(manual = false) {
-    if (refreshing || selecting) return;
+    if (refreshing || selecting || (reportsOnly && !monitoring && !manual)) return;
     refreshing = true;
     try {
       const data = snapshot || await api("overview");
       if (data.schema !== "astrolabe.explorer/1") throw Error("不支持的数据格式");
+      reportsOnly = !!data.profiles_only;
+      monitoring = data.monitoring;
+      if (reportsOnly) {
+        document.body.classList.add("profiles-only");
+        $("devicePanel").hidden = !monitoring;
+        $("reportHint").textContent = monitoring
+          ? "设备读数自动更新。点击刷新重读已保存的报告。"
+          : "仅查看已保存的报告。点击刷新重读文件。";
+        diagnostic = true;
+        showWorkspace();
+      }
       if (selecting) return;
       const changed = stale || !runs.length || runs.length !== data.runs.length ||
         runs.some((r, i) => r.id !== data.runs[i].id || r.revision !== data.runs[i].revision);
       runs = data.runs;
-      if (changed || !current || current.id !== selected) {
+      if (!reportsOnly && (changed || !current || current.id !== selected)) {
         const states = [...new Set(runs.map(r => r.status))];
         options("status", [["", "全部状态"], ...states.map(s => [s, labels.get(s) || s])], $("status").value);
         const summary = [[runs.length, "条轨迹"], [runs.filter(finished).length, "已完成"],
@@ -215,7 +226,8 @@
       }
       stale = false;
       message("notice", "");
-      $("transport").textContent = snapshot ? "离线快照" : "实时 · " + new Date().toLocaleTimeString();
+      const mode = reportsOnly && !monitoring ? "手动刷新" : "实时";
+      $("transport").textContent = snapshot ? "离线快照" : mode + " · " + new Date().toLocaleTimeString();
       document.body.classList.toggle("live", !snapshot);
       if (diagnostic) await diagnostics(manual);
     } catch (error) {
@@ -466,16 +478,36 @@
     const header = node("div", null, "section-title");
     header.append(node("h2", "性能记录 " + (index + 1)), state(profile));
     box.append(header);
-    const visible = [["会话用时", fmt(profile.wall_s, " s")], ["出错调用数", profile.failures]];
+    const visible = [["会话用时", fmt(profile.wall_s, " s")]];
+    if (profile.failures != null) visible.push(["阶段出错调用数", profile.failures]);
     if (profile.cpu_peak_mb != null) visible.push(["CPU RSS 峰值", fmt(profile.cpu_peak_mb, " MB")]);
-    if (profile.gpu_util_pct != null) visible.push(["GPU 利用率", fmt(profile.gpu_util_pct, "%")]);
-    if (profile.gpu_peak_mb != null) visible.push(["显存峰值", fmt(profile.gpu_peak_mb, " MB")]);
     if (profile.queue_wait_s != null) visible.push(["排队累计", fmt(profile.queue_wait_s, " s")]);
     if (profile.backlog != null) visible.push(["积压", profile.backlog]);
     box.append(facts(visible));
+    const gpu = profile.gpu_sampling;
+    if (gpu?.series.length) {
+      const samples = node("details");
+      samples.open = reportsOnly;
+      samples.append(node("summary", "GPU 设备采样 · " + gpu.series.length + " 组 · 非任务活跃率"),
+        node("p", "按本报告的记录顺序编号，不是显卡编号。利用率包含其他任务，覆盖率只表示采到了多长时间。", "dim"));
+      for (const device of gpu.series) {
+        samples.append(facts([
+          ["设备记录 " + device.position, device.sample_count + " 次采样"],
+          ["时间加权利用率", fmt(device.util_pct, "%")],
+          ["采样覆盖率", fmt(device.coverage_pct, "%")],
+          ["采样显存峰值", fmt(device.peak_mb, " MB")],
+        ]));
+      }
+      box.append(samples);
+    } else if (gpu?.status === "unavailable") {
+      box.append(node("p", "没有可用的 GPU 设备采样，无法判断利用率。", "message"));
+    }
     const info = node("details");
     info.append(node("summary", "记录来源与采样说明"), node("p", profile.name, "dim"));
-    if (profile.coverage_pct != null) info.append(node("p", "采样覆盖率 " + fmt(profile.coverage_pct, "%"), "dim"));
+    if (gpu?.status === "disabled") {
+      info.append(node("p", "未开启 GPU 采样。", "dim"));
+      if (profile.coverage_pct != null) info.append(node("p", "CPU 采样覆盖率 " + fmt(profile.coverage_pct, "%"), "dim"));
+    }
     for (const warning of profile.warnings) {
       const important = /exception|invalid|incomplete|missing|omitted|unavailable|truncat/i.test(warning);
       (important ? box : info).append(node("p", warning, important ? "message" : "dim"));
@@ -546,6 +578,30 @@
   }
 
   let lastProfiles = "", observing = false;
+  async function refreshReports() {
+    try {
+      const profiles = snapshot ? snapshot.profiles : await api("profiles");
+      const key = JSON.stringify(profiles);
+      if (key !== lastProfiles) {
+        $("sessions").replaceChildren(...profiles.map(session));
+        if (!profiles.length) $("sessions").append(node("p", "未指定性能记录。使用 --profile SESSION 加载公开报告。", "dim"));
+        lastProfiles = key;
+      }
+      message("reportWarning", "");
+    } catch (error) {
+      message("reportWarning", "性能报告刷新失败，显示内容可能已过期。请手动刷新：" + error.message);
+    }
+  }
+
+  async function refreshMonitor() {
+    try {
+      monitor(snapshot ? snapshot.monitor : monitoring ? await api("monitor") : null);
+    } catch (error) {
+      $("sampleTime").textContent = "";
+      $("monitor").replaceChildren(node("p", "设备与队列刷新失败：" + error.message, "message"));
+    }
+  }
+
   async function diagnostics(readReports) {
     if (observing) return;
     observing = true;
@@ -566,18 +622,7 @@
       failures.append(node("p", runs.length ? "当前记录均已完成。" : "未发现运行，无法判断完成状态。", "dim"));
     }
     try {
-      const [profiles, sample] = snapshot ? [snapshot.profiles, snapshot.monitor] :
-        await Promise.all([readReports || !lastProfiles ? api("profiles") : null, api("monitor")]);
-      monitor(sample);
-      if (!profiles) return;
-      const key = JSON.stringify(profiles);
-      if (key !== lastProfiles) {
-        $("sessions").replaceChildren(...profiles.map(session));
-        if (!profiles.length) $("sessions").append(node("p", "未指定性能记录。使用 --profile SESSION 加载公开报告。", "dim"));
-        lastProfiles = key;
-      }
-    } catch (error) {
-      message("notice", "诊断刷新失败，显示内容可能已过期：" + error.message);
+      await Promise.all([refreshMonitor(), readReports || !lastProfiles ? refreshReports() : null]);
     } finally {
       observing = false;
     }

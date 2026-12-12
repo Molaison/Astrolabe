@@ -137,6 +137,12 @@ footer { margin-top: 23px }
 .bar svg { display: block }
 #diagnostics h2, #diagnostics p { overflow-wrap: anywhere }
 #diagnostics p { margin: 9px 0 }
+.profiles-only { display: block }
+.profiles-only aside { height: auto; position: static; flex-direction: row; align-items: center; flex-wrap: wrap }
+.profiles-only .aside-foot { margin: 0 0 0 auto; border: none }
+.profiles-only .filters, .profiles-only #runs, .profiles-only .top,
+.profiles-only #failurePanel, .profiles-only footer { display: none }
+.profiles-only main { max-width: 1060px }
 #overlay { min-width: 0; flex: 1 }
 #model { width: 100% }
 #space:focus-visible { outline-offset: -3px }

@@ -34,6 +34,8 @@ def _terminal_line(text: str, width: int) -> str:
 
 
 def _print_summary(command: str, result: dict) -> None:
+    from .report import gpu_sampling, gpu_sampling_label
+
     summary = result["summary"]
     if command == "report":
         sessions = (("Session", summary),)
@@ -50,6 +52,7 @@ def _print_summary(command: str, result: dict) -> None:
         elapsed = f"{duration / 1_000_000_000:.4g} s" if duration is not None else "unknown"
         errors = sum(module["errors"] for module in session_report["modules"].values())
         print(f"{label}: {status}, elapsed {elapsed}, observed span errors: {errors}")
+        print("  " + gpu_sampling_label(gpu_sampling(session_report)))
         if not session_report["session"]:
             print("  Missing or invalid session.json. Check the profile directory.")
         if not session_report["modules"]:

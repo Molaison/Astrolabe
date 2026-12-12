@@ -40,6 +40,38 @@ def _dict(value):
     return value if isinstance(value, dict) else {}
 
 
+def _scaled(value, divisor, maximum=2**63 - 1):
+    if type(value) in (int, float) and 0 <= value <= maximum:
+        return value / divisor
+    return None
+
+
+def gpu_sampling(summary):
+    """Project device series in report order, without host, UUID or process identifiers."""
+    devices = _dict(summary.get("resources")).get("gpu")
+    if devices is None or devices == []:
+        enabled = _dict(_dict(summary.get("session")).get("config")).get("gpu")
+        if enabled is False:
+            return dict(status="disabled", series=[], omitted=0)
+        return dict(status="unavailable" if enabled is True else "unknown", series=[], omitted=0)
+    if not isinstance(devices, list):
+        return dict(status="unavailable", series=[], omitted=1)
+    series = []
+    for position, device in enumerate(devices[:64], start=1):
+        count = _dict(device).get("sample_count")
+        if not _ns(count) or not 0 < count <= 2**53 - 1:
+            continue
+        series.append(dict(
+            position=position,
+            sample_count=count,
+            util_pct=_scaled(device.get("utilization_time_weighted_mean_percent"), 1, 100),
+            peak_mb=_scaled(device.get("sampled_device_memory_peak_bytes"), 1_000_000),
+            coverage_pct=_scaled(device.get("full_session_coverage_fraction"), 0.01, 1),
+        ))
+    return dict(status="observed" if series else "unavailable", series=series,
+                omitted=len(devices) - len(series))
+
+
 def _json(text):
     def reject(value):
         raise ValueError("non-finite JSON number: " + value)
@@ -626,6 +658,36 @@ def _thread_timeline(records):
     return "".join(parts)
 
 
+def gpu_sampling_label(sampling):
+    if sampling["series"]:
+        label = f"{len(sampling['series'])} device series, not job active time"
+    else:
+        label = sampling["status"]
+    if sampling["omitted"]:
+        label += f"; {sampling['omitted']} omitted (invalid or beyond limit)"
+    return f"GPU sampling: {label}"
+
+
+def _gpu_html(summary, prefix=""):
+    sampling = gpu_sampling(summary)
+    label = _escaped(prefix + gpu_sampling_label(sampling))
+    if not sampling["series"]:
+        return f"<p>{label}</p>"
+    rows = []
+    for device in sampling["series"]:
+        values = [device[key] for key in ("util_pct", "coverage_pct", "peak_mb")]
+        rows.append([device["position"], device["sample_count"],
+                     *(f"{value:.6g}" if value is not None else None for value in values)])
+    return (
+        f"<details><summary>{label}</summary>"
+        "<p>Series numbers refer to this report only, not device indices. "
+        "Device means cover sampled intervals and include other workloads. "
+        "Coverage is the fraction of the session sampled, not the fraction busy.</p>"
+        + _table(("Series", "Samples", "Time-weighted mean (%)", "Coverage (%)", "Sampled peak (MB)"), rows)
+        + "</details>"
+    )
+
+
 def _html(summary, *, evidence_file, title="Astrolabe profiling report", records=None):
     sections = [
         f"<h1>{_escaped(title)}</h1>"
@@ -641,6 +703,7 @@ def _html(summary, *, evidence_file, title="Astrolabe profiling report", records
         sections += ["<h2>Full run elapsed</h2>",
                      _table(("elapsed (ms)", "duration source", "wall alignment extent (ms)", "wall minus monotonic (ms)"),
                             [(_ms(full["duration_ns"]), full["duration_source"], _ms(full["wall_duration_ns"]), _ms(full["wall_minus_monotonic_ns"]))]),
+                     _gpu_html(summary),
                      "<h2>Host modules</h2>",
                      _table(headers, [(name, *(_ms(data[k]) if k.endswith("_ns") else data[k] for k in keys)) for name, data in modules]),
                      "<h2>Module inclusive duration</h2><p>Sorted by inclusive total; bars share one duration scale. Nested spans can double-count time, so these totals are not elapsed run time.</p>",
@@ -695,6 +758,8 @@ def _html(summary, *, evidence_file, title="Astrolabe profiling report", records
                 )
             )
     else:
+        sections.append(_gpu_html(summary["baseline"], "Baseline / "))
+        sections.append(_gpu_html(summary["candidate"], "Candidate / "))
         sections.append("<h2>Same-module diagnostic comparison</h2>")
         ordered = sorted(summary["modules"].items(), key=lambda item: (-(item[1]["total_inclusive_wall_ns"]["candidate"] or item[1]["total_inclusive_wall_ns"]["baseline"] or 0), item[0]))
         sections.append(_table(("module", "metric / unit", "baseline", "candidate", "candidate-baseline", "candidate/baseline (unitless)"),

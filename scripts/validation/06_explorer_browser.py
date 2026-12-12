@@ -1,7 +1,7 @@
 """Exercise a running Explorer or its portable export in Chromium.
 
-Point the CLI at two offline demo runs, two non-model CPU histories, a failed
-run and their profile sessions. No execution, retry or fixture injection here.
+Point the CLI at saved runs and sessions, or use --device-report for a
+standalone GPU sampling report. No execution, retry or fixture injection here.
 Playwright lives in the operator's browser environment, not the app wheel.
 """
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -29,9 +30,61 @@ def populated_pixels(canvas):
     }""")
 
 
+def check_device_report(page, args):
+    report = json.loads((args.device_report / "summary.json").read_text(encoding="utf-8"))
+    devices = report["resources"]["gpu"]
+    require(devices and len(devices) <= 64, "Use a saved report with 1 to 64 real device series")
+    page.locator("#sessions .panel").first.wait_for()
+    require(page.locator("#dataTab").is_hidden() and page.locator("#runs .run").count() == 0,
+            "The standalone report included unrelated runs")
+    summary = page.locator("#sessions summary").filter(has_text="GPU 设备采样").first
+    require("非任务活跃率" in summary.inner_text(), "Device scope missing")
+    rows = summary.locator("..").locator(".facts")
+    require(rows.count() == len(devices), "Device series count changed")
+    for index, source in enumerate(devices):
+        values = rows.nth(index).locator("b").all_inner_texts()
+        require(values[0] == f"{source['sample_count']} 次采样", "Wrong device sample count")
+        for text, field, scale in (
+            (values[1], "utilization_time_weighted_mean_percent", 1),
+            (values[2], "full_session_coverage_fraction", 100),
+            (values[3], "sampled_device_memory_peak_bytes", 1e-6),
+        ):
+            value = source[field]
+            if value is None:
+                require(text == "—", f"Missing {field} displayed as a number")
+            else:
+                displayed = float(text.removesuffix("%").removesuffix(" MB"))
+                require(math.isclose(displayed, value * scale, rel_tol=5e-6), f"Wrong {field}")
+    if args.host_samples:
+        page.locator("#monitor .facts").first.wait_for()
+    if args.screenshot:
+        page.screenshot(path=str(args.screenshot))
+    if args.interrupt:
+        warning = page.locator("#reportWarning")
+        page.route("**/api/profiles", lambda route: route.abort(), times=1)
+        page.locator("#reload").click()
+        warning.wait_for()
+        if args.host_samples:
+            previous = page.locator("#sampleTime").inner_text()
+            page.wait_for_function(
+                "before => { const now = document.getElementById('sampleTime').innerText; return now && now !== before; }",
+                arg=previous,
+            )
+            require(warning.is_visible(), "Monitor refresh hid a failed report refresh")
+        page.locator("#reload").click()
+        warning.wait_for(state="hidden")
+        require(rows.count() == len(devices), "Device records lost after recovery")
+    page.set_viewport_size({"width": 390, "height": 820})
+    require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Mobile viewport overflow")
+    return {"device_series": len(devices), "samples": [d["sample_count"] for d in devices],
+            "refresh_recovered": True if args.interrupt else None}
+
+
 def exercise(page, address, args):
     page.set_default_timeout(10000)
     page.goto(address)
+    if args.device_report:
+        return check_device_report(page, args)
     item = page.locator
     item("#modelInfo").filter(has_text="mmCIF").wait_for()
     runs = item("#runs .run")
@@ -135,11 +188,15 @@ def main():
     parser.add_argument("view", help="Local exported HTML path or private loopback URL")
     parser.add_argument("--screenshot", type=Path)
     parser.add_argument("--host-samples", action="store_true")
+    parser.add_argument("--device-report", type=Path, metavar="DIR",
+                        help="Check a reports-only view against its original published summary.json")
     parser.add_argument("--interrupt", action="store_true",
-                        help="Interrupt one real comparison request and check the displayed layers")
+                        help="Interrupt a real comparison or report refresh and check recovery")
     parser.add_argument("--wait-new", action="store_true",
                         help="Allow one minute to publish a further real run into a selected root")
     args = parser.parse_args()
+    if args.device_report and args.wait_new:
+        parser.error("A reports-only view does not discover runs")
     offline = Path(args.view).is_file()
     if offline and (args.wait_new or args.interrupt):
         parser.error("Refresh and interruption checks require a live view")

@@ -39,9 +39,11 @@ class Explorer:
         self._next_sample = 0.0
 
     def overview(self, *, details=False):
-        runs = self.catalog.snapshot() if details else self.catalog.overview()
-        return {"schema": "astrolabe.explorer/1", "runs": runs,
-                "monitoring": self.monitor is not None}
+        result = {"schema": "astrolabe.explorer/1", "monitoring": self.monitor is not None}
+        if self.catalog is None:
+            return {**result, "profiles_only": True, "runs": []}
+        result["runs"] = self.catalog.snapshot() if details else self.catalog.overview()
+        return result
 
     def reports(self):
         profiles = []
@@ -69,7 +71,7 @@ class Explorer:
 
     def snapshot(self, *, include_files):
         payload = self.overview(details=True)
-        if not payload["runs"]:
+        if self.catalog is not None and not payload["runs"]:
             raise ValueError("No runs found. Supply a run directory or its task/output parent.")
         payload["monitor"] = self.observe()
         payload["profiles"] = self.reports()
@@ -144,6 +146,8 @@ class _Handler(BaseHTTPRequestHandler):
                     result = app.observe()
                 case ["api", "profiles"]:
                     result = app.reports()
+                case _ if app.catalog is None:
+                    raise KeyError("path")
                 case ["api", "run", run]:
                     result = app.catalog.detail(run)
                 case ["api", "geometry", run, key]:

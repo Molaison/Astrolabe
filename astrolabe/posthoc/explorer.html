@@ -91,9 +91,10 @@
   </section>
   <section id="diagnostics" hidden>
     <div class="title"><div><div class="eyebrow">OBSERVABILITY</div><h1>运行诊断</h1></div></div>
-    <section class="panel"><div class="section-title"><h2>设备与队列</h2><span class="dim" id="sampleTime"></span></div><div id="monitor"></div></section>
-    <section class="panel"><h2>失败与未完成</h2><div id="failures"></div></section>
+    <section class="panel" id="devicePanel"><div class="section-title"><h2>设备与队列</h2><span class="dim" id="sampleTime"></span></div><div id="monitor"></div></section>
+    <section class="panel" id="failurePanel"><h2>失败与未完成</h2><div id="failures"></div></section>
     <p class="dim" id="reportHint">设备和运行状态自动更新。已保存的会话报告只在打开诊断或手动刷新时重读。</p>
+    <div id="reportWarning" class="message" role="status" hidden></div>
     <div id="sessions"></div>
   </section>
   <footer>只读视图 · 每个点对应一条原始评估记录，重复步骤分别保留。缺失值不计为零。</footer>

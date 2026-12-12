@@ -15,12 +15,13 @@ def register(subparsers):
         "explore",
         help="View run histories, structures and recorded performance without running a model.",
         description=(
-            "Inspect one or more local run, task or output directories, including demo output.\n"
+            "Inspect local runs, or open saved performance reports without attaching any runs.\n"
             "Default: a read-only web viewer on 127.0.0.1, refreshed while open. Ctrl+C stops it.\n"
             "A CSV row is one assessment, not necessarily a unique step or a delivered structure."
         ),
         epilog=(
             "Examples:\n"
+            "  astrolabe explore --profile SESSION\n"
             "  astrolabe explore outputs/cpu-demo\n"
             "  astrolabe explore results/A results/B --profile outputs/profile/SESSION --json\n"
             "  astrolabe explore results --export review.html\n"
@@ -28,10 +29,10 @@ def register(subparsers):
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("roots", type=Path, metavar="DIR", nargs="+",
-                        help="Run directories or their parents (bounded discovery, no recursive search).")
+    parser.add_argument("roots", type=Path, metavar="DIR", nargs="*",
+                        help="Run directories or their parents. Omit for a reports-only view.")
     parser.add_argument("--profile", type=Path, metavar="SESSION", action="append", default=[],
-                        help="Read a profiling session's public report. Repeat for more sessions.")
+                        help="Read a saved report. Repeat for more sessions. Device samples are not job active time.")
     parser.add_argument("--gpu", action="store_true",
                         help="Also show host-wide NVIDIA samples, not attributed to any run (off by default).")
     parser.add_argument("--daemon-directory", type=Path, metavar="DIR", action="append", default=[],
@@ -41,8 +42,8 @@ def register(subparsers):
     mode.add_argument("--json", action="store_true",
                       help="Print one astrolabe.explorer/1 snapshot including every history row, then exit.")
     mode.add_argument("--export", type=Path, metavar="FILE.html",
-                      help="Create a standalone snapshot outside the inputs. Includes sequences, "
-                           "score tables and coordinates. Share only with authorized readers.")
+                      help="Create a standalone snapshot outside the inputs. Run directories include "
+                           "sequences, score tables and coordinates. Share only with authorized readers.")
     commands.set_handler(parser, run, requirements=commands.core_requirements, _cuda_preinitialize=False)
 
 
@@ -81,6 +82,8 @@ def run(args):
     from astrolabe.posthoc.explorer import RunCatalog
     from astrolabe.posthoc.explorer_web import Explorer, serve, write_snapshot
 
+    if not args.roots and not args.profile:
+        raise ValueError("Supply a run directory or --profile SESSION.")
     try:
         args.roots = [path.expanduser() for path in args.roots]
         args.profile = [path.expanduser() for path in args.profile]
@@ -100,7 +103,8 @@ def run(args):
         if not folder.is_dir():
             raise ValueError(f"Not a directory: {folder}. Supply a run, batch or profile directory.")
     monitor = (lambda: _observe(args)) if args.gpu or args.daemon_directory else None
-    app = Explorer(RunCatalog(args.roots), args.profile, monitor)
+    catalog = RunCatalog(args.roots) if args.roots else None
+    app = Explorer(catalog, args.profile, monitor)
     if args.json:
         print(json.dumps(app.snapshot(include_files=False), ensure_ascii=False, allow_nan=False))
     elif target is not None:
