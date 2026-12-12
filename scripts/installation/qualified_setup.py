@@ -100,14 +100,9 @@ def install_opendde_v2(root, uv, cache, wheel_args):
 
 
 def locked_wheel_inventory(base_inputs, repo, pip_sources, wheelhouse):
-    """Index only explicit pip HTTP cache bodies / flat wheels, never installed packages."""
     from collections import defaultdict
-    from email.parser import BytesParser
     import re
-    from zipfile import BadZipFile, ZipFile
-    from installation.package_metadata import (
-        InvalidWheelFilename, canonicalize_name, compatible_tags, cpython_tags, parse_wheel_filename,
-    )
+    from installation.package_metadata import canonicalize_name, compatible_tags, cpython_tags
 
     locks = defaultdict(dict)
     tags = {}
@@ -123,6 +118,15 @@ def locked_wheel_inventory(base_inputs, repo, pip_sources, wheelhouse):
                 if match:
                     key = canonicalize_name(match[1]) + "==" + match[2]
                     locks[base][key] = set(re.findall(r"--hash=sha256:([a-f0-9]{64})", line))
+    return verified_wheel_inventory(locks, tags, pip_sources, wheelhouse)
+
+
+def verified_wheel_inventory(locks, tags, pip_sources, wheelhouse):
+    """Index only explicit pip HTTP cache bodies / flat wheels, never installed packages."""
+    from email.parser import BytesParser
+    from zipfile import BadZipFile, ZipFile
+    from installation.package_metadata import InvalidWheelFilename, parse_wheel_filename
+
     archives = []
     seen = {base: set() for base in locks}
     candidates = list(wheelhouse.glob("*.whl")) if wheelhouse else []

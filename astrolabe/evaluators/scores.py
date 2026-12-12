@@ -1402,7 +1402,7 @@ def _ranked_metric_property(metric: str, detailed_scope: str, rank: int):
             (detailed if ranks == {rank} else summary)[subject] = values
         # A legacy replacement declares no canonical axis or unit metadata.
         # Do not attach the previous publication's labels/percent unit to it.
-        for owner in (scores.overall, scores.scopes[detailed_scope]):
+        for owner, scoped_values in ((scores.overall, summary), (scores.scopes[detailed_scope], detailed)):
             if metric == "plddt" and owner is scores.per_residue:
                 source_unit = owner.units.get(metric, "fraction")
                 if owner.protomer_plddt is not None:
@@ -1416,7 +1416,7 @@ def _ranked_metric_property(metric: str, detailed_scope: str, rank: int):
                     }
             owner.axes.pop(metric, None)
             owner.origins.pop(metric, None)
-            if mapping:
+            if scoped_values:
                 owner.units[metric] = "fraction" if metric == "plddt" else "angstrom"
             else:
                 owner.units.pop(metric, None)

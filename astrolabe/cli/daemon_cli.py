@@ -16,13 +16,15 @@ from pathlib import Path
 import signal
 import stat
 import sys
-import tempfile
 import threading
 from typing import Any, Mapping, Sequence
 
 from astrolabe.evaluators.backend_catalog import catalog_payload
 from astrolabe.cli.cli_command_definitions import CommandRequirements, core_requirements, set_handler
 from astrolabe.runtime.model_daemon import (
+    DAEMON_DIRECTORY_PREFIX,
+    DAEMON_FALLBACK_ROOTS,
+    DAEMON_SHORT_PREFIX,
     MAX_FRAME_BYTES,
     PROTOCOL,
     DaemonChildExited,
@@ -33,11 +35,11 @@ from astrolabe.runtime.model_daemon import (
     OwnedModelDaemon,
     RequestOutcomeUnknown,
     control_request,
+    daemon_directory_locations,
     model_identity,
 )
 
 
-DAEMON_DIRECTORY_PREFIX = "astrolabe-model-daemon-"
 SPEC_FILENAME = "spec.json"
 LIFECYCLE_FILENAME = "lifecycle.json"
 SOCKET_FILENAME = "model.sock"
@@ -63,6 +65,7 @@ class DaemonRecord:
     max_pending: int
     max_frame_bytes: int
     lifecycle_status: str
+    lifecycle_drained: bool
     lifecycle_pid: int | None
     lifecycle_started_at: float | None
     lifecycle_stopped_at: float | None
@@ -100,9 +103,11 @@ def _validate_daemon_directory(directory: str | Path) -> Path:
     if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
         raise DaemonCliError(f"Daemon path must be a real directory: {candidate}")
     resolved = candidate.resolve()
-    if not resolved.name.startswith(DAEMON_DIRECTORY_PREFIX):
+    short = (resolved.parent in DAEMON_FALLBACK_ROOTS
+             and resolved.name.startswith(DAEMON_SHORT_PREFIX))
+    if not short and not resolved.name.startswith(DAEMON_DIRECTORY_PREFIX):
         raise DaemonCliError(
-            f"Daemon directory must start with {DAEMON_DIRECTORY_PREFIX!r}: {resolved}"
+            f"Not an Astrolabe daemon directory or private short-path fallback: {resolved}"
         )
     current = resolved.stat()
     if current.st_uid != os.getuid():
@@ -144,6 +149,11 @@ def _record_from_directory(directory: str | Path) -> DaemonRecord:
         raise DaemonCliError(f"Daemon spec lacks backend or identity: {root}")
 
     lifecycle_identity = str(lifecycle.get("identity") or "").strip()
+    if root.name.startswith(DAEMON_SHORT_PREFIX) and (
+        protocol != PROTOCOL or not spec.get("generation")
+        or not lifecycle_identity or not lifecycle.get("socket")
+    ):
+        raise DaemonCliError(f"Incomplete short-path daemon evidence: {root}")
     if lifecycle_identity and lifecycle_identity != identity:
         raise DaemonCliError(f"Spec and lifecycle identities differ in {root}")
     lifecycle_backend = str(lifecycle.get("backend") or "").strip()
@@ -191,6 +201,7 @@ def _record_from_directory(directory: str | Path) -> DaemonRecord:
         max_pending=max_pending,
         max_frame_bytes=max_frame_bytes,
         lifecycle_status=str(lifecycle.get("status") or "unknown"),
+        lifecycle_drained=lifecycle.get("drained") is True,
         lifecycle_pid=_evidence_int(lifecycle.get("pid"), label="lifecycle pid"),
         lifecycle_started_at=(
             float(lifecycle["started_at"])
@@ -218,19 +229,17 @@ def _record_from_directory(directory: str | Path) -> DaemonRecord:
 def _daemon_directories(explicit: str | Path | None) -> tuple[Path, ...]:
     if explicit is not None:
         return (_validate_daemon_directory(explicit),)
-    root = Path(tempfile.gettempdir()).resolve()
     directories: list[Path] = []
-    try:
-        candidates = sorted(root.iterdir(), key=lambda path: path.name)
-    except OSError as error:
-        raise DaemonCliError(f"Cannot inspect temp directory {root}: {error}") from error
-    for candidate in candidates:
-        if not candidate.name.startswith(DAEMON_DIRECTORY_PREFIX):
-            continue
+    for root, prefix in daemon_directory_locations():
         try:
-            directories.append(_validate_daemon_directory(candidate))
-        except (DaemonCliError, OSError):
-            continue
+            candidates = sorted(root.glob(f"{prefix}*"))
+        except OSError as error:
+            raise DaemonCliError(f"Cannot inspect temp directory {root}: {error}") from error
+        for candidate in candidates:
+            try:
+                directories.append(_validate_daemon_directory(candidate))
+            except (DaemonCliError, OSError):
+                continue
     return tuple(directories)
 
 
@@ -246,31 +255,8 @@ def _lifecycle_evidence(record: DaemonRecord) -> dict[str, Any]:
     }
 
 
-def _owner_acknowledged_drain(owner: OwnedModelDaemon) -> bool:
-    log_path = owner.log_path
-    if log_path is None:
-        return False
-    try:
-        size = log_path.stat().st_size
-        with log_path.open("rb") as handle:
-            handle.seek(max(0, size - MAX_EVIDENCE_BYTES))
-            for raw_line in handle:
-                try:
-                    event = json.loads(raw_line)
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    continue
-                if (
-                    isinstance(event, Mapping)
-                    and event.get("event") == "shutdown_received"
-                ):
-                    return True
-    except OSError:
-        return False
-    return False
-
-
 def _child_exited_after_acknowledged_drain(owner: OwnedModelDaemon) -> bool:
-    if owner.temp_dir is None or not _owner_acknowledged_drain(owner):
+    if owner.temp_dir is None:
         return False
     try:
         record = _record_from_directory(owner.temp_dir)
@@ -278,6 +264,9 @@ def _child_exited_after_acknowledged_drain(owner: OwnedModelDaemon) -> bool:
         return False
     return (
         record.lifecycle_status == "exited"
+        and record.lifecycle_drained
+        and record.identity == owner.identity
+        and record.generation == owner.generation
         and record.lifecycle_pid == owner.pid
         and record.lifecycle_exit_code == 0
     )
@@ -417,16 +406,25 @@ def stop_daemon(*, directory: str | Path) -> dict[str, Any]:
             f"Refusing to stop {record.directory}: {type(error).__name__}: {error}"
         ) from error
     result = response.get("result")
-    if not isinstance(result, Mapping) or result.get("drained") is not True:
+    if not isinstance(result, Mapping):
+        raise DaemonCliError("Daemon did not acknowledge a completed drain")
+    close_error = result.get("handler_close_error")
+    if not close_error and result.get("drained") is not True:
         raise DaemonCliError("Daemon did not acknowledge a completed drain")
     return {
         "directory": str(record.directory),
         "backend": record.backend,
         "identity": record.identity,
-        "state": "drained",
+        "state": "error" if close_error else "drained",
+        "handler_close_error": close_error,
+        **({"error": f"Daemon handler close failed: {close_error}"} if close_error else {}),
         "actual_rpc": True,
         "completed_count": result.get("completed_count"),
         "failed_count": result.get("failed_count"),
+        "cancelled_count": result.get("cancelled_count"),
+        "unknown_count": result.get("unknown_count"),
+        "telemetry_error_count": result.get("telemetry_error_count"),
+        "last_telemetry_error": result.get("last_telemetry_error"),
     }
 
 
@@ -530,7 +528,7 @@ def serve_foreground(
         if socket_path is None or not socket_path.exists():
             return
         try:
-            control_request(
+            response = control_request(
                 socket_path,
                 active_owner.identity,
                 command="stop",
@@ -544,6 +542,10 @@ def serve_foreground(
                 message=str(error),
             )
             return
+        close_error = response.get("result", {}).get("handler_close_error")
+        if close_error:
+            raise DaemonCliError(f"Daemon handler close failed: {close_error}")
+
     for signum in (signal.SIGINT, signal.SIGTERM):
         previous_handlers[signum] = signal.signal(signum, request_shutdown)
     try:
@@ -585,6 +587,7 @@ def serve_foreground(
                 detail=detail,
             )
             return 0 if drained else 2
+        drain_requested_owner(owner)
         return 0
     except (
         DaemonCliError,
@@ -598,8 +601,6 @@ def serve_foreground(
         return 2
     finally:
         if owner is not None:
-            if stop_event.is_set():
-                drain_requested_owner(owner)
             owner.shutdown()
         for signum, previous in previous_handlers.items():
             signal.signal(signum, previous)
@@ -704,12 +705,17 @@ def _cmd_stop(namespace: argparse.Namespace) -> int:
         return 2
     if namespace.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
+    elif payload.get("error"):
+        print(f"astrolabe daemon stop: {payload['error']}", file=sys.stderr)
     else:
         print(
             f"drained backend={payload['backend']} directory={payload['directory']} "
             f"completed={payload['completed_count']} failed={payload['failed_count']}"
         )
-    return 0
+    if not namespace.json and payload["telemetry_error_count"]:
+        print(f"daemon log errors={payload['telemetry_error_count']} "
+              f"last={payload['last_telemetry_error']}", file=sys.stderr)
+    return 0 if payload["state"] == "drained" else 2
 
 
 def _cmd_serve(namespace: argparse.Namespace) -> int:

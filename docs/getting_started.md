@@ -110,6 +110,14 @@ own `config.yaml` and `provenance.json` with the effective seed and repeat
 index. Parallel runs receive directory numbers in startup order. Put CLI
 flags before any trailing Hydra overrides.
 
+For Beam, `repeats: 2` and `--repeats 2` use the same directory rules.
+Without an output pattern, each invocation gets a new batch directory.
+Its repeats use `out_dir/batch_<id>/repeat_001`, `repeat_002`, and so on.
+A custom `repeat_plan.output`
+must not put two repeats in the same directory or nest one inside another.
+Use `run --explain` to check the paths. Like `run --dry-run`, this preview
+does not request GPU passthrough from Apptainer.
+
 ## Inspect an installation plan
 
 Run a setup plan before changing an environment.
@@ -134,8 +142,10 @@ dependencies, selected host environments, Python extras, and inputs supplied
 by the site. Each software entry lists `requires` and `required_by`.
 The installer reuses the image for matching build features and gives different
 site bindings separate default profiles. Set `--site-name` to choose a profile
-explicitly. Relative host paths in `--extra-bind`, `--protenix-assets`, and
-`--nupack-site-packages` start at the setup caller's working directory.
+explicitly. Relative host paths in `--sif`, `--from-sif`, `--extra-bind`,
+`--protenix-assets` and `--nupack-site-packages` start at the setup caller's
+working directory. For `--apptainer-bin`, use `./engine` for a local executable
+or a bare name such as `apptainer` to search `PATH`.
 
 ```bash
 astrolabe setup --json --command run --task release_protein
@@ -321,6 +331,12 @@ leave the checkout alone. Use `--skip-submodules` only when the selected
 sources are already prepared. `--skip-import-smoke` omits import checks;
 neither installation nor an import check runs GPU inference.
 
+The published layered-host launcher and the activated checkout select
+`env_local` through the generated runtime profile. This makes `hmmer.dir`
+and its derived executable paths refer to the installed tools. Explicit
+task or CLI settings still win. Use `env=env` to select the portable group.
+Older profiles without this default can select `env=env_local` explicitly.
+
 When you switch a checkout from native or layered-host to Apptainer, the
 launcher keeps the local JSON but skips the complete installer-generated
 host command group. Other custom commands still apply. An explicit
@@ -382,6 +398,9 @@ transfer. The remaining package bytes are **unknown**, not zero.
 `--pip-source-cache` can be repeated for pip `http-v2` archives.
 `--wheelhouse DIR` offers an existing flat wheel directory; pins, compatible
 tags and base-lock digests identify wheels eligible for direct preinstallation.
+For offline preflight, a matching local build wheel can satisfy the locked
+pin even if the download cache is empty. The preflight still reports missing
+payloads and does not populate the cache.
 The approved micromamba tarball is conda-forge linux-64 2.8.1 build 0.
 
 For the three-ID selection, append `--offline` to prohibit remote package,

@@ -322,6 +322,7 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
     repeats = getattr(ns, "repeats", None)
     seed = getattr(ns, "seed", None)
     workers_per_gpu = getattr(ns, "workers_per_gpu", None)
+    from astrolabe.design.repeats import needs_separate_outputs, plan_repeat_runs
     from astrolabe.runtime.repeat_workers import repeat_worker_count
 
     if workers_per_gpu is not None:
@@ -341,10 +342,12 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
             gpus = gpu_selectors(gpus)
             validate_gpu_repeat_config(cfg, gpus)
         planned_repeats = plan_cli_repeats(cfg, count=repeats, seed=seed)
+    elif needs_separate_outputs(cfg):
+        planned_repeats = plan_repeat_runs(cfg)
 
     explain = bool(getattr(ns, "explain", False))
     if explain or ns.dry_run:
-        from astrolabe.design.repeats import materialize_repeat, plan_repeat_runs
+        from astrolabe.design.repeats import materialize_repeat
         from astrolabe.config.startup_validation import validate_startup_config
 
         preview_repeats = planned_repeats if planned_repeats is not None else plan_repeat_runs(cfg)
