@@ -250,8 +250,9 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
     containment = ["--contain", "--ipc"] if profile.get("host_pid_namespace") else ["--containall"]
     command = [engine, "exec", *containment, "--cleanenv", "--no-home", "--no-mount", "cwd", "--pwd", str(cwd)]
     words = command_words(argv)
-    cpu_only = tuple(words[:2]) in _CPU_POSTHOC or any(
-        arg in ("--prepare-only", "--dry-run", "--help", "-h", path_options.SERVICE_SOCKET)
+    preview = any(arg in ("--dry-run", "--explain", "--help", "-h") for arg in argv)
+    cpu_only = preview or tuple(words[:2]) in _CPU_POSTHOC or any(
+        arg in ("--prepare-only", path_options.SERVICE_SOCKET)
         or arg.startswith(path_options.SERVICE_SOCKET + "=")
         for arg in argv
     )
@@ -277,7 +278,7 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
         from astrolabe.utils.git_provenance import GIT_PROVENANCE_ENV, encode_host_git_provenance
 
         values[GIT_PROVENANCE_ENV] = ""
-        if not any(arg in ("--dry-run", "--help", "-h") for arg in argv):
+        if not preview:
             values[GIT_PROVENANCE_ENV] = encode_host_git_provenance(root, container_root)
     binds = [f"{root}:{container_root}:ro", *profile.get("binds", [])]
     values.pop(GPU_LOCK_MOUNT_ID_ENV, None)

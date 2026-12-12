@@ -1872,11 +1872,10 @@ def _detect_apptainer(
     build_tools: bool = False,
 ) -> str:
     if explicit:
-        resolved = str(_expand(explicit))
         if not dry_run:
-            _require_path(Path(resolved), label="explicit Apptainer/Singularity", executable=True)
-            _run([resolved, "--version"], dry_run=False)
-        return resolved
+            _require_path(Path(explicit), label="explicit Apptainer/Singularity", executable=True)
+            _run([explicit, "--version"], dry_run=False)
+        return explicit
     if bootstrap != "always":
         for name in ("apptainer", "singularity"):
             found = shutil.which(name)
@@ -3587,11 +3586,7 @@ def _check_parent_af3_runtime(args: argparse.Namespace, parent: Path) -> None:
             f"{parent}"
         )
         return
-    apptainer = (
-        str(_expand(args.apptainer_bin))
-        if args.apptainer_bin
-        else shutil.which("apptainer") or shutil.which("singularity")
-    )
+    apptainer = args.apptainer_bin or shutil.which("apptainer") or shutil.which("singularity")
     if not apptainer:
         raise SystemExit(
             "Cannot inspect an AF3 parent SIF without Apptainer/Singularity; "
@@ -4876,13 +4871,17 @@ def _publish_layered_host(root, bases, tools, specs, python, runtime_env, extra_
     parent_tools = ("alphafold2", "esmfold", "esmif", "esm3", "rhofold", "boltz", "chai1", "protenix")
     inherited_sites = [str(_site_packages(root / "envs" / name)) for name in parent_tools if name in tools]
     runtime_env["PYTHONPATH"] = os.pathsep.join(inherited_sites)
+    runtime_env["ASTROLABE_DEFAULT_ENV"] = "env_local"
     profile = {
         "version": 1,
         "profiles": host_runtime_profiles(python, runtime_env, layered=True),
     }
     if "alphafold3" in tools:
         profile["af3_install_scope"] = af3_install_scope()
-    content = OmegaConf.create(mapping)
+    # The selected group replaces env.yaml. Keep derived paths such as
+    # hmmer.jackhmmer bound to the installed hmmer.dir.
+    schema = OmegaConf.load(REPO_ROOT / "config/env.yaml")
+    content = OmegaConf.merge(schema, mapping)
     output = root / "config/env"
     _write_text_atomic(output / "env_local.yaml", "# @package _global_\n\n" + OmegaConf.to_yaml(content))
     _write_json(output / "runtime_local.json", profile)
@@ -4894,7 +4893,7 @@ def _publish_layered_host(root, bases, tools, specs, python, runtime_env, extra_
         config_env = REPO_ROOT / "config/env"
         target = config_env / "env_local.yaml"
         if target.is_file() and not target.is_symlink():
-            content = OmegaConf.merge(OmegaConf.load(target), content)
+            content = OmegaConf.merge(schema, OmegaConf.load(target), mapping)
         _write_text_atomic(target, "# @package _global_\n\n" + OmegaConf.to_yaml(content))
         _write_json(config_env / "runtime_local.json", profile)
         write_astrolabe_python_hint(REPO_ROOT, str(python))
@@ -5846,6 +5845,15 @@ def main(argv: list[str] | None = None) -> int:
                              "Use an installed Astrolabe CLI environment (or set ASTROLABE_PY for scripts/astrolabe).") from exc
         except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
             raise SystemExit(str(exc)) from exc
+    if args.apptainer_bin:
+        engine = os.path.expandvars(os.path.expanduser(args.apptainer_bin))
+        if os.path.dirname(engine):
+            args.apptainer_bin = str(Path(engine).absolute())
+        else:
+            found = shutil.which(engine)
+            if not found and not (args.dry_run or args.plan):
+                raise SystemExit(f"Explicit Apptainer/Singularity command not found on PATH: {engine}")
+            args.apptainer_bin = found or engine
     args.partial_runtime = from_config or bool(args.software) or bool(args.from_sif)
     command_deps = (selection or {}).get("command_requirements")
     unresolved_command_inputs = command_deps["unresolved"] if command_deps else []
@@ -6686,11 +6694,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
         )
     else:
-        apptainer_bin = (
-            str(_expand(args.apptainer_bin))
-            if args.apptainer_bin
-            else "apptainer"
-        )
+        apptainer_bin = args.apptainer_bin or "apptainer"
 
     if haddock3_bin is None and haddock3_wheel is not None:
         haddock3_bin = _ensure_haddock3_from_wheel(

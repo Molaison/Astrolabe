@@ -22,7 +22,7 @@ from installation.package_metadata import (
 
 from astrolabe.config.software_catalog import af3_install_scope
 from astrolabe.utils.asset_download import download_url, open_asset_url, sha256_file, validate_file
-from installation.qualified_setup import locked_wheel_inventory
+from installation.qualified_setup import verified_wheel_inventory
 
 
 # Public code distributions (not checkpoints). Never selected by --prepare-base.
@@ -251,18 +251,25 @@ def prepare(args, base_spec, root, cache, repo, preview, *, activate_release=Fal
                 raise ValueError("No cached CLI resolution for this exact source commit")
             else:
                 lockpins = cli_pins(repo, revision, lockpins, lockfile)
-        local = {}
-        unknown = [p for p in lockpins if p not in packages or not (archive_dir / packages[p]["file"]).is_file()]
-        if unknown and not release_deps:
-            data = locked_wheel_inventory({"selected": base_spec}, repo,
-                                          [Path(x).expanduser().resolve() for x in args.pip_source_cache],
-                                          Path(args.wheelhouse).resolve() if args.wheelhouse else None)
-            for row in data["archives"]:
-                if row["pin"] in lockpins:
-                    local[row["pin"]] = row
         version = tuple(map(int, base_spec["python_version"].split(".")))
         tags = list(cpython_tags(version)) + list(compatible_tags(version, "cp" + "".join(map(str, version))))
         ranks = {t: i for i, t in reversed(list(enumerate(tags)))}
+        # Release rows already have official filenames and sizes for the body
+        # scan below. Supplemental build pins come from the runtime lock.
+        if release_deps:
+            unresolved = {pin: digests for pin, digests in lockpins.items()
+                          if pin not in released and pin not in packages and pin not in existing_archives}
+        else:
+            unresolved = {pin: digests for pin, digests in lockpins.items()
+                          if pin not in packages or not (archive_dir / packages[pin]["file"]).is_file()}
+        local = {}
+        if unresolved:
+            data = verified_wheel_inventory(
+                {"selected": unresolved}, {"selected": set(tags)},
+                [Path(x).expanduser().resolve() for x in args.pip_source_cache],
+                Path(args.wheelhouse).resolve() if args.wheelhouse else None,
+            )
+            local = {row["pin"]: row for row in data["archives"]}
         for pin, digests in lockpins.items():
             if pin in local:
                 row = local[pin]
