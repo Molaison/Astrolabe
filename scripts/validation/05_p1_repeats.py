@@ -9,17 +9,21 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 
-def preview(*options: str, mode="--explain", count=("repeats=2",)) -> subprocess.CompletedProcess[str]:
+def run_cli(*options: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable, "-B", "-m", "astrolabe.cli", "run",
-            "-t", "paper/rna_oligomer_4", mode, *options, *count, "out_dir=preview",
+            "-t", "paper/rna_oligomer_4", *options,
         ],
         cwd=ROOT,
         text=True,
         capture_output=True,
         timeout=60,
     )
+
+
+def preview(*options: str, mode="--explain", count=("repeats=2",)):
+    return run_cli(mode, *options, *count, "out_dir=preview")
 
 
 def check_seeds():
@@ -76,6 +80,11 @@ def check_conflicts():
         assert result.returncode == 2 and "separate output directory" in result.stderr, (
             count, result.returncode, result.stderr,
         )
+    with TemporaryDirectory(prefix="beam-conflict-") as work:
+        result = run_cli("repeats=2", f"out_dir={work}", "repeat_plan.output=same",
+                         "+search.prepare_only=true")
+        assert result.returncode == 2 and "separate output directory" in result.stderr, result.stderr
+        assert not (Path(work) / "same").exists()
 
 
 def check_execution():
