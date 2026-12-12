@@ -626,8 +626,13 @@ def _thread_timeline(records):
     return "".join(parts)
 
 
-def _html(summary, title="Astrolabe profiling report", records=None):
-    sections = ["<h1>" + _escaped(title) + "</h1><p>Diagnostic observations only. Duration tables and charts use milliseconds (ms); raw complete data retains nanoseconds. Unknown is not zero.</p>"]
+def _html(summary, *, evidence_file, title="Astrolabe profiling report", records=None):
+    sections = [
+        f"<h1>{_escaped(title)}</h1>"
+        "<p>Diagnostic observations only. Duration tables and charts use milliseconds (ms); "
+        "raw complete data retains nanoseconds. Unknown is not zero.</p>",
+        f'<p>Full data and configuration: <a href="{_escaped(evidence_file)}">{_escaped(evidence_file)}</a>.</p>',
+    ]
     if "full_run_window" in summary:
         keys = ("count", "errors", "total_inclusive_wall_ns", "union_active_wall_ns", "mean_ns", "p50_ns", "p95_ns", "max_ns", "thread_cpu_ns", "max_simultaneous_host_spans")
         headers = ("module", "count", "errors", "inclusive total (ms)", "union active (ms)", "mean (ms)", "p50 (ms)", "p95 (ms)", "max (ms)", "thread CPU (ms)", "max simultaneous host spans")
@@ -698,13 +703,11 @@ def _html(summary, title="Astrolabe profiling report", records=None):
                                 for name, metrics in ordered for metric, data in metrics.items()]))
     sections.append("<h2>Warnings and limitations</h2><ul>" + "".join("<li>" + _escaped(item) + "</li>"
                                                                    for item in summary.get("warnings", []) + summary.get("limitations", [])) + "</ul>")
-    # Never embed raw JSON in a script element: names and metadata are untrusted.
-    sections.append("<h2>Complete data (null = unknown)</h2><pre>" + _escaped(json.dumps(summary, indent=2, ensure_ascii=False, allow_nan=False)) + "</pre>")
     return ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
             "<title>" + _escaped(title) + "</title><style>body{font:14px system-ui;margin:2em;color:#17212b}"
             "table{border-collapse:collapse;display:block;overflow:auto}th,td{border:1px solid #bcc6d0;padding:.4em;text-align:left}"
-            "pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f7;padding:1em}.chart{overflow-x:auto}svg{min-width:1000px;width:100%;font:12px system-ui}</style><body>"
+            ".chart{overflow-x:auto}svg{min-width:1000px;width:100%;font:12px system-ui}</style><body>"
             + "".join(sections) + "</body></html>")
 
 
@@ -738,8 +741,15 @@ def report_session(directory, output_dir=None) -> dict:
     """
     root, session, records, warnings, protected, processes = _load(directory)
     summary = _summary(root, session, records, warnings, processes)
-    paths = _write(root if output_dir is None else output_dir,
-                   {"summary.json": summary, "report.html": _html(summary, records=records), "trace.json": _trace(records)}, protected)
+    paths = _write(
+        root if output_dir is None else output_dir,
+        {
+            "summary.json": summary,
+            "report.html": _html(summary, evidence_file="summary.json", records=records),
+            "trace.json": _trace(records),
+        },
+        protected,
+    )
     return {"paths": paths, "summary": summary}
 
 
@@ -803,6 +813,14 @@ def compare_sessions(baseline, candidate, output_dir=None) -> dict:
     )
     paths = {}
     if output_dir is not None:
-        paths = _write(output_dir, {"comparison.json": summary, "comparison.html": _html(summary, "Astrolabe diagnostic comparison")},
-                       left_protected + right_protected)
+        paths = _write(
+            output_dir,
+            {
+                "comparison.json": summary,
+                "comparison.html": _html(
+                    summary, evidence_file="comparison.json", title="Astrolabe diagnostic comparison",
+                ),
+            },
+            left_protected + right_protected,
+        )
     return {"paths": paths, "summary": summary}
