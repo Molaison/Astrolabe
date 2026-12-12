@@ -4,12 +4,13 @@ import csv
 import io
 import os
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from astrolabe.utils.run_dirs import parse_run_dir_index, run_dir_sort_key
 
-_STRUCT_RE = re.compile(r"^step_(\d{3})_(.+)_model\.(cif|pdb|ent)$")
+_STRUCT_RE = re.compile(r"^step_(\d{3,})_(.+)_model\.(cif|pdb|ent)$")
 
 
 def sanitize_token(s: str) -> str:
@@ -64,9 +65,7 @@ def iter_scores_csv_rows(
         fieldnames = [str(name).strip() for name in r.fieldnames]
         if any(not name for name in fieldnames):
             raise ValueError(f"scores.csv contains an empty column name: {path}")
-        duplicate_names = sorted(
-            {name for name in fieldnames if fieldnames.count(name) > 1}
-        )
+        duplicate_names = sorted(name for name, count in Counter(fieldnames).items() if count > 1)
         if duplicate_names:
             raise ValueError(
                 "scores.csv contains duplicate columns after trimming whitespace: "
