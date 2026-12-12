@@ -5786,38 +5786,8 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
         formatter_class=argparse.RawTextHelpFormatter,
     )
-    doc_p.add_argument("--env", default=None, help="Path to env.yaml (default: config/env/env_local.yaml).")
-    doc_p.add_argument(
-        "--task",
-        default=None,
-        help="Optional template name under config/<task>.yaml; when set, limit checks to deps implied by that task.",
-    )
-    doc_p.add_argument(
-        "--resolve",
-        action="store_true",
-        help="Resolve OmegaConf interpolations using current environment variables.",
-    )
+    cli_defs.add_doctor_arguments(doc_p)
     cli_defs.add_output_format_argument(doc_p)
-    doc_p.add_argument(
-        "--show-ok",
-        action="store_true",
-        help="Show OK entries in text output (default: only unresolved/missing).",
-    )
-    doc_p.add_argument(
-        "--soft-fail",
-        action="store_true",
-        help="Exit 0 even if required paths are missing.",
-    )
-    doc_p.add_argument(
-        "--python-deps",
-        action="store_true",
-        help="Check key Python dependencies; discover Selector-only modules without importing them.",
-    )
-    doc_p.add_argument(
-        "--strict",
-        action="store_true",
-        help="Fail if any required path is missing OR any interpolation remains unresolved; implies --resolve and --python-deps.",
-    )
     cli_defs.set_handler(doc_p, _cmd_doctor, requirements=cli_defs.core_requirements)
     _validate_handler_registrations(parser)
     return parser
