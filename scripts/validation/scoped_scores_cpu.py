@@ -32,6 +32,67 @@ from astrolabe.losses.base import LossEngine
 from astrolabe.design.stage_transition import snapshot_standard_scores
 
 
+def sample_confidence_counterexamples():
+    """Read literal publications through the public API, without model data."""
+    from astrolabe.evaluators.contract import SampleKey
+
+    scores = Scores(names=["A"])
+    sample = SampleKey("literal", 17)
+    value = np.array(0.0)
+    publications = (
+        ("first", "r1", sample, "partial", 0.8),
+        ("first", "r2", sample, "unsupported", None),
+        ("second", "r1", sample, "present", value),
+        ("first", "r1", SampleKey("other", 17), "missing", None),
+    )
+    for producer, request, key, status, number in publications:
+        scores.publish_observation("overall", ScoreObservation(
+            Metric("ptm", number, "fraction", definition="literal input"), "A", "assembly",
+            producer=producer, request_id=request, sample=key, producer_kind="evaluator",
+            candidate_id="literal", availability=status,
+        ))
+
+    for qualifier in ({"producer": "first"}, {"request_id": "r1"}):
+        try:
+            scores.confidence.read("ptm", "A", sample=sample, **qualifier)
+        except ValueError:
+            continue
+        raise RuntimeError(f"Ambiguous sample accepted with {qualifier}")
+
+    receipt = {}
+    failures = []
+
+    def check(label, result, expected):
+        try:
+            records = result.require()
+        except ValueError:
+            accepted = False
+        else:
+            if not records or records != result.observations:
+                raise RuntimeError(f"{label}: require() changed the observations")
+            accepted = True
+        receipt[label] = f"{result.status}, accepted={accepted}"
+        if result.status != expected or accepted != (expected == "present"):
+            failures.append(f"{label}: {receipt[label]}")
+
+    for producer, request, key, status, number in publications:
+        address = dict(producer=producer, request_id=request, sample=key)
+        stored = scores.lookup("ptm", subject="A", **address)
+        result = scores.confidence.read("ptm", "A", **address)
+        if stored.status != status or stored.metric.values != number or result.observations != (stored,):
+            raise RuntimeError(f"Wrong sample publication for {address}")
+        check(status, result, status)
+
+    value[...] = np.nan
+    check("nonfinite", scores.confidence.read("ptm", "A", sample=sample, producer="second"), "partial")
+    for values, expected in (([0.8, 0.0], "present"), ([0.8, None], "partial"), ([None, None], "missing")):
+        scores.overall.publish("ptm", "A", values, unit="fraction")
+        check(f"series-{expected}", scores.confidence.read("ptm", "A"), expected)
+    if failures:
+        raise RuntimeError("; ".join(failures))
+    return receipt
+
+
 def review_counterexamples(output, archive, source, positions):
     """Execute the reviewer's literal API inputs through real score consumers.
 
@@ -800,6 +861,7 @@ def main():
         "measured_zero_self_distance": float(distances[0, 0]), "zero_confidence_literal": zero, "missing_iptm_error": missing_error,
         "changed_confidence_literal": changed, "changed_metric_cache": changed_cache, "wrong_scope_error": scope_error,
         "unsupported_pae": literal.confidence.read("pae", "literal-input").status,
+        "sample_confidence_literal": sample_confidence_counterexamples(),
         "measurement_count": len(evidence.measurements), "native_request_sample_mapping": "retained; no fabricated design Sample",
         "preserve_paths": "original native sample and delivery retained",
         "artifacts": {"snapshot": str(output / "store"), "restored": str(output / "restored"), "stage": str(output / "stage")},
