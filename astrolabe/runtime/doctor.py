@@ -61,9 +61,10 @@ def _looks_like_path(key: str, value: str) -> bool:
     if not separator or ":" in first_component:
         return False
 
-    # A slash alone also occurs in repository IDs and labels.
+    if _classify_env_key_kind(key) in {"file", "dir"}:
+        return True
     field = key.rsplit(".", 1)[-1].split("[", 1)[0].lower()
-    return field.rsplit("_", 1)[-1] in {"path", "file", "dir"}
+    return field == "python_bin" or field.rsplit("_", 1)[-1] in {"path", "file", "dir"}
 
 
 def _load_doctor_env(env_path: pathlib.Path) -> DictConfig:

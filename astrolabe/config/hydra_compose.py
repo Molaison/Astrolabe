@@ -12,9 +12,8 @@ from hydra.errors import MissingConfigException
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 
-_NON_TASK_CONFIG_FILENAMES = {
+_BUNDLED_SUPPORT_FILES = {
     "anthropic_kits.yaml",
-    "env.yaml",
     "env_container.yaml",
     "env_local.yaml",
     "profiling.yaml",
@@ -63,9 +62,12 @@ def _default_config_dir() -> pathlib.Path:
 def _list_available_tasks(config_dir: pathlib.Path) -> List[str]:
     if not config_dir.exists():
         return []
+    bundled = config_dir.resolve() == _default_config_dir().resolve()
     tasks = []  # type: List[str]
     for path in sorted(config_dir.glob("*.yaml")):
-        if path.name in _NON_TASK_CONFIG_FILENAMES or path.name.endswith(".overlay.yaml"):
+        if path.name == "env.yaml":
+            continue
+        if bundled and (path.name in _BUNDLED_SUPPORT_FILES or path.name.endswith(".overlay.yaml")):
             continue
         tasks.append(path.stem)
     return tasks
