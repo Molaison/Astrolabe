@@ -53,16 +53,17 @@ def _iter_string_leaves(
         yield (prefix, obj)
 
 
-def _looks_like_path(value: str) -> bool:
-    if not value:
+def _looks_like_path(key: str, value: str) -> bool:
+    if value.startswith(("${", "/", "./", "../", "~")):
+        return True
+
+    first_component, separator, _ = value.partition("/")
+    if not separator or ":" in first_component:
         return False
-    if value.startswith("${"):
-        return True
-    if value.startswith(("/", "./", "../")):
-        return True
-    if value.startswith("~"):
-        return True
-    return False
+
+    # A slash alone also occurs in repository IDs and labels.
+    field = key.rsplit(".", 1)[-1].split("[", 1)[0].lower()
+    return field.rsplit("_", 1)[-1] in {"path", "file", "dir"}
 
 
 def _load_doctor_env(env_path: pathlib.Path) -> DictConfig:
@@ -88,7 +89,7 @@ def _doctor_scan_env(env_path: pathlib.Path, cfg: DictConfig, resolve: bool) -> 
     items = []  # type: List[DoctorItem]
 
     for key, value in _iter_string_leaves(as_obj):
-        if key != PROPKA_PYTHON_KEY and not _looks_like_path(value):
+        if key != PROPKA_PYTHON_KEY and not _looks_like_path(key, value):
             continue
         if "${" in value:
             items.append(DoctorItem(key=key, value=value, exists=None, kind="unknown"))
