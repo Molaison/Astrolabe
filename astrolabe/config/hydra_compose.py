@@ -12,6 +12,18 @@ from hydra.errors import MissingConfigException
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 
+_NON_TASK_CONFIG_FILENAMES = {
+    "anthropic_kits.yaml",
+    "env.yaml",
+    "env_container.yaml",
+    "env_local.yaml",
+    "profiling.yaml",
+    "third_party_envs.yaml",
+    "third_party_envs_native.yaml",
+    "third_party_sources.yaml",
+}
+
+
 def _repo_root() -> pathlib.Path:
     return pathlib.Path(__file__).resolve().parents[2]
 
@@ -53,7 +65,7 @@ def _list_available_tasks(config_dir: pathlib.Path) -> List[str]:
         return []
     tasks = []  # type: List[str]
     for path in sorted(config_dir.glob("*.yaml")):
-        if path.name in {"env.yaml"}:
+        if path.name in _NON_TASK_CONFIG_FILENAMES or path.name.endswith(".overlay.yaml"):
             continue
         tasks.append(path.stem)
     return tasks
