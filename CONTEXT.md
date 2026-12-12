@@ -83,6 +83,10 @@ and import validation do not authorize or replace inference acceptance.
 
 ## Task Tracker And Evidence Locations
 
+[Astrolabe-wdg](docs/architecture_convergence.md#p23-runtime-20261212) covers
+the remaining review cases 08–19: compaction, daemon lifecycle and receipts,
+mixed score scopes, repeat output paths, offline setup and launcher previews.
+
 [Astrolabe-73z](docs/architecture_convergence.md#p1-runtime-20261212) records
 the CPU regressions for packed checkpoint recovery, daemon drain and process
 groups, sample availability, checkout activation and explicit repeat seeds.

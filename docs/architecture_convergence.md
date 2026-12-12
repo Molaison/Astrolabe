@@ -1,5 +1,105 @@
 # Architecture convergence implementation ledger
 
+<a id="p23-runtime-20261212"></a>
+## Astrolabe-wdg: ten P2 and two P3 regressions (2026-12-12)
+
+Baseline: local `main@0e578479`, including cases 01–07 below. Four isolated
+worktrees reproduced the failures before changing production code. The first
+commit(s) in each row add the failing checks. The last implements the fix.
+The integration branch reached `738277c8` with all four fixes.
+
+| Cases | Regression → fix | Owner and observable result on f102 |
+|---|---|---|
+| 08 | `14c7632e` → `29c52214` | After selective checkpoint retention, cold default compaction raised `BlobUnavailable`. Runtime now preserves the retained subset. Cold reopening and repeated compaction succeed; losing a required CallKey still fails. Unknown work remains fenced. |
+| 09 | `d13a10f4` → `69dc9805` | A CPU handler used to close during a call or pending output. It now closes after both. A controlled close exception changes stop from 0/drained to 2/error and the child exits 1. |
+| 10 | `d13a10f4` → `69dc9805` | A full queue returned unknown only with a queue receipt. A validated refusal now produces `DaemonRequestFailed` and queue state `failed`. Duplicate and damaged replies stay unknown. |
+| 11 | `d13a10f4` → `69dc9805` | With a long TMPDIR, automatic discovery found zero services and explicit status exited 2. Now it finds the one owned service, explicit status and stop succeed and an unrelated directory still returns 2. The short path used /tmp, not /dev/shm. |
+| 12 | `d13a10f4` → `69dc9805` | A log write error previously left a child terminated with -15. The same stop now drains, reports the OSError separately and exits 0. Crash and stall still fail. |
+| 13 | `9d0037a3` → `ac801eb1` | Reading ABC used to require C on AB. Combined and reversed literal inputs now match separate reads (AB 0.8, ABC 0.4); an explicitly missing chain is still refused. |
+| 14 | `9d0037a3` → `ac801eb1` | An empty scope introduced a false unit conflict. Legacy summary and vector cases now give A 0.8 and B 0.6 in both orders. Conflicting units in a populated scope still fail in both orders. |
+| 15 | `14c7632e`, `d07a5dc3` → `29c52214` | Configured repeats used one Beam directory twice. Config and CLI now use distinct repeat directories under one batch and reject duplicate or nested paths before dispatch. Seeds, explicit patterns, single resume and ordinary runs are controls. |
+| 16 | `a950ff4e` → `75e1e3b0` | Published and checkout layered-host commands now compose the installed bin directory instead of /usr/bin. Explicit task, env and path overrides still take precedence. |
+| 17 | `a950ff4e` → `75e1e3b0` | Offline preflight used to demand a cache entry for wheel 0.47.0. Fresh-cache wheelhouse and pip-body inputs now yield JSON, without creating the install or cache root. A damaged copy is refused. |
+| 18 | `a950ff4e`, `deef4d8b` → `75e1e3b0` | Relative image and engine paths now refer to the caller rather than the checkout. A bare executable name resolves on PATH, including in the installer plan. |
+| 19 | `a950ff4e` → `75e1e3b0` | The Apptainer command for `--explain` previously included `--nv`. Both previews now omit it, hide CUDA and select CPU. The ordinary run command still includes it. |
+
+### Reproduce the integrated checks
+
+Use the [P1 commands and A13 image below](#p1-runtime-20261212) with the
+current checkout, not the older commit. Host Python is 3.11.10. For the
+activation script supply the existing locked build wheel, not a download.
+The scripts use temporary SQLite stores, processes, sockets and a disposable
+checkout. Their exit codes were all 0. Run at the checkout root:
+
+```bash
+PY=/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python
+WHEEL=/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-qualified-setup-1210/cache/archives/wheel-0.47.0-py3-none-any.whl
+export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 TMPDIR=/tmp/zpzeng
+rtk proxy env TMPDIR="$PWD" "$PY" -B scripts/validation/01_p1_checkpoint.py
+rtk proxy env CUDA_VISIBLE_DEVICES= ASTROLABE_RUNTIME_ACTIVE=1 "$PY" -B scripts/validation/02_p1_runtime.py
+rtk proxy "$PY" -B scripts/validation/03_p1_activation.py --wheel "$WHEEL"
+rtk proxy "$PY" -B scripts/validation/05_p1_repeats.py
+rtk proxy python3 scripts/validation/architecture_ratchet.py
+rtk proxy "$PY" -B scripts/validation/architecture_ratchet.py
+rtk proxy git diff --check 0e578479 HEAD
+```
+
+The integrated daemon run at `5fcbb86f` also checked leader exit 0, exit 7
+and timeout. None left a live descendant. At `9fce13e9`, preflight with just
+the build wheel still reported 3,747,150,730 bytes missing for
+`opendde-v2-deps` and 3,761,800,852 for `esmfold2-release-deps`.
+Neither is a complete offline installation. The host and container previews
+at `738277c8` both reported 51102 → repeat_001 and 51103 → repeat_002 under
+one new batch per invocation. To repeat from outside the checkout, create
+a temporary profile using the same A13 image and read-only dependencies:
+
+```bash
+ROOT="$PWD"
+OUT=$(rtk proxy mktemp -d /tmp/zpzeng/Astrolabe-wdg.XXXXXXXX)
+rtk proxy tee "$OUT/01_preview.json" >/dev/null <<'JSON'
+{"version": 1, "profiles": [{
+  "command": ["run"], "backend": "apptainer",
+  "engine": "/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer",
+  "image": "/xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif",
+  "python": "/alphafold3_venv/bin/python",
+  "binds": ["/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106:/deps:ro"],
+  "env": {"PYTHONPATH": "/deps", "PYTHONDONTWRITEBYTECODE": "1",
+          "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
+}]}
+JSON
+(
+  cd "$OUT" || exit 1
+  preview=(run --explain -t paper/rna_oligomer_4 repeats=2 out_dir=preview repeat_plan.output=null)
+  rtk proxy env -u PYTHONPATH ASTROLABE_PY="$PY" "$ROOT/scripts/astrolabe" "${preview[@]}"
+  rtk proxy env -u PYTHONPATH -u ASTROLABE_RUNTIME_ACTIVE ASTROLABE_PY="$PY" \
+    ASTROLABE_RUNTIME_CONFIG="$OUT/01_preview.json" JAX_COMPILATION_CACHE_DIR= \
+    "$ROOT/scripts/astrolabe" "${preview[@]}"
+)
+```
+
+The A13 `scoped_scores_cpu.py` command below was run at `ff13a212` with
+`--output $OUT/scoped-a13`. Receipt:
+`/tmp/zpzeng/Astrolabe-wdg.wMAXRMHO/scoped-a13/receipt.json`.
+Input `examples/input/9TP_cid.cif`, request `9tp-score-contract-cpu-17`:
+the measured mean was 83.85216735253756 before and after restoration.
+The >80 and >90 checks accepted and rejected respectively. The mixed-scope
+counterexamples in `mixed_scope_literal` are literal inputs, not predictions.
+
+### Acceptance scope
+
+| IDs | Status | Evidence and limits |
+|---|---|---|
+| A2, A5 | PASS | Cases 13–14 plus the coordinate receipt, availability, cache invalidation, snapshot and stage consumers. No backend output format change. |
+| B1, F1 | PASS | Branch, worktree, task, preset and consumer inventory at 0e578479. Reused existing Runtime, planner, daemon, Scores and installer owners. |
+| C1, C2, C3, C7, G5 | PASS | Cases 08–12, 15 and 19: local processes, shared filesystem on one host, sockets, output ordering, shutdown and explicit failure vs unknown. No replay, GPU admission or multi-host recovery claim. |
+| C6, D1, D2, D3, D6, D7 | PASS | Cases 09–12 and 15–19: CLI receipts, fail-fast planning, seed and directory identities, isolated setup and previews. Repeat dispatch used a CPU directory consumer, not a model. |
+| D5 profile and preflight | PASS | Cases 16–19, host → Apptainer → host controls, real A13 preview. No change to active installations. |
+| D5 clean installation | BLOCKED | Only the local build wheel was supplied. No fresh install, complete dependency cache, asset provisioning or inference was requested or qualified. |
+| F2, F3, F4, F6 | PASS | Local merge and branch lifecycle in Astrolabe-wdg, scoped diff checks, updated runtime, score, CLI and mental-model documentation. |
+| F5, G1, G2, G3, G4, G6 | PASS | Four isolated regression-first branches. The affected CPU cases and prior P1 controls passed. Both ratchets exited 0: 23 metrics, no regression or lower ceiling. Python 3.9 used a token fallback for utils/base.py; 3.11 completed the AST check. |
+| F5 extended suites | BLOCKED | Local rules prohibit unit and hash tests. The P1 release-suite and recovery-manifest limitations below still apply. |
+| A1, A3, A4, A6, B2–B5, C4, C5, D4, E1–E9 | N/A | No model capability, search policy, migration, compilation, performance, completion, scientific comparison or structure delivery change. |
+
 <a id="p1-runtime-20261212"></a>
 ## Astrolabe-73z: seven P1 fixes and CPU regressions (2026-12-12)
 

@@ -489,6 +489,13 @@ configuration boundary.
 
 Use affected-owner tests and real CPU boundary probes before broad checks. Decision changes require accepted/rejected history, CSV rows and RNG replay; evidence changes require clone/filter/merge and transformation provenance; resource changes require acquisition/cleanup faults and bounded scheduling. Native model, GPU, end-to-end and measured throughput claims need separate evidence and were not established in this change.
 
+The [repeat and startup regressions](architecture_convergence.md#p23-runtime-20261212)
+cover configuration-only as well as CLI overrides. `plan_repeat_runs` owns
+fresh Beam output isolation and rejects equal or nested destinations before
+dispatch. The installer publishes `ASTROLABE_DEFAULT_ENV=env_local` only in
+the layered-host runtime profile. Explicit environment choices override it.
+Apptainer treats both `run --explain` and `run --dry-run` as CPU previews.
+
 ## P0 failure and cleanup protocols
 
 - [Seven local P1 regressions](architecture_convergence.md#p1-runtime-20261212)
@@ -501,7 +508,15 @@ Use affected-owner tests and real CPU boundary probes before broad checks. Decis
   unrelated descriptor for the same file can cancel the process's POSIX
   locks. The packed store checks cached immutable roots against the current
   database before reusing a closure. A different owner may have pruned those
-  objects between two runs in the same process.
+  objects between two runs in the same process. Selective compaction records
+  which terminal references it kept in `attempt_pruned`. A later default
+  compaction follows those references and mandatory recovery roots, not
+  deleted history. An absent required object still fails recovery.
+- A daemon waits for active calls and output delivery before closing the
+  handler. The lifecycle receipt, not the log stream, establishes successful
+  drain. A close failure is not a clean stop. A validated queue-full refusal
+  carries the original request identity; a duplicate or damaged reply does
+  not prove that execution was refused.
 - DPLM and RAPiDock freeze each request once. A lost, malformed, mismatched or
   unmaterializable response after send is `RequestOutcomeUnknown`; neither a
   daemon restart nor a cache hit may bypass that fence. DPLM does not draw a

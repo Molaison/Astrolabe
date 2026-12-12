@@ -575,6 +575,18 @@ its status connection before the active request finishes. It waits up to the
 configured shutdown timeout for the child. Only an acknowledged drain and a
 matching, successful child exit count as a clean stop.
 
+Shutdown cancels queued requests in order, waits for active calls and their
+responses, then closes the handler. A close exception produces exit code 2
+from `daemon stop` and a `handler_close_error` in the JSON response. A log
+write failure does not interrupt that sequence. The stop response reports
+`telemetry_error_count` and `last_telemetry_error` separately.
+
+If `TMPDIR` would make the Unix socket path too long, the service can publish
+a private short directory in `/tmp` or `/dev/shm`. Run `daemon status` with
+the original temporary directory for automatic discovery. For a different
+environment or an older short directory, use the published directory explicitly.
+The CLI still checks ownership and the service identity before stopping it.
+
 A GPU exception under broker admission quarantines its worker and retains the
 lease fence until completion is positively established or the worker exits.
 The legacy path without a broker keeps its existing recoverable-error behavior;

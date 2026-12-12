@@ -142,6 +142,11 @@ pLDDT/PAE/PDE 在同一发布中同时有整体摘要和位点量时，默认优
 再加入当前发布声明的 scope；显式 missing/unsupported 也替换旧值。原生样本
 保留各自身份。跨 producer/request 的同名 sample 需要显式消歧。
 
+旧属性写入摘要或向量时，只在实际收到值的 scope 登记单位。不同对象的摘要和
+向量可以按任一顺序合并；同一 scope 内的真实单位冲突仍报错。
+`scaled_pae_min` 按当前对象解析链对，也只在该对象上读取对应值。
+例如合并 AB 和 ABC 后，ABC 的 C 链不要求 AB 也有 C；当前对象缺少显式要求的链仍报错。
+
 `read` 保留观测声明的状态。有限值不能把 `partial` 提升为 `present`，
 空值也不能把 `unsupported` 改为 `missing`。同一读取范围内的状态不一致时
 返回 `partial`。只有仍含完整、有限数值的 `present` 才能通过 `require()`，
