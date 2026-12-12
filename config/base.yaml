@@ -3,7 +3,7 @@
 # The only mutation count setting is stages.<stage>.mutation_num.
 
 defaults:
-- env: env
+- env: ${oc.env:ASTROLABE_DEFAULT_ENV,env}
 - components/evaluator
 - components/mutator
 - components/predocker

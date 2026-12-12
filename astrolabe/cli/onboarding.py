@@ -749,21 +749,14 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
     ):
         if bool(getattr(namespace, attribute, False)):
             values.append(flag)
+    # The software route starts the installer in the checkout.
     for flag, attribute in (
         ("--apptainer-bin", "apptainer_bin"),
         ("--sif", "sif"),
         ("--from-sif", "from_sif"),
         ("--container-build-cache", "container_build_cache"),
-        ("--container-python", "container_python"),
-        ("--profile", "site_name"),
         ("--fpocket-bin", "fpocket_bin"),
         ("--hmmer-bin-dir", "hmmer_bin_dir"),
-    ):
-        value = getattr(namespace, attribute, None)
-        if value:
-            values.extend([flag, str(value)])
-    # The software route starts the installer in the checkout.
-    for flag, attribute in (
         ("--download-cache", "download_cache"),
         ("--hf-source-cache", "hf_source_cache"),
         ("--opendde-v2-assets", "opendde_v2_assets"),
@@ -779,10 +772,14 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
         ("--rfd3-checkpoint", "rfd3_checkpoint"),
     ):
         if value := getattr(namespace, attribute, None):
-            # Preserve a venv's Python invocation path, including its symlink.
-            path = Path(os.path.expandvars(os.path.expanduser(value))).absolute()
-            values.extend([flag, str(path)])
+            value = os.path.expandvars(os.path.expanduser(value))
+            # Bare commands use PATH. Keep the invocation path of symlinks.
+            if attribute not in ("apptainer_bin", "fpocket_bin") or os.path.dirname(value):
+                value = str(Path(value).absolute())
+            values.extend([flag, value])
     for flag, attribute in (
+        ("--container-python", "container_python"),
+        ("--profile", "site_name"),
         ("--container-builder", "container_builder"),
         ("--runner-backend", "runner_backend"),
         ("--bootstrap-apptainer", "bootstrap_apptainer"),
