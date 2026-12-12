@@ -127,9 +127,9 @@ def _inventory(run: Path) -> tuple[dict[Path, _Stamp], list[str]]:
     return files, sorted(warnings)
 
 
-def _snapshot(path: Path, expected: _Stamp) -> str:
-    if expected.size > _MAX_BYTES:
-        raise ValueError("Report exceeds the read limit")
+def _read(path: Path, expected: _Stamp, limit: int = _MAX_BYTES) -> bytes:
+    if expected.size > limit:
+        raise ValueError(f"{path.name}: read budget exceeded; select fewer or smaller inputs")
     with _directory(path.parent) as parent:
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         with os.fdopen(fd, "rb") as stream:
@@ -138,19 +138,22 @@ def _snapshot(path: Path, expected: _Stamp) -> str:
             data = stream.read(expected.size + 1)
             if len(data) != expected.size or _regular(parent, path.name) != expected:
                 raise ValueError("Report changed during reading")
-    return data.decode("utf-8")
+    return data
 
 
-def _state(path: Path, stamp: _Stamp) -> str:
-    report = json.loads(_snapshot(path, stamp))
+def _state(path: Path, stamp: _Stamp) -> tuple[str, int]:
+    report = json.loads(_read(path, stamp).decode("utf-8"))
     state = report.get(_STATUS_FIELDS[path.name]) if isinstance(report, dict) else None
     if not isinstance(state, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", state):
         raise ValueError("Missing or invalid state")
-    return state
+    attempts = report.get("attempts") if path.name == "execution.json" else None
+    unknown = sum(isinstance(item, dict) and item.get("status") == "unknown"
+                  for item in attempts) if isinstance(attempts, list) else 0
+    return state, unknown
 
 
 def _history(path: Path, stamp: _Stamp) -> tuple[list[dict], list[str], bool]:
-    source = _snapshot(path, stamp)
+    source = _read(path, stamp).decode("utf-8")
     history = []
     warnings = set()
     complete = source.endswith(("\n", "\r"))
@@ -244,7 +247,9 @@ class RunCatalog:
                 raise ValueError(f"Input {index}: missing, inaccessible or unsafe directory") from exc
         if len(runs) > _MAX_RUNS:
             raise ValueError(f"More than {_MAX_RUNS} runs; provide a narrower root")
-        ordered = sorted(runs, key=lambda p: (str(p.parent), run_dir_sort_key(p)))
+        self._sources = {run: next(i for i, root in enumerate(self._roots, 1)
+                                   if run.is_relative_to(root)) for run in runs}
+        ordered = sorted(runs, key=lambda p: (self._sources[p], str(p.parent), run_dir_sort_key(p)))
         return {_token(run): run for run in ordered}
 
     def overview(self) -> list[dict]:
@@ -267,7 +272,10 @@ class RunCatalog:
             path = run / name
             if path in files:
                 try:
-                    states.add(self._state(path, files[path]))
+                    state, unknown = self._state(path, files[path])
+                    states.add(state)
+                    if unknown:
+                        warnings.append(f"execution.json: {unknown} attempt(s) with unknown outcome; do not retry blindly")
                 except (ValueError, OSError, RecursionError):
                     warnings.append(f"{name}: invalid, changing or oversized report")
         if not states:
@@ -307,6 +315,7 @@ class RunCatalog:
             warnings.append("Repeated steps: step-only structures cannot identify an assessment")
         summary = {
             "id": run_id, "name": run.name, "batch": run.parent.name,
+            "source": self._sources[run], "input": self._roots[self._sources[run] - 1].name,
             "status": status,
             "rows": len(history), "last_step": history[-1]["step"] if history else None,
             "updated": max((info.mtime / 1e9 for info in files.values()), default=None),
@@ -334,14 +343,8 @@ class RunCatalog:
         rows = [{**row, "structures": by_step.get(row["step"], [])} for row in history]
         return {**summary, "history": rows, "artifacts": artifacts}
 
-    def artifact(self, run_id: str, artifact_id: str) -> Path:
-        """Only resolve registered files that still have their published identity."""
+    def read_artifact(self, run_id: str, artifact_id: str, limit: int = _MAX_BYTES) -> tuple[str, bytes]:
+        """Pin directories and the original identity through the entire transfer."""
         with self._lock:
             path, registered = self._artifacts[run_id][artifact_id]
-            try:
-                with _directory(path.parent) as fd:
-                    if _regular(fd, path.name) == registered:
-                        return path
-            except (OSError, ValueError):
-                raise KeyError(artifact_id) from None
-            raise KeyError(artifact_id)
+        return path.name, _read(path, registered, limit)

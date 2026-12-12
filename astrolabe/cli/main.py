@@ -4523,6 +4523,9 @@ def _build_parser() -> argparse.ArgumentParser:
     from astrolabe.cli.onboarding import register_commands as register_onboarding_commands
     register_onboarding_commands(sub)
 
+    from astrolabe.cli.explore import register as register_explorer
+    register_explorer(sub)
+
     from astrolabe.cli.daemon_cli import register_commands as register_daemon_commands
     register_daemon_commands(sub)
 

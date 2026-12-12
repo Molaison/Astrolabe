@@ -9,16 +9,16 @@ _MAX_BYTES = 8 * 1024 * 1024
 _MAX_POINTS = 12_000
 
 
-def load_geometry(path: Path) -> dict:
+def load_geometry(name: str, data: bytes) -> dict:
     """Return first-model [x, y, z, chain, residue, atom] rows, including alternate sites.
 
     Count and total refer to the first model; truncated also flags omitted models.
-    Missing files raise OSError and unreadable geometry raises ValueError.
+    Accept only bytes read through the catalog, never reopen a supplied path.
     """
     from Bio.PDB import MMCIFParser, PDBParser
     from Bio.PDB.PDBExceptions import PDBConstructionException, PDBException
 
-    suffix = path.suffix.lower()
+    suffix = Path(name).suffix.lower()
     if suffix in {".cif", ".mmcif"}:
         file_format = "mmCIF"
         parser = MMCIFParser(QUIET=True)
@@ -27,10 +27,6 @@ def load_geometry(path: Path) -> dict:
         parser = PDBParser(PERMISSIVE=False, QUIET=True)
     else:
         raise ValueError("Expected a PDB or mmCIF coordinate file")
-    if not path.is_file():
-        raise FileNotFoundError(f"Coordinate file not found: {path.name}")
-    with path.open("rb") as stream:
-        data = stream.read(_MAX_BYTES + 1)
     if len(data) > _MAX_BYTES:
         raise ValueError(f"Coordinate file exceeds the {_MAX_BYTES} byte viewer limit")
 
