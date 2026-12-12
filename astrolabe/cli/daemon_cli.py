@@ -26,6 +26,7 @@ from astrolabe.runtime.model_daemon import (
     MAX_FRAME_BYTES,
     PROTOCOL,
     DaemonChildExited,
+    DaemonDisconnected,
     DaemonSpec,
     IdentityMismatch,
     ModelDaemonError,
@@ -276,7 +277,8 @@ def _child_exited_after_acknowledged_drain(owner: OwnedModelDaemon) -> bool:
     except (DaemonCliError, OSError):
         return False
     return (
-        record.lifecycle_status in _TERMINAL_LIFECYCLE_STATES
+        record.lifecycle_status == "exited"
+        and record.lifecycle_pid == owner.pid
         and record.lifecycle_exit_code == 0
     )
 
@@ -567,15 +569,22 @@ def serve_foreground(
         )
         while not stop_event.wait(poll_interval):
             try:
-                owner.status()
-            except DaemonChildExited as error:
-                drained = _child_exited_after_acknowledged_drain(owner)
-                _event(
-                    "service_stopped",
-                    reason="drained" if drained else "child_failed",
-                    detail=str(error),
-                )
-                return 0 if drained else 2
+                if owner.status().get("state") != "draining":
+                    continue
+            except (DaemonChildExited, DaemonDisconnected) as error:
+                detail = str(error)
+            else:
+                detail = "daemon is draining"
+            # External stop closes the listener before active requests finish.
+            # A lost status connection proves neither failure nor a clean drain.
+            exit_code = owner.wait_for_exit()
+            drained = exit_code == 0 and _child_exited_after_acknowledged_drain(owner)
+            _event(
+                "service_stopped",
+                reason="drained" if drained else "child_failed",
+                detail=detail,
+            )
+            return 0 if drained else 2
         return 0
     except (
         DaemonCliError,
