@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 
 from astrolabe.cli import cli_path_options as path_options
@@ -352,11 +351,20 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
     return command, env
 
 
-def _dispatch_runtime(root, argv):
+def _dispatch_runtime(root, argv, *, checkout_python=None):
     if _is_cached_host_setup(argv):
         return
     profile = runtime_profile(root, argv, os.environ)
     if profile is not None:
+        # A profile replaces the checkout interpreter, bypassing its entry check.
+        if checkout_python is not None and checkout_python != sys.executable:
+            import subprocess
+
+            result = subprocess.run([
+                checkout_python, "-c", "import sys; sys.exit(sys.version_info < (3, 11))"
+            ])
+            if result.returncode:
+                raise ValueError(f"Astrolabe requires Python 3.11 or newer: {checkout_python}")
         command, env = runtime_command(root, argv, profile)
         os.execvpe(command[0], command, env)
 
@@ -369,6 +377,10 @@ def main(argv=None):
     except (OSError, ValueError, KeyError) as error:
         print(f"astrolabe: runtime setup: {error}", file=sys.stderr)
         return 2
+    return _run_cli(argv)
+
+
+def _run_cli(argv):
     words = command_words(argv)
     if words[:1] == ["profile"]:
         # Offline diagnostics need only the standard library, including on a
@@ -389,34 +401,35 @@ def main(argv=None):
     return cli_main(argv)
 
 
+_CHECKOUT_ENTRY = """\
+import sys
+if sys.version_info < (3, 11):
+    print("astrolabe: runtime setup: Astrolabe requires Python 3.11 or newer:", sys.executable, file=sys.stderr)
+    sys.exit(2)
+sys.path.insert(0, sys.argv.pop(1))
+from astrolabe.cli.launcher import main
+raise SystemExit(main(sys.argv[1:]))
+"""
+
+
 def checkout_main(root, argv):
-    """Keep the existing checkout interpreter contract for other commands."""
+    """Select the checkout interpreter without collapsing virtualenv symlinks."""
     root = Path(root).resolve()
     try:
-        configured_python = os.getenv("ASTROLABE_PY")
-        from astrolabe.cli.dev_wrapper import resolve_default_astrolabe_python
+        python = os.getenv("ASTROLABE_PY")
+        if python is None and not _is_cached_host_setup(argv):
+            from astrolabe.cli.dev_wrapper import resolve_default_astrolabe_python
 
-        python = configured_python
+            python = resolve_default_astrolabe_python(root)
         if python is None:
-            python = (sys.executable if _is_cached_host_setup(argv)
-                      else resolve_default_astrolabe_python(root) or sys.executable)
+            python = sys.executable
         if not _is_executable_interpreter(python):
             raise ValueError(
                 "Astrolabe interpreter must be an executable absolute path: "
                 f"{python}"
             )
-        result = subprocess.run(
-            [
-                python,
-                "-c",
-                "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)",
-            ]
-        )
-        if result.returncode:
-            raise ValueError(f"Astrolabe requires Python 3.11 or newer: {python}")
-
-        _dispatch_runtime(root, argv)
-        env = os.environ.copy()
+        _dispatch_runtime(root, argv, checkout_python=python)
+        env = os.environ if python == sys.executable else os.environ.copy()
         for key in ("ASTROLABE_HOST_REPO_ROOT", "ASTROLABE_HOST_REPO_MAP_ROOT"):
             env.setdefault(key, str(root))
         env.setdefault("GH_HOST_REPO_ROOT", env["ASTROLABE_HOST_REPO_ROOT"])
@@ -424,8 +437,9 @@ def checkout_main(root, argv):
         cwd = Path.cwd()
         env["ASTROLABE_HOST_CWD"] = str(cwd)
         env["ASTROLABE_PATH_MOUNTS"] = json.dumps(_input_mounts(argv, cwd))
-        command = [python, "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); from astrolabe.cli.launcher import main; raise SystemExit(main(sys.argv[1:]))", str(root), *argv]
-        os.execvpe(python, command, env)
+        if python != sys.executable:
+            os.execvpe(python, [python, "-c", _CHECKOUT_ENTRY, str(root), *argv], env)
     except (OSError, ValueError, KeyError) as error:
         print(f"astrolabe: runtime setup: {error}", file=sys.stderr)
         return 2
+    return _run_cli(argv)
