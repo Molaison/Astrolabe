@@ -749,16 +749,19 @@ def main():
     scores.overall.publish("ca_distance_mean", "ABC", [float(np.mean(distances))], unit="angstrom", origin=origin)
     scores.per_residue.publish("nearest_partner_ca_distance", "ABC", [nearest_partner], unit="angstrom", axes=(axis,), origin=origin)
     scores.residue_pair.publish("ca_distance", "ABC", [distances], unit="angstrom", axes=(axis, axis), origin=origin)
-    original = scores.artifacts.samples[0]
+    original, = scores.artifacts.samples
+    if original.assembly != "ABC" or original.path != source or original.request_id != core.request_id:
+        raise RuntimeError("Expected the supplied ABC coordinates from this request")
+    coordinate_origin = ScoreOrigin(original.producer, original.request_id, "input coordinates")
     scores.residue_pair.native = (ScoreObservation(
         Metric("ca_distance", distances, "angstrom", (axis, axis)), "ABC", "assembly",
-        origin.producer, core.request_id, original.sample, origin.definition, original,
+        origin.producer, core.request_id, original.sample, origin.definition,
+        input_origins=(coordinate_origin,),
     ),)
     scores.validate()
 
     global_config.reset()
-    global_config.init_const("protomers", {})
-    global_config.init_const("out_dir", output)
+    global_config.build_runtime_context().runtime_resources.out_dir = output
     engine = LossEngine({"loss_terms": {"stored_bfactor": {"_type": "bfactor_mean"}}})
     engine.setup("stored_bfactor", None, None, acceptance_gate="stored_bfactor > 80")
     first = build_decision_score_context(eval_result=scores, loss_computer=engine, runtime_config={})
@@ -793,10 +796,14 @@ def main():
         raise RuntimeError("Round-trip changed the measured residue or residue-pair distances")
     if restored.artifacts.selected_predictions != scores.artifacts.selected_predictions:
         raise RuntimeError("Round-trip changed the original native selection")
-    native = restored.residue_pair.native[0]
+    native, = restored.residue_pair.native
+    recovered, = restored.artifacts.samples
     if (native.sample != original.sample or native.metric.unit != "angstrom"
-            or native.metric.axes != (axis, axis) or native.artifact is None
-            or native.artifact.path.read_bytes() != source.read_bytes()):
+            or native.metric.axes != (axis, axis) or native.producer != origin.producer
+            or native.input_origins != (coordinate_origin,) or native.artifact is not None
+            or recovered.sample != original.sample or recovered.producer != original.producer
+            or recovered.request_id != original.request_id or recovered.assembly != original.assembly
+            or recovered.path.read_bytes() != source.read_bytes()):
         raise RuntimeError("Round-trip changed native sample, axes, units or original coordinates")
 
     # Translate actual measurements into the design Measurement contract.

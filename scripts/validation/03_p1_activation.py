@@ -96,5 +96,5 @@ def verify(checkout):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="p1-activation-", dir="/tmp/zpzeng") as work:
+    with tempfile.TemporaryDirectory(prefix="p1-activation-") as work:
         verify(Path(work))
