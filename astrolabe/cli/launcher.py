@@ -54,6 +54,37 @@ def _is_cached_host_setup(argv):
     return False
 
 
+def host_runtime_profiles(python, env, *, layered=False):
+    """Command group published by native and layered-host setup."""
+    commands = ("run", "env", "doctor", "config", "refold", "design", "posthoc")
+    if layered:
+        commands += ("paper",)
+    return [
+        {"command": [name], "backend": "native", "python": str(python), "env": env}
+        for name in commands
+    ]
+
+
+def _checkout_host_defaults(profiles):
+    # Older checkouts have no ownership marker. Match the full generated group,
+    # not arbitrary native commands, before checking a possibly removed Python.
+    for entry in profiles:
+        if not isinstance(entry, dict) or entry.get("command") != ["run"]:
+            continue
+        python, env = entry.get("python"), entry.get("env")
+        if not isinstance(python, str) or not Path(python).is_absolute():
+            continue
+        if not isinstance(env, dict) or not all(key and isinstance(value, str) for key, value in env.items()):
+            continue
+        for layered, required in ((True, "PYTHONPATH"), (False, "GH_WEIGHT_AF3")):
+            if required not in env:
+                continue
+            defaults = host_runtime_profiles(python, env, layered=layered)
+            if all(profile in profiles for profile in defaults):
+                return defaults
+    return ()
+
+
 def runtime_profile(root, argv, env):
     if env.get("ASTROLABE_RUNTIME_ACTIVE") == "1":
         return None
@@ -70,9 +101,16 @@ def runtime_profile(root, argv, env):
     profiles = settings.get("profiles", [])
     if not isinstance(profiles, list):
         raise ValueError(f"{path}: profiles must be a list")
+    inactive = ()
+    if "ASTROLABE_RUNTIME_CONFIG" not in env and not path.is_symlink():
+        overlay = path.with_name("env_local.yaml")
+        if overlay.is_symlink() and overlay.resolve() == (root / "config/env_container.yaml").resolve():
+            inactive = _checkout_host_defaults(profiles)
     words = command_words(argv)
     run_profile = None
     for index, profile in enumerate(profiles):
+        if profile in inactive:
+            continue
         field = f"{path}: profiles[{index}]"
         _validate_runtime_profile(profile, field)
         prefix = profile["command"]
