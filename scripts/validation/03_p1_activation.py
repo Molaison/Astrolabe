@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -31,8 +32,8 @@ def isolated_checkout(work):
     return checkout
 
 
-def cli(entry, *args):
-    result = subprocess.run([entry, *args], capture_output=True, text=True, timeout=60)
+def cli(entry, *args, cwd=None):
+    result = subprocess.run([entry, *args], cwd=cwd, capture_output=True, text=True, timeout=60)
     if result.returncode:
         raise SystemExit(f"{entry} {args}: exit {result.returncode}: {result.stderr}")
     return result.stdout
@@ -65,7 +66,7 @@ def offline_preflight(entry, wheel, expect):
         expect(f"#17 {option} {build['pin']}", build.get("site_file"), str(payload))
         remaining = sum(row["bytes"] for row in plan["packages"].values() if row != build)
         expect(f"#17 {stage} missing bytes", plan["remaining_payload_bytes"], remaining)
-        expect(f"#17 {stage} no install or cache writes", root.exists() or cache.exists(), False)
+        expect(f"#17 {stage} wrote install or cache", root.exists() or cache.exists(), False)
     with archive.open("ab") as stream:
         stream.write(b"damaged")
     bad = subprocess.run([*setup, "--software", "opendde-v2", "--prepare-base", "opendde-v2-deps",
@@ -168,6 +169,15 @@ def verify(work, wheel):
     for flag, value in (("--apptainer-bin", "apptainer"), ("--fpocket-bin", "fpocket"),
                         ("--container-python", "python")):
         expect(f"command {flag}", plan[plan.index(flag) + 1], value)
+
+    plan = json.loads(cli(entry, *setup, "--sif", "output.sif", "--apptainer-bin", "python3",
+                          "--skip-submodules", "--skip-import-smoke", "--skip-doctor", "--no-nv",
+                          "--no-setup-host-envs", "--no-activate-checkout"))["argv"]
+    preview = cli(*plan, "--dry-run", cwd=checkout)
+    build = shlex.split(next(line for line in preview.splitlines() if "apptainer_build.py " in line))
+    expect("#18 installer SIF", build[build.index("--output") + 1], str(caller / "output.sif"))
+    engine = Path(build[build.index("--apptainer-bin") + 1])
+    expect("#18 installer PATH", engine.resolve(), Path(shutil.which("python3")).resolve())
 
     profile = {"command": ["run"], "engine": sys.executable, "image": str(image)}
     for flags in (["--dry-run"], ["--explain"], []):
