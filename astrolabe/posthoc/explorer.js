@@ -141,7 +141,6 @@
     }
     showWorkspace();
     selecting = true;
-    // Do not relabel the previous chart or coordinates while the new request is in flight.
     $("compare").value = comparison?.id || "";
     $("compare").disabled = true;
     const compareId = other ?? (same ? comparison?.id : "");

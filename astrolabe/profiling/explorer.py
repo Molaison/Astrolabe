@@ -114,8 +114,6 @@ def _match_thread_modules(summary, host, lanes):
         rows = lanes.pop(key, None)
         if not rows:
             return False
-        # Use the publisher's own window, overlap and error semantics. A
-        # running session can have observed spans but no final session end.
         observed = _span_stats(rows)
         for field in ("count", "errors", "total_inclusive_wall_ns", "p50_ns", "p95_ns", "max_ns", "by_hostname"):
             if module.get(field) != observed[field]:
@@ -143,8 +141,6 @@ def _timeline(trace, summary, result):
         if args.get("hostname") != host:
             skipped += 1
             continue
-        # Perfetto's pid/tid are synthetic and its origin may be on another
-        # host. Check the original identity and the publisher's ns -> us map.
         key = (args.get("original_pid"), args.get("original_tid"), event.get("name"))
         wall = args.get("wall_ts_ns")
         start_s = _scaled(wall - start, 1_000_000_000) if _ns(wall) else None

@@ -44,7 +44,6 @@ window.createStructureViewer = function createStructureViewer(canvas) {
         points.push({row, layer, color: colors[chains.get(chain) % colors.length]});
       }
     });
-    // One camera origin for both files; never register or recenter individual layers.
     const center = low.map((value, i) => (value + high[i]) / 2);
     extent = 0;
     for (const p of points) {

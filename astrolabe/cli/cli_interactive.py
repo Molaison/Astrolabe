@@ -762,7 +762,6 @@ def _compose_edit_backend(component: str, terms: dict, alias: str) -> None:
         conf = {}
     _print_edit_summary(f"{component} {alias}", conf)
     while True:
-        # Only explicit draft fields are candidates; model defaults belong to the backend.
         fields = [key for key in conf if key != "_type"]
         raw = _prompt_words(
             "edit> field (Tab) or key=value (:back to stop): ",
