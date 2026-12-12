@@ -94,7 +94,7 @@ def _cpu_proposal_daemon_handler(settings, handler, protocol):
         }
 
     return kernel_handler(
-        settings, load, torch_device="cpu",
+        settings, load,
         lifecycle={"backend": "mcmc_proposal", "resource": "cpu", "weights_loaded": False},
     )
 
