@@ -140,6 +140,16 @@ def _write_csv(path: Path, rows: list[dict[str, Any]], fieldnames: list[str]) ->
             writer.writerow(row)
 
 
+def _report_figure(figsize: tuple[int, int]):
+    """Render with Agg without switching the caller's pyplot backend."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    fig = Figure(figsize=figsize)
+    FigureCanvasAgg(fig)
+    return fig
+
+
 def _plot_step_trends(
     *,
     path: Path,
@@ -147,12 +157,8 @@ def _plot_step_trends(
     all_designs_rows: list[dict[str, Any]],
     representative_rows: list[dict[str, Any]],
 ) -> None:
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, axes = plt.subplots(len(trend_metrics), 1, figsize=(8, 3 * max(1, len(trend_metrics))))
+    fig = _report_figure((8, 3 * max(1, len(trend_metrics))))
+    axes = fig.subplots(len(trend_metrics), 1)
     if len(trend_metrics) == 1:
         axes = [axes]
 
@@ -175,7 +181,6 @@ def _plot_step_trends(
             ax.legend()
     fig.tight_layout()
     fig.savefig(path, dpi=150)
-    plt.close(fig)
 
 
 def _plot_success_rates(
@@ -184,12 +189,8 @@ def _plot_success_rates(
     all_designs_rows: list[dict[str, Any]],
     representative_rows: list[dict[str, Any]],
 ) -> None:
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(figsize=(8, 4))
+    fig = _report_figure((8, 4))
+    ax = fig.subplots()
     ax.plot(
         [row["step"] for row in all_designs_rows],
         [row["success_rate"] for row in all_designs_rows],
@@ -208,7 +209,6 @@ def _plot_success_rates(
     ax.legend()
     fig.tight_layout()
     fig.savefig(path, dpi=150)
-    plt.close(fig)
 
 
 def generate_posthoc_report(
