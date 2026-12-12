@@ -36,6 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+from astrolabe.cli.launcher import host_runtime_profiles
 from astrolabe.config.software_catalog import (
     IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE, af3_install_scope,
 )
@@ -4877,8 +4878,7 @@ def _publish_layered_host(root, bases, tools, specs, python, runtime_env, extra_
     runtime_env["PYTHONPATH"] = os.pathsep.join(inherited_sites)
     profile = {
         "version": 1,
-        "profiles": [{"command": command.split(), "backend": "native", "python": str(python), "env": runtime_env}
-                     for command in ("run", "env", "doctor", "config", "refold", "design", "posthoc", "paper")],
+        "profiles": host_runtime_profiles(python, runtime_env, layered=True),
     }
     if "alphafold3" in tools:
         profile["af3_install_scope"] = af3_install_scope()
@@ -5015,9 +5015,7 @@ def _install_native_protein(args: argparse.Namespace, selected: tuple[str, ...])
         profile = {
             "af3_install_scope": af3_install_scope(),
             "version": 1,
-            "profiles": [{"command": [command], "backend": "native", "python": str(python),
-                          "env": runtime_env}
-                         for command in ("run", "env", "doctor", "config", "refold", "design", "posthoc")],
+            "profiles": host_runtime_profiles(python, runtime_env),
         }
         if args.activate_checkout:
             config_env = REPO_ROOT / "config/env"
