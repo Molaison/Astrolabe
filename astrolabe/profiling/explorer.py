@@ -1,12 +1,13 @@
 """Bounded, offline view of the profiler's published summary and host trace."""
 
+from collections import defaultdict
 from contextlib import ExitStack
 from json import JSONDecodeError
 import os
 from pathlib import Path
 import stat
 
-from .report import _dict, _json, _ns
+from .report import _dict, _json, _ns, _span_stats
 
 
 _MAX_BYTES = 8 * 1024 * 1024
@@ -109,42 +110,86 @@ def _resources(summary, result):
         result["warnings"].append("coverage_pct describes CPU sampling; GPU sampling was disabled.")
 
 
+def _duration_ns(microseconds):
+    if _scaled(microseconds, 1) is None:
+        return None
+    duration = round(microseconds * 1000)
+    return duration if _scaled(duration, 1000) == microseconds else None
+
+
+def _match_thread_modules(summary, host, lanes):
+    """Match the entire local trace, including spans beyond the display limit."""
+    modules = summary.get("thread_modules")
+    if not isinstance(modules, list):
+        return False
+    for module in modules:
+        if not isinstance(module, dict):
+            return False
+        if module.get("hostname") != host:
+            continue
+        key = (module.get("pid"), module.get("tid"), module.get("name"))
+        if not all(isinstance(part, str) for part in key):
+            return False
+        rows = lanes.pop(key, None)
+        if not rows:
+            return False
+        # Use the publisher's own window, overlap and error semantics. A
+        # running session can have observed spans but no final session end.
+        observed = _span_stats(rows)
+        for field in ("count", "errors", "total_inclusive_wall_ns", "p50_ns", "p95_ns", "max_ns", "by_hostname"):
+            if module.get(field) != observed[field]:
+                return False
+    return not lanes
+
+
 def _timeline(trace, summary, result):
     events = trace.get("traceEvents")
     origin = trace.get("wall_time_origin_ns")
-    start = _dict(summary.get("full_run_window")).get("start_ns")
-    if not isinstance(events, list) or not _ns(origin) or not _ns(start):
+    host = summary["session"].get("hostname")
+    window = _dict(summary.get("full_run_window"))
+    start, end = window.get("start_ns"), window.get("end_ns")
+    if (not isinstance(events, list) or not _ns(origin) or not _ns(start)
+            or not isinstance(host, str) or not host):
         result["warnings"].append("trace.json: missing events or session time alignment.")
         return
-    offset = _scaled(origin - start, 1_000_000_000)
-    end = _dict(summary.get("full_run_window")).get("end_ns")
-    if offset is None or (_ns(end) and origin > end):
-        result["warnings"].append("trace.json: trace origin outside the session window.")
-        return
+    lanes = defaultdict(list)
+    spans = []
     skipped = 0
     for event in events:
         if not isinstance(event, dict) or event.get("ph") != "X" or event.get("cat") != "host.span":
             continue
-        if len(result["spans"]) == _MAX_SPANS:
-            result["warnings"].append(f"Showing the first {_MAX_SPANS} host spans.")
-            break
         args = _dict(event.get("args"))
-        if args.get("hostname") != summary["session"].get("hostname"):
+        if args.get("hostname") != host:
             skipped += 1
             continue
-        name = event.get("name")
-        # Perfetto ts/dur are microseconds, regardless of displayTimeUnit.
-        timestamp = _scaled(event.get("ts"), 1_000_000)
-        duration = _scaled(event.get("dur"), 1_000_000)
-        if not isinstance(name, str) or not name or timestamp is None or duration is None:
-            skipped += 1
-            continue
+        # Perfetto's pid/tid are synthetic and its origin may be on another
+        # host. Check the original identity and the publisher's ns -> us map.
+        key = (args.get("original_pid"), args.get("original_tid"), event.get("name"))
+        wall = args.get("wall_ts_ns")
+        start_s = _scaled(wall - start, 1_000_000_000) if _ns(wall) else None
+        timestamp = event.get("ts")
+        duration_ns = _duration_ns(event.get("dur"))
+        if (not all(isinstance(part, str) and part for part in key)
+                or start_s is None or (_ns(end) and wall > end)
+                or type(timestamp) not in (int, float) or timestamp != _scaled(wall - origin, 1000)
+                or duration_ns is None):
+            result["warnings"].append("trace.json: invalid span identity or time alignment; timeline omitted.")
+            return
         error = args.get("error")
-        status = "error" if error is True else "completed" if error is False else "unknown"
-        result["spans"].append(dict(name=name[:160], start_s=offset + timestamp,
-                                    duration_s=duration, status=status))
+        lanes[key].append(dict(hostname=host, ts_ns=wall, duration_ns=duration_ns, error=error))
+        if len(spans) < _MAX_SPANS:
+            status = "error" if error is True else "completed" if error is False else "unknown"
+            spans.append(dict(name=event["name"][:160], start_s=start_s,
+                              duration_s=duration_ns / 1_000_000_000, status=status))
     if skipped:
         result["warnings"].append(f"trace.json: skipped {skipped} invalid or other-host spans.")
+    truncated = sum(map(len, lanes.values())) > _MAX_SPANS
+    if not _match_thread_modules(summary, host, lanes):
+        result["warnings"].append("trace.json: cannot match spans to summary.json thread modules; timeline omitted.")
+        return
+    if truncated:
+        result["warnings"].append(f"Showing the first {_MAX_SPANS} host spans.")
+    result["spans"] = spans
 
 
 def read_profile(directory: Path) -> dict:
