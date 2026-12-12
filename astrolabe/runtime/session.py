@@ -19,7 +19,7 @@ import time
 from typing import Mapping, Sequence
 
 from .admission import ResourceBroker, ResourceClient
-from .process_lifetime import spawn_managed_process
+from .process_lifetime import managed_process_scope, spawn_managed_process
 
 
 def _visibility_tokens(visible):
@@ -385,13 +385,15 @@ def run_independent(commands: Sequence[IndependentCommand], *, max_trajectories:
                 )
                 children.add(child)
             try:
-                try:
-                    returncode = child.wait(timeout=timeout)
-                    state = ("outcome_unknown" if stop.is_set() else
-                             "completed" if returncode == 0 else "failed")
-                except subprocess.TimeoutExpired:
-                    state = "outcome_unknown"
-                    returncode = _terminate_group(child)
+                timed_out = False
+                with managed_process_scope(child, timeout=10, process_group=True):
+                    try:
+                        child.wait(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                returncode = child.returncode
+                state = ("outcome_unknown" if timed_out or stop.is_set() else
+                         "completed" if returncode == 0 else "failed")
             finally:
                 with lock:
                     children.discard(child)

@@ -1961,6 +1961,19 @@ class OwnedModelDaemon:
             timeout=self.request_timeout if self.request_timeout is not None else min(self.startup_timeout, 10.0),
         )
 
+    def wait_for_exit(self) -> int:
+        """Observe an owned child during an external drain without sending another stop."""
+        proc = self._proc
+        if proc is None:
+            raise ModelDaemonError("no owned daemon child to wait for")
+        try:
+            return proc.wait(timeout=self.shutdown_timeout)
+        except subprocess.TimeoutExpired as error:
+            raise ModelDaemonError(
+                f"{self.spec.backend} child {proc.pid} did not exit within "
+                f"{self.shutdown_timeout:g}s; drain outcome unknown"
+            ) from error
+
     def _stop_process(self, *, graceful: bool, drained: bool = False) -> None:
         with self._process_stop_lock:
             self._stop_process_locked(graceful=graceful, drained=drained)
@@ -1988,7 +2001,7 @@ class OwnedModelDaemon:
                 proc.wait(timeout=2.0)
             except subprocess.TimeoutExpired:
                 _signal_owned_group(proc, signal.SIGKILL)
-                proc.wait()
+                proc.wait(timeout=2.0)
         _signal_owned_group(proc, signal.SIGKILL)
         if self.temp_dir is not None:
             _atomic_json(

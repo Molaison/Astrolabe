@@ -1,5 +1,89 @@
 # Architecture convergence implementation ledger
 
+<a id="p1-runtime-20261212"></a>
+## Astrolabe-73z: seven P1 fixes and CPU regressions (2026-12-12)
+
+The baseline is local `main` at `622ce317`. Four isolated branches and the
+integration branch use the existing storage, service, process, score, launcher
+and repeat owners. Each row identifies the failing regression commit before
+the fix. All seven original failures were exercised on f102. No training,
+model dispatch, GPU or production job was part of this check.
+
+| Case | Regression → fix | Before | After on the same boundary |
+|---|---|---|---|
+| 01 | `4a0c04d4` → `b359aad8` | A second process acquired `BEGIN IMMEDIATE` while the first still owned a transaction. | Both data and journal block it until commit. A fresh Runtime reads the subsequent save. Missing, symlink and FIFO controls pass. |
+| 02 | `4a0c04d4` → `b359aad8` | Save through the original store after a different owner compacted it, then cold load raised `RecoveryDataUnavailable`. | The immutable root is checked in SQLite. An intact root is reused without rewriting. The pruned root and nested object survive cold reopening after resave. |
+| 03 | `e23459e3` → `90baa5dd` | External stop interrupted the active foreground request. Child exit was -15. | The same CPU child completed both requests and exited 0. Stop and foreground reported drained. Crash and stall retained `RequestOutcomeUnknown`. |
+| 04 | `e23459e3` → `90baa5dd` | A live descendant remained after successful and failed command leaders exited. | Neither case has a live descendant at publication. Leader codes 0 and 7 are retained. Timeout remains `outcome_unknown`. |
+| 05 | `474c0101` → `833a591a` | A finite partial sample passed `require()`. Unsupported became missing. | Both declarations survive and are refused. Zero passes. Nonfinite values, missing and mixed series and ambiguous sources are checked separately. |
+| 06 | `993328cb` → `83c5a09b` | A stale generated profile selected host Python after container activation. | Temporary checkout selects the Apptainer runner even after host Python removal. Explicit and custom profiles, reactivation and invalid JSON are checked. |
+| 07 | `c05f26eb` → `81cfa5d7` | The string `"17"` silently planned seeds 1 and 7. | String, number and mapping return CLI exit 2. The list `[17,18]` and `--seed 17` both plan 17 then 18. |
+
+### Reproduce the checks
+
+Run at the checkout root. The first four use the existing Python 3.11.10
+environment. Each script creates its own temporary inputs or uses preview
+only. The checkpoint check below uses the project filesystem as in the
+integrated run. The local SQLite control also passed under `/tmp/zpzeng`.
+
+```bash
+PY=/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python
+export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 TMPDIR=/tmp/zpzeng
+rtk proxy env TMPDIR="$PWD" "$PY" -B scripts/validation/01_p1_checkpoint.py
+rtk proxy env CUDA_VISIBLE_DEVICES= ASTROLABE_RUNTIME_ACTIVE=1 "$PY" -B scripts/validation/02_p1_runtime.py
+rtk proxy "$PY" -B scripts/validation/03_p1_activation.py
+rtk proxy "$PY" -B scripts/validation/05_p1_repeats.py
+rtk proxy env ASTROLABE_PY="$PY" ./scripts/astrolabe run --explain -t paper/rna_oligomer_4 --repeats 2 out_dir=preview '+repeat_plan.seeds=[17,18]'
+rtk proxy python3 scripts/validation/architecture_ratchet.py
+rtk proxy git diff --check 622ce317 HEAD
+```
+
+Run the last CLI preview with `'+repeat_plan.seeds="17"'` instead of the
+list to reproduce the rejected input. The checkout launcher was also invoked
+from outside the repository with `PYTHONPATH` unset.
+
+The existing coordinate acceptance script failed on both the baseline and
+the integration tree before reaching the new status check. It attributed CPU
+distances to the original structure producer and used the removed
+`global_config.init_const` API. `861c0ff1` records the input origin separately,
+checks the recovered original artifact and uses the runtime resource owner.
+The host Python lacks Gemmi. The full check used the existing A13 CPU image:
+
+```bash
+ROOT="$PWD"
+GH=/xcf26/zpzeng/.gh_container
+OUT=$(rtk proxy mktemp -d /tmp/zpzeng/astrolabe-73z.XXXXXXXX)
+rtk proxy "$GH/envs/_gh_apptainer/bin/apptainer" exec --cleanenv \
+  --bind /tmp/zpzeng:/tmp/zpzeng --bind "$ROOT:$ROOT:ro" \
+  --bind "$GH/envs/astrolabe-startup-deps-20261106:/deps:ro" \
+  --env "PYTHONPATH=$ROOT:/deps" --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 \
+  --env PYTHONDONTWRITEBYTECODE=1 --env CUDA_VISIBLE_DEVICES= \
+  "$GH/images/Astrolabe_a13_schema_runtime_20261118.sif" /alphafold3_venv/bin/python \
+  -B "$ROOT/scripts/validation/scoped_scores_cpu.py" --output "$OUT/scoped-a13"
+```
+
+Receipt: `/tmp/zpzeng/astrolabe-73z.laDTMdhU/scoped-a13/receipt.json`,
+produced on `801f6f91` with the script corrections committed as `861c0ff1`.
+Input `examples/input/9TP_cid.cif`, request `9tp-score-contract-cpu-17`.
+The stored B-factor mean was 83.85216735253756 before and after restoration.
+The original >80 and >90 gates respectively accepted and rejected. Literal
+confidence values used to exercise availability are not model predictions.
+
+### Acceptance scope
+
+| IDs | Status | Evidence and limits |
+|---|---|---|
+| A2, A5 | PASS | Case 05 and the coordinate receipt cover confidence reads, sample identity, unchanged cache reuse, snapshot, Loss and stage consumers. |
+| B1, F1 | PASS | Branch/worktree inventory, active Beads tasks, presets and call sites checked against `622ce317`. Reused owners above. No second scheduler or public command. |
+| C1, C2, C3, C7 | PASS | Cases 01–04 cover host processes, one CPU handler instance, real sockets, manifest supervision, locks and recovery. No claims about VRAM, model residency, cross-node locking or long GPU runs. |
+| C6, D1, D2, D3, D6, D7 | PASS | Cases 03–07 cover receipts, explicit seeds, launcher selection, preview diagnostics and isolated working directories. No changes to GPU mapping or automatic seed generation. |
+| D5 checkout activation | PASS | Case 06 exercises publication, runner selection, switch-back and explicit overrides without modifying the working installation. |
+| D5 clean-room installation | BLOCKED | A new host environment, model assets and an Apptainer installation are outside the authorized checkout-switch regression. No fresh installation is qualified. |
+| F2, F3, F4, F6 | PASS | Local integration record in Astrolabe-73z, scoped diffs and `git diff --check`. CLI, score, runtime and architecture docs updated. |
+| F5, G1, G2, G3, G4, G5, G6 | PASS | Direct regressions above, local CPU only, no replay of unknown requests. Architecture ratchet exited 0 with no regressions. |
+| F5 extended suites | BLOCKED | Local rules prohibit unit and hash tests. No pytest release/execution suite or `verify_runtime_recovery.py --self-test` was run. The baseline coverage manifest also names the retired `astrolabe/model_execution.py`; the current module is under `astrolabe/runtime/`. No coverage records were rewritten. |
+| A1, A3, A4, A6, B2–B5, C4, C5, D4, E1–E9 | N/A | No new backend, search policy, migration, model input, compilation, completion, benchmark, scientific run, structure delivery or scientific comparison. |
+
 ## Native model throughput, optional PyRosetta and cached setup (2026-12-10)
 
 Local baseline: `463d8cfe`. Compare the **same** model, input, weights, precision,

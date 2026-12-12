@@ -1466,9 +1466,23 @@ class DataStore:
         queue = deque(references)
         seen: set[Blob] = set()
         pending: dict[Blob, tuple[bytes, Codec[Any], Any, tuple[Blob, ...]]] = {}
+        unconfirmed: list[Blob] = []
         checked = served = unsupported = 0
 
-        while queue:
+        while queue or unconfirmed:
+            if not queue:
+                # Another owner can prune objects without replacing the database.
+                # Compaction retains complete closures, so a surviving immutable
+                # root still proves its subtree. Revisit only missing roots.
+                committed = checkpoint_blobs.existing(self._checkpoint_db, unconfirmed)
+                served += len(committed)
+                for reference in unconfirmed:
+                    if reference not in committed:
+                        del self._checkpoint_members[reference]
+                        seen.remove(reference)
+                        queue.append(reference)
+                unconfirmed.clear()
+                continue
             reference = queue.popleft()
             if reference in seen:
                 continue
@@ -1491,7 +1505,7 @@ class DataStore:
             if proof is not None:
                 checked += 1
                 if codec is proof.codec and compatibility == proof.compatibility:
-                    served += 1
+                    unconfirmed.append(reference)
                     self._checkpoint_members.move_to_end(reference)
                     if not proof.complete_closure:
                         queue.extend(proof.children)

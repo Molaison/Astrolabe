@@ -570,6 +570,11 @@ response alone does not establish exit; the configured shutdown timeout permits
 framework teardown before TERM/KILL escalation. Exit status and escalation remain
 distinct lifecycle evidence.
 
+During an external `astrolabe daemon stop`, the foreground service can lose
+its status connection before the active request finishes. It waits up to the
+configured shutdown timeout for the child. Only an acknowledged drain and a
+matching, successful child exit count as a clean stop.
+
 A GPU exception under broker admission quarantines its worker and retains the
 lease fence until completion is positively established or the worker exits.
 The legacy path without a broker keeps its existing recoverable-error behavior;

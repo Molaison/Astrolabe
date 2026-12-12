@@ -101,7 +101,9 @@ worker assignment does not establish numerical equivalence.
 
 `--seed auto` samples a distinct seed per repeat for this invocation.
 `--seed 17` uses 17, 18 and so on in repeat order. Omit `--seed` to keep the
-configured seed policy. Add `--dry-run` to see the assignments and composed
+configured seed policy. To specify seeds individually for two repeats, use
+`repeat_plan: {seeds: [17, 18]}` in YAML. The planner requires a list, not a
+scalar or a string such as `"17"`. Add `--dry-run` to see the assignments and composed
 config before launching. An automatic seed preview draws its own sample.
 The command prints the seeds used for execution. Standard runs keep their
 own `config.yaml` and `provenance.json` with the effective seed and repeat
@@ -318,6 +320,12 @@ writes checkout configuration by default. Use `--no-activate-checkout` to
 leave the checkout alone. Use `--skip-submodules` only when the selected
 sources are already prepared. `--skip-import-smoke` omits import checks;
 neither installation nor an import check runs GPU inference.
+
+When you switch a checkout from native or layered-host to Apptainer, the
+launcher keeps the local JSON but skips the complete installer-generated
+host command group. Other custom commands still apply. An explicit
+`ASTROLABE_RUNTIME_CONFIG` takes precedence. Reactivating the host restores
+host command selection.
 
 ### Independent native roots for AF3, ESMFold2.1 Full and OpenDDE v2
 

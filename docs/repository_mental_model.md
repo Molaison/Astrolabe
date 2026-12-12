@@ -470,6 +470,11 @@ configuration boundary.
 - `RuntimeContext()` captures the active store; `reset()` replaces the facade's store without retargeting existing contexts. Use init/update/set methods, not registered public module assignments. This does not isolate native backend globals or make legacy concurrent runs safe.
 - A frozen Input can contain mutable lists. Snapshotting at dispatch isolates caller inputs while preserving backend-expected types; it does not alter native inference or sample selection.
 - Scores numerical/native values retain their existing shallow sharing semantics. Evidence has explicit clone/filter/merge rules. Equal metric names do not prove cross-backend scientific equivalence.
+- `Confidence.read` uses each selected observation's status. A finite value does not
+  upgrade a declared `partial` sample. Mixed statuses are partial, and only a
+  complete `present` result passes `require()`.
+- `design.repeats.plan_repeat_runs` consumes `repeat_plan.seeds` as a resolved
+  list, never as characters or mapping keys. CLI `--seed` still takes precedence.
 - Unaligned candidate groups remain evidence, not a new selection policy. Input seeds are observed values, not proof of backend RNG consumption or exact sample identity.
 - Attempt identity, accepted revision and assessment identity differ. Same-step stage reassessment creates another observation without another accepted mutation. Rejected attempts and initial reference rejection must remain visible.
 - Execution-stage observation does not enter backend runtime dictionaries. Native completion, observational failure and scientific acceptance are different statuses.
@@ -486,6 +491,17 @@ Use affected-owner tests and real CPU boundary probes before broad checks. Decis
 
 ## P0 failure and cleanup protocols
 
+- [Seven local P1 regressions](architecture_convergence.md#p1-runtime-20261212)
+  cover the following ownership boundaries. A checkout activated for Apptainer
+  ignores the installer's complete native command group, not an explicitly
+  selected runtime profile. A foreground daemon waits for an external drain
+  to finish. Disconnection alone is not an exit receipt. The independent
+  command supervisor cleans up the owned process group before publication.
+- Only SQLite opens live checkpoint and journal files for I/O. Closing an
+  unrelated descriptor for the same file can cancel the process's POSIX
+  locks. The packed store checks cached immutable roots against the current
+  database before reusing a closure. A different owner may have pruned those
+  objects between two runs in the same process.
 - DPLM and RAPiDock freeze each request once. A lost, malformed, mismatched or
   unmaterializable response after send is `RequestOutcomeUnknown`; neither a
   daemon restart nor a cache hit may bypass that fence. DPLM does not draw a

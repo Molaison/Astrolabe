@@ -32,6 +32,67 @@ from astrolabe.losses.base import LossEngine
 from astrolabe.design.stage_transition import snapshot_standard_scores
 
 
+def sample_confidence_counterexamples():
+    """Read literal publications through the public API, without model data."""
+    from astrolabe.evaluators.contract import SampleKey
+
+    scores = Scores(names=["A"])
+    sample = SampleKey("literal", 17)
+    value = np.array(0.0)
+    publications = (
+        ("first", "r1", sample, "partial", 0.8),
+        ("first", "r2", sample, "unsupported", None),
+        ("second", "r1", sample, "present", value),
+        ("first", "r1", SampleKey("other", 17), "missing", None),
+    )
+    for producer, request, key, status, number in publications:
+        scores.publish_observation("overall", ScoreObservation(
+            Metric("ptm", number, "fraction", definition="literal input"), "A", "assembly",
+            producer=producer, request_id=request, sample=key, producer_kind="evaluator",
+            candidate_id="literal", availability=status,
+        ))
+
+    for qualifier in ({"producer": "first"}, {"request_id": "r1"}):
+        try:
+            scores.confidence.read("ptm", "A", sample=sample, **qualifier)
+        except ValueError:
+            continue
+        raise RuntimeError(f"Ambiguous sample accepted with {qualifier}")
+
+    receipt = {}
+    failures = []
+
+    def check(label, result, expected):
+        try:
+            records = result.require()
+        except ValueError:
+            accepted = False
+        else:
+            if not records or records != result.observations:
+                raise RuntimeError(f"{label}: require() changed the observations")
+            accepted = True
+        receipt[label] = f"{result.status}, accepted={accepted}"
+        if result.status != expected or accepted != (expected == "present"):
+            failures.append(f"{label}: {receipt[label]}")
+
+    for producer, request, key, status, number in publications:
+        address = dict(producer=producer, request_id=request, sample=key)
+        stored = scores.lookup("ptm", subject="A", **address)
+        result = scores.confidence.read("ptm", "A", **address)
+        if stored.status != status or stored.metric.values != number or result.observations != (stored,):
+            raise RuntimeError(f"Wrong sample publication for {address}")
+        check(status, result, status)
+
+    value[...] = np.nan
+    check("nonfinite", scores.confidence.read("ptm", "A", sample=sample, producer="second"), "partial")
+    for values, expected in (([0.8, 0.0], "present"), ([0.8, None], "partial"), ([None, None], "missing")):
+        scores.overall.publish("ptm", "A", values, unit="fraction")
+        check(f"series-{expected}", scores.confidence.read("ptm", "A"), expected)
+    if failures:
+        raise RuntimeError("; ".join(failures))
+    return receipt
+
+
 def review_counterexamples(output, archive, source, positions):
     """Execute the reviewer's literal API inputs through real score consumers.
 
@@ -688,16 +749,19 @@ def main():
     scores.overall.publish("ca_distance_mean", "ABC", [float(np.mean(distances))], unit="angstrom", origin=origin)
     scores.per_residue.publish("nearest_partner_ca_distance", "ABC", [nearest_partner], unit="angstrom", axes=(axis,), origin=origin)
     scores.residue_pair.publish("ca_distance", "ABC", [distances], unit="angstrom", axes=(axis, axis), origin=origin)
-    original = scores.artifacts.samples[0]
+    original, = scores.artifacts.samples
+    if original.assembly != "ABC" or original.path != source or original.request_id != core.request_id:
+        raise RuntimeError("Expected the supplied ABC coordinates from this request")
+    coordinate_origin = ScoreOrigin(original.producer, original.request_id, "input coordinates")
     scores.residue_pair.native = (ScoreObservation(
         Metric("ca_distance", distances, "angstrom", (axis, axis)), "ABC", "assembly",
-        origin.producer, core.request_id, original.sample, origin.definition, original,
+        origin.producer, core.request_id, original.sample, origin.definition,
+        input_origins=(coordinate_origin,),
     ),)
     scores.validate()
 
     global_config.reset()
-    global_config.init_const("protomers", {})
-    global_config.init_const("out_dir", output)
+    global_config.build_runtime_context().runtime_resources.out_dir = output
     engine = LossEngine({"loss_terms": {"stored_bfactor": {"_type": "bfactor_mean"}}})
     engine.setup("stored_bfactor", None, None, acceptance_gate="stored_bfactor > 80")
     first = build_decision_score_context(eval_result=scores, loss_computer=engine, runtime_config={})
@@ -732,10 +796,14 @@ def main():
         raise RuntimeError("Round-trip changed the measured residue or residue-pair distances")
     if restored.artifacts.selected_predictions != scores.artifacts.selected_predictions:
         raise RuntimeError("Round-trip changed the original native selection")
-    native = restored.residue_pair.native[0]
+    native, = restored.residue_pair.native
+    recovered, = restored.artifacts.samples
     if (native.sample != original.sample or native.metric.unit != "angstrom"
-            or native.metric.axes != (axis, axis) or native.artifact is None
-            or native.artifact.path.read_bytes() != source.read_bytes()):
+            or native.metric.axes != (axis, axis) or native.producer != origin.producer
+            or native.input_origins != (coordinate_origin,) or native.artifact is not None
+            or recovered.sample != original.sample or recovered.producer != original.producer
+            or recovered.request_id != original.request_id or recovered.assembly != original.assembly
+            or recovered.path.read_bytes() != source.read_bytes()):
         raise RuntimeError("Round-trip changed native sample, axes, units or original coordinates")
 
     # Translate actual measurements into the design Measurement contract.
@@ -800,6 +868,7 @@ def main():
         "measured_zero_self_distance": float(distances[0, 0]), "zero_confidence_literal": zero, "missing_iptm_error": missing_error,
         "changed_confidence_literal": changed, "changed_metric_cache": changed_cache, "wrong_scope_error": scope_error,
         "unsupported_pae": literal.confidence.read("pae", "literal-input").status,
+        "sample_confidence_literal": sample_confidence_counterexamples(),
         "measurement_count": len(evidence.measurements), "native_request_sample_mapping": "retained; no fabricated design Sample",
         "preserve_paths": "original native sample and delivery retained",
         "artifacts": {"snapshot": str(output / "store"), "restored": str(output / "restored"), "stage": str(output / "stage")},
