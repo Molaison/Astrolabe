@@ -93,6 +93,69 @@ def sample_confidence_counterexamples():
     return receipt
 
 
+def mixed_scope_counterexamples():
+    """Read literal chain summaries and mixed-scope publications through Loss."""
+    from astrolabe.losses.confidence import pae_min, plddt, scaled_pae_min
+
+    receipt = {}
+    failures = []
+
+    def observe(label, inputs, loss, expected, *selectors):
+        try:
+            values = loss(Scores.merge(inputs), *selectors)
+        except ValueError as error:
+            failures.append(f"{label}: {error}")
+            return
+        if values != expected:
+            failures.append(f"{label}: expected {expected}, got {values}")
+        receipt[label] = values
+
+    matrix = np.array([[0., 2., 14.], [4., 0., 5.], [12., 7., 0.]])
+
+    def pairs(name):
+        block = matrix[:len(name), :len(name)]
+        return Scores([name], chain_pair_scores={name: {"chain_pair_pae_min": [block]}})
+
+    ab, abc = pairs("AB"), pairs("ABC")
+    observe("AB", [ab], scaled_pae_min, {"AB": 0.8}, "A", "others")
+    observe("ABC", [abc], scaled_pae_min, {"ABC": 0.4}, "A", "others")
+    observe("raw_group", [abc], pae_min, {"ABC": 7.0}, "A", "others")
+    observe("copies", [pairs("AAB")], scaled_pae_min, {"AAB": 0.5}, "protomer:A", "C")
+    for order in ([ab, abc], [abc, ab]):
+        label = "+".join(item.names[0] for item in order)
+        observe(label, order, scaled_pae_min, {"AB": 0.8, "ABC": 0.4}, "A", "others")
+    try:
+        scaled_pae_min(Scores.merge([abc, ab]), "A", "C")
+    except ValueError as error:
+        receipt["missing_chain"] = str(error)
+    else:
+        raise RuntimeError("AB accepted an explicitly required chain C")
+
+    percent = Scores(["A"])
+    percent.per_residue.publish("plddt", "A", [np.full(2, 80.)], unit="percent", axes=(Axis("unmapped_position"),))
+    summary = Scores(["B"])
+    summary.overall.publish("plddt", "B", [0.6], unit="fraction")
+    legacy = Scores(["B"], plddt={"B": [0.6]})
+    vector = Scores(["B"], plddt={"B": [np.full(2, 0.6)]})
+    overall = Scores(["A"])
+    overall.overall.publish("plddt", "A", [80.], unit="percent")
+    for label, a, b in (("canonical", percent, summary), ("legacy_summary", percent, legacy),
+                        ("legacy_vector", overall, vector)):
+        observe(label + "_AB", [a, b], plddt, {"A": 0.8, "B": 0.6})
+        observe(label + "_BA", [b, a], plddt, {"A": 0.8, "B": 0.6})
+    for label, order in (("conflict_AB", [percent, vector]), ("conflict_BA", [vector, percent])):
+        try:
+            Scores.merge(order)
+        except ValueError as error:
+            receipt[label] = str(error)
+        else:
+            raise RuntimeError(f"{label}: accepted conflicting per-residue pLDDT units")
+
+    if failures:
+        raise RuntimeError("; ".join(failures))
+    return receipt
+
+
 def review_counterexamples(output, archive, source, positions):
     """Execute the reviewer's literal API inputs through real score consumers.
 
@@ -869,6 +932,7 @@ def main():
         "changed_confidence_literal": changed, "changed_metric_cache": changed_cache, "wrong_scope_error": scope_error,
         "unsupported_pae": literal.confidence.read("pae", "literal-input").status,
         "sample_confidence_literal": sample_confidence_counterexamples(),
+        "mixed_scope_literal": mixed_scope_counterexamples(),
         "measurement_count": len(evidence.measurements), "native_request_sample_mapping": "retained; no fabricated design Sample",
         "preserve_paths": "original native sample and delivery retained",
         "artifacts": {"snapshot": str(output / "store"), "restored": str(output / "restored"), "stage": str(output / "stage")},
