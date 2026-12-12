@@ -35,6 +35,9 @@ from astrolabe.runtime.process_lifetime import ManagedProcess, spawn_managed_pro
 
 PROTOCOL = "astrolabe-model-daemon/1"
 MAX_FRAME_BYTES = 8 * 1024 * 1024
+DAEMON_DIRECTORY_PREFIX = "astrolabe-model-daemon-"
+DAEMON_FALLBACK_ROOTS = (Path("/tmp"), Path("/dev/shm"))
+DAEMON_SHORT_PREFIX = "ad-"
 _MAX_SOCKET_PATH_BYTES = 100
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -48,6 +51,10 @@ class DaemonStartupError(ModelDaemonError):
 
 
 class DaemonChildExited(ModelDaemonError):
+    pass
+
+
+class _HandlerCloseError(ModelDaemonError):
     pass
 
 
@@ -523,13 +530,21 @@ def _peer_uid(connection: socket.socket) -> int:
     return int(uid)
 
 
+def daemon_directory_locations() -> tuple[tuple[Path, str], ...]:
+    """Scope discovery in shared fallback roots to the caller's temporary directory."""
+    root = Path(tempfile.gettempdir()).resolve()
+    info = root.stat()
+    prefix = f"{DAEMON_SHORT_PREFIX}{info.st_dev:x}-{info.st_ino:x}-"
+    return ((root, DAEMON_DIRECTORY_PREFIX), *((base, prefix) for base in DAEMON_FALLBACK_ROOTS))
+
+
 def _allocate_owned_socket_path() -> Path:
     failures = []
-    for parent, prefix in ((None, "astrolabe-model-daemon-"), ("/tmp", "ad-"), ("/dev/shm", "ad-")):
+    for parent, prefix in daemon_directory_locations():
         try:
             directory = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
         except OSError as error:
-            failures.append(f"{parent or 'tempfile default'}: {error}")
+            failures.append(f"{parent}: {error}")
             continue
         try:
             endpoint = directory.resolve(strict=True) / "model.sock"
@@ -585,7 +600,7 @@ def _event(event: str, **fields: Any) -> None:
 
 
 def _output_event(server, event: str, **fields: Any) -> None:
-    """Output telemetry is diagnostic; it must not own response delivery."""
+    """Telemetry must not own response delivery or shutdown."""
     try:
         _event(event, **fields)
     except Exception as error:
@@ -633,7 +648,6 @@ class _Server:
         self.unknown = 0
         self.telemetry_errors = 0
         self.last_telemetry_error = None
-        self.handler_closed = False
         self.handler_close_error = None
         concurrency = getattr(handler, "max_concurrency", 1)
         if type(concurrency) is not int or concurrency < 1:
@@ -833,8 +847,8 @@ class _Server:
                 request_id = item["request_id"]
                 generation = item["generation"]
                 cancelled = bool(item.get("cancelled"))
-                _event("inference_start", backend=self.backend, request_id=request_id,
-                       generation=generation, cancelled=cancelled)
+                _output_event(self, "inference_start", backend=self.backend, request_id=request_id,
+                              generation=generation, cancelled=cancelled)
                 if cancelled:
                     response = {
                         "type": "error",
@@ -990,7 +1004,7 @@ class _Server:
             self.peak_connections = max(self.peak_connections, len(self.connections))
         request_id: str | None = None
         generation: str | None = None
-        admitted_item: dict[str, Any] | None = None
+        rejected_receipt: dict[str, Any] | None = None
         try:
             _check_child_parent(self.parent_pid)
             if _peer_uid(connection) != os.getuid():
@@ -1061,27 +1075,33 @@ class _Server:
                 raise ProtocolError("seed must be an integer")
             if client_sequence is not None and (type(client_sequence) is not int or client_sequence < 0):
                 raise ProtocolError("client_sequence must be a nonnegative integer")
-            item = {
-                "request_id": request_id,
-                "generation": generation,
-                "payload": payload,
+            queue_receipt = {
                 "evaluation_request_id": evaluation_request_id,
                 "seed": seed,
                 "input_identity": input_identity,
                 "client_sequence": client_sequence,
-                "device": request.get("device"),
+                "device": device,
+            }
+            item = {
+                **queue_receipt,
+                "request_id": request_id,
+                "generation": generation,
+                "payload": payload,
                 "done": threading.Event(),
                 "retain_terminal": request.get("retain_terminal") is True,
                 "connection": connection,
             }
             with self.admission:
-                if self.stopping:
-                    raise ProtocolError("daemon is stopping")
                 if request_id in self.seen_request_ids:
                     raise DuplicateDaemonRequest(
                         "request identity was already admitted; refusing replay"
                     )
+                # Only a validated, never-admitted request can get a known rejection.
+                if self.stopping:
+                    rejected_receipt = queue_receipt
+                    raise ProtocolError("daemon is stopping")
                 if not self.inflight_slots.acquire(blocking=False):
+                    rejected_receipt = queue_receipt
                     raise ModelDaemonError("daemon pending queue is full (including output)")
                 admitted = True
                 self.inflight += 1
@@ -1089,6 +1109,7 @@ class _Server:
                 try:
                     self.tasks.put_nowait(item)
                 except queue.Full as error:
+                    rejected_receipt = queue_receipt
                     raise ModelDaemonError("daemon pending queue is full") from error
                 self.seen_request_ids.add(request_id)
                 self.requests += 1
@@ -1106,6 +1127,8 @@ class _Server:
                         "type": "error",
                         "code": ("duplicate_request" if isinstance(error, DuplicateDaemonRequest)
                                  else "protocol_error"),
+                        **({"request_status": "failed", **rejected_receipt}
+                           if rejected_receipt is not None else {}),
                         "request_id": request_id,
                         "generation": generation,
                         "identity": self.identity,
@@ -1129,7 +1152,7 @@ class _Server:
             self.connection_slots.release()
 
     def _drain(self, connection: socket.socket, request_id: str, generation: str) -> None:
-        with self.admission:
+        with self.available:
             self.stopping = True
             # Incomplete input has no admitted scientific request to drain.
             # Wake those readers so they cannot delay connection pool exit.
@@ -1139,27 +1162,14 @@ class _Server:
                         pending.shutdown(socket.SHUT_RDWR)
                     except OSError:
                         pass
-        # Requests already running finish normally; admitted but not yet started
-        # are converted to ordered cancellation receipts, never executed.
-        with self.available:
+            # Fence admission and mark queued requests before the next dequeue.
             with self.tasks.mutex:
                 for pending in self.tasks.queue:
                     if not pending.get("stop"):
                         pending["cancelled"] = True
             self.available.notify_all()
-        with self.admission:
-            close_handler = (
-                getattr(self.handler, "close", None) if not self.handler_closed else None
-            )
-            self.handler_closed = True
-        if callable(close_handler):
-            try:
-                close_handler()
-            except Exception as error:
-                self.handler_close_error = f"{type(error).__name__}: {error}"
-                print(traceback.format_exc(), file=sys.stderr, flush=True)
-        _event("shutdown_received", backend=self.backend, request_id=request_id,
-               generation=generation)
+        _output_event(self, "shutdown_received", backend=self.backend, request_id=request_id,
+                      generation=generation)
         # Only one caller may enqueue sentinels. A repeated stop must not leave
         # an unconsumed sentinel behind after the workers have already exited.
         with self.drain_lock:
@@ -1178,7 +1188,6 @@ class _Server:
                 with self.available:
                     while self.inflight:
                         self.available.wait()
-                with self.available:
                     for _ in self.workers:
                         self.tasks.put_nowait({"stop": True, "done": threading.Event()})
                     self.available.notify_all()
@@ -1187,6 +1196,12 @@ class _Server:
                 self.completed_responses.join()
                 self.completed_responses.put(None)
                 self.output_worker.join()
+                try:
+                    close_handler = getattr(self.handler, "close", None)
+                    if callable(close_handler):
+                        close_handler()
+                except Exception as error:
+                    self.handler_close_error = f"{type(error).__name__}: {error}"
                 self.workers_stopped = True
             with self.admission:
                 completed, failed, cancelled, unknown = self.completed, self.failed, self.cancelled, self.unknown
@@ -1203,12 +1218,14 @@ class _Server:
                         "backend": self.backend,
                         "pid": os.getpid(),
                         "result": {
-                            "drained": True,
+                            "drained": self.handler_close_error is None,
                             "completed_count": completed,
                             "failed_count": failed,
                             "cancelled_count": cancelled,
                             "unknown_count": unknown,
                             "handler_close_error": self.handler_close_error,
+                            "telemetry_error_count": self.telemetry_errors,
+                            "last_telemetry_error": self.last_telemetry_error,
                         },
                     },
                     self.max_frame_bytes,
@@ -1287,7 +1304,10 @@ class _Server:
                 self.socket_path.unlink()
             except FileNotFoundError:
                 pass
-        _event("service_stopped", backend=self.backend, identity=self.identity)
+        _output_event(self, "service_stopped", backend=self.backend, identity=self.identity,
+                      handler_close_error=self.handler_close_error)
+        if self.handler_close_error:
+            raise _HandlerCloseError(self.handler_close_error)
 
 
 def _set_parent_death_signal(parent_pid: int | None) -> None:
@@ -1871,6 +1891,7 @@ class OwnedModelDaemon:
                                     ("seed", response.get("seed")),
                                     ("runtime_request_id", response.get("runtime_request_id")),
                                     ("runtime_generation", response.get("runtime_generation")),
+                                    ("device", response.get("device")),
                                     ("client_sequence", response.get("client_sequence"))):
                     if value is not None:
                         setattr(error, name, value)
@@ -1985,10 +2006,13 @@ class OwnedModelDaemon:
             proc = self._proc
         if proc is None:
             return
+        close_error = None
         if graceful and self._ready and proc.poll() is None:
             try:
                 response = self._exchange({"type": "stop"}, timeout=self.shutdown_timeout)
-                drained = bool(response.get("result", {}).get("drained"))
+                result = response.get("result", {})
+                close_error = result.get("handler_close_error")
+                drained = bool(result.get("drained")) and not close_error
             except ModelDaemonError:
                 pass
         if not graceful:
@@ -2019,6 +2043,8 @@ class OwnedModelDaemon:
         self._proc = None
         self._remove_owned_socket()
         self._close_log()
+        if close_error:
+            raise _HandlerCloseError(f"Daemon handler close failed: {close_error}")
 
     def _remove_owned_socket(self) -> None:
         if self.temp_dir is not None and self._socket_path is not None and self._socket_path.parent == self.temp_dir:
@@ -2120,6 +2146,8 @@ def _child_main(spec_path: Path, socket_path: Path) -> int:
             lifecycle_path,
             {
                 "status": "exited",
+                "drained": True,
+                "generation": payload.get("generation"),
                 "pid": os.getpid(),
                 "parent_pid": parent_pid,
                 "socket": str(socket_path),
@@ -2128,6 +2156,14 @@ def _child_main(spec_path: Path, socket_path: Path) -> int:
             },
         )
         return 0
+    except _HandlerCloseError as error:
+        _atomic_json(lifecycle_path, {
+            "status": "failed", "drained": False, "exit_code": 1,
+            "pid": os.getpid(), "parent_pid": parent_pid, "socket": str(socket_path),
+            "identity": payload["identity"], "generation": payload.get("generation"),
+            "error_type": type(error).__name__, "message": str(error),
+        })
+        return 1
     except BaseException as error:
         print(traceback.format_exc(), file=sys.stderr, flush=True)
         try:
