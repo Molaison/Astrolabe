@@ -1,6 +1,6 @@
 # Project Context
 
-Updated: 2026-12-08
+Updated: 2026-12-12
 
 ## Goal And Success Criteria
 
@@ -82,6 +82,11 @@ Keep scientific inputs, seeds, budgets and model identity explicit. Runtime setu
 and import validation do not authorize or replace inference acceptance.
 
 ## Task Tracker And Evidence Locations
+
+[Astrolabe-73z](docs/architecture_convergence.md#p1-runtime-20261212) records
+the CPU regressions for packed checkpoint recovery, daemon drain and process
+groups, sample availability, checkout activation and explicit repeat seeds.
+The checks do not qualify model inference or cross-node recovery.
 
 The P0 Cluster C/D fixture migration and retired verification-script cleanup
 are complete on `codex/p0-cd`, based on `732b02ca`, for parent integration. The

@@ -321,6 +321,12 @@ leave the checkout alone. Use `--skip-submodules` only when the selected
 sources are already prepared. `--skip-import-smoke` omits import checks;
 neither installation nor an import check runs GPU inference.
 
+When you switch a checkout from native or layered-host to Apptainer, the
+launcher keeps the local JSON but skips the complete installer-generated
+host command group. Other custom commands still apply. An explicit
+`ASTROLABE_RUNTIME_CONFIG` takes precedence. Reactivating the host restores
+host command selection.
+
 ### Independent native roots for AF3, ESMFold2.1 Full and OpenDDE v2
 
 Use a full checkout and its installed CLI, a new root, and a **dedicated writable**

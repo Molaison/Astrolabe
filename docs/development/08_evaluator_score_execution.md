@@ -142,7 +142,10 @@ pLDDT/PAE/PDE 在同一发布中同时有整体摘要和位点量时，默认优
 再加入当前发布声明的 scope；显式 missing/unsupported 也替换旧值。原生样本
 保留各自身份。跨 producer/request 的同名 sample 需要显式消歧。
 
-`read` 区分 `present/missing/unsupported/partial`，真实 0 保持为 0。
+`read` 保留观测声明的状态。有限值不能把 `partial` 提升为 `present`，
+空值也不能把 `unsupported` 改为 `missing`。同一读取范围内的状态不一致时
+返回 `partial`。只有仍含完整、有限数值的 `present` 才能通过 `require()`，
+真实 0 保持为 0。
 `confidence.values/mean` 要求完整数据；共享 `confidence_scale` 按显式
 percent/fraction/angstrom 单位转换消费值。Loss、默认快照、调用标量及表达式
 使用同一换算，pLDDT 的消费值为 fraction。`read` 和持久记录保留原始值及
