@@ -107,6 +107,40 @@ def add_output_format_argument(parser: argparse.ArgumentParser) -> argparse.Acti
     )
 
 
+def add_doctor_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--env",
+        help=(
+            "Environment YAML file. If omitted, check env/env_local.yaml then env.yaml "
+            "under --config-dir (default: <repo>/config)."
+        ),
+    )
+    parser.add_argument(
+        "--task",
+        help="Limit checks to dependencies of the named task template in the config directory.",
+    )
+    parser.add_argument(
+        "--resolve", action="store_true",
+        help="Resolve OmegaConf interpolations using current environment variables.",
+    )
+    parser.add_argument(
+        "--show-ok", action="store_true",
+        help="Include successful checks in text output.",
+    )
+    parser.add_argument(
+        "--soft-fail", action="store_true",
+        help="Report failed checks but exit 0. Invalid configuration still exits 2.",
+    )
+    parser.add_argument(
+        "--python-deps", action="store_true",
+        help="Check Python dependencies; discover selector-only modules without importing them.",
+    )
+    parser.add_argument(
+        "--strict", action="store_true",
+        help="Also fail on unresolved interpolations. Implies --resolve and --python-deps.",
+    )
+
+
 def add_run_selection_argument(
     parser: argparse.ArgumentParser,
     *,

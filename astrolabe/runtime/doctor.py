@@ -381,22 +381,38 @@ def _doctor_env_repo_file_items(
     return items
 
 
-def _cmd_doctor(ns: argparse.Namespace) -> int:
-    config_dir = pathlib.Path(ns.config_dir).resolve() if ns.config_dir else _default_config_dir()
-    if ns.env:
-        env_path = pathlib.Path(ns.env).resolve()
+def _doctor_env_path(config_dir: pathlib.Path, ns: argparse.Namespace) -> tuple[pathlib.Path, str]:
+    if ns.env is not None:
+        env_path = pathlib.Path(ns.env).expanduser().resolve()
+        source = "--env"
     else:
+        source = "--config-dir" if ns.config_dir else "default config directory"
         env_path = default_local_env_path_for_config_dir(config_dir)
         if not env_path.exists():
-            fallback_env_path = config_dir / "env.yaml"
-            if fallback_env_path.exists():
-                env_path = fallback_env_path.resolve()
+            source += f", fallback because {env_path} was not found"
+            env_path = (config_dir / "env.yaml").resolve()
     if not env_path.exists():
-        raise FileNotFoundError(f"env.yaml not found: {env_path}")
+        raise FileNotFoundError(
+            f"env.yaml not found: {env_path} ({source}). Use --env FILE to select an existing YAML file."
+        )
+    if not env_path.is_file():
+        raise ValueError(f"Expected an environment YAML file, not {env_path} ({source}). Use --env FILE.")
+    return env_path, source
 
+
+def _cmd_doctor(ns: argparse.Namespace) -> int:
+    config_dir = pathlib.Path(ns.config_dir).expanduser().resolve() if ns.config_dir else _default_config_dir()
+    env_path, source = _doctor_env_path(config_dir, ns)
     resolve = bool(getattr(ns, "resolve", False) or getattr(ns, "strict", False))
     task_name = getattr(ns, "task", None)
     python_deps = bool(getattr(ns, "python_deps", False) or getattr(ns, "strict", False))
+
+    if ns.format != "json":
+        print(f"env: {env_path}")
+        print(f"env source: {source}")
+        if task_name:
+            print(f"task: {task_name}")
+            print(f"task config: {config_dir / (task_name + '.yaml')}")
 
     req = getattr(ns, "task_requirements", None)
     rapidock_ckpt = "rapidock_global.pt"
@@ -728,15 +744,12 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
             elif resolve and item.key == PROPKA_PYTHON_KEY and item.kind.startswith(f"{PROPKA_PYTHON_KEY}:"):
                 base_hint = item.kind.removeprefix(f"{PROPKA_PYTHON_KEY}: ")
             else:
-                base_hint = "mount or edit env.yaml"
+                base_hint = f"mount the path or edit {env_path.name}"
             reason = reason_map.get(str(item.key))
             if reason:
                 return f"{base_hint}; {reason}"
             return base_hint
 
-        print(f"env: {env_path}")
-        if task_name:
-            print(f"task: {task_name}")
         for it in ok:
             if ns.show_ok:
                 print(f"OK        {it.key} = {it.value}")

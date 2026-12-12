@@ -913,6 +913,20 @@ def setup_from_bootstrap(argv):
 
 
 def _cmd_doctor(namespace: argparse.Namespace) -> int:
+    if (
+        namespace.config_dir is not None
+        or namespace.env is not None
+        or namespace.task is not None
+        or namespace.resolve
+        or namespace.show_ok
+        or namespace.soft_fail
+        or namespace.python_deps
+        or namespace.strict
+    ):
+        from astrolabe.runtime.doctor import _cmd_doctor as environment_doctor
+
+        return environment_doctor(namespace)
+
     diagnostic = cpu_diagnostics()
     print(f"CPU package: {'ok' if diagnostic['cpu_ready'] else 'incomplete'}")
     print(f"version: {diagnostic['astrolabe_version']}")
@@ -929,31 +943,7 @@ def _cmd_doctor(namespace: argparse.Namespace) -> int:
     print("next: astrolabe demo --out-dir outputs/cpu-demo")
     print("next: astrolabe setup --profile protein --dry-run")
 
-    delegate = any(
-        (
-            namespace.env,
-            namespace.task,
-            namespace.strict,
-            namespace.python_deps,
-        )
-    )
-    if not delegate:
-        return 0 if diagnostic["cpu_ready"] else 2
-
-    from astrolabe.runtime.doctor import _cmd_doctor as environment_doctor
-
-    env_namespace = argparse.Namespace(
-        config_dir=getattr(namespace, "config_dir", None),
-        env=namespace.env,
-        task=namespace.task,
-        resolve=namespace.resolve,
-        format="text",
-        show_ok=namespace.show_ok,
-        soft_fail=namespace.soft_fail,
-        python_deps=namespace.python_deps,
-        strict=namespace.strict,
-    )
-    return int(environment_doctor(env_namespace))
+    return 0 if diagnostic["cpu_ready"] else 2
 
 
 def _cmd_demo(namespace: argparse.Namespace) -> int:
@@ -1096,22 +1086,19 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     set_handler(setup_parser, _cmd_setup, requirements=core_requirements)
 
+    from astrolabe.cli.cli_command_definitions import add_doctor_arguments
+
     doctor_parser = subparsers.add_parser(
         "doctor",
         help="Check the CPU package and optionally environment paths.",
         description=(
-            "With no arguments, check the packaged CPU path. Environment options "
-            "are delegated lazily to the existing task-aware env doctor."
+            "With no arguments, check the CPU package only. Any option below or "
+            "a global --config-dir runs the same checks as astrolabe env doctor. "
+            "For JSON use astrolabe env doctor --format json."
         ),
     )
-    doctor_parser.set_defaults(_cuda_preinitialize=False)
-    doctor_parser.add_argument("--env", help="Environment YAML for the existing env doctor.")
-    doctor_parser.add_argument("--task", help="Task template for task-aware environment checks.")
-    doctor_parser.add_argument("--resolve", action="store_true")
-    doctor_parser.add_argument("--show-ok", action="store_true")
-    doctor_parser.add_argument("--soft-fail", action="store_true")
-    doctor_parser.add_argument("--python-deps", action="store_true")
-    doctor_parser.add_argument("--strict", action="store_true")
+    doctor_parser.set_defaults(_cuda_preinitialize=False, format="text")
+    add_doctor_arguments(doctor_parser)
     set_handler(doctor_parser, _cmd_doctor, requirements=core_requirements)
 
     demo_parser = subparsers.add_parser(
