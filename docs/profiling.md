@@ -55,6 +55,10 @@ astrolabe profile report /path/to/session
 astrolabe profile compare /path/to/before /path/to/after --output comparison
 ```
 
+终端默认显示会话状态、耗时、异常和报告位置。使用 `--json` 或重定向标准输出可保留完整 JSON。
+HTML 报告引用同目录的 JSON，不再直接展示完整配置。只读查看已有报告可用
+`astrolabe explore RUN_DIR --profile SESSION_DIR`，不会重建或改写报告。
+
 两个命令只读原始采集数据。比较会显示配置与源码差异、模块耗时比率以及缺失证据；
 它是诊断对照，不自动宣称科学等价或性能提升。
 

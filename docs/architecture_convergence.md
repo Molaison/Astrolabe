@@ -1,5 +1,176 @@
 # Architecture convergence implementation ledger
 
+<a id="run-explorer-20261212"></a>
+## Astrolabe-4o9.15: read-only Run Explorer, concise CLI and CPU demo (2026-12-12)
+
+Give the operator a short answer to what is running, where its results are,
+and what needs attention. The full configuration is evidence, not the default
+view. The local comparison starts at `main@bb70c03a`. The timed implementation
+is `a4c0037a`. The integrated code at `6570114b` also fixes review findings in
+the text views. This entry covers the software slice, not the production
+performance target.
+
+- **Experience First.** `run --dry-run` shows the mode, task, inputs where
+  available, stages, method, budget, seeds and output location. It never
+  expands model architecture on a terminal. `--dry-run --print-config`
+  and redirected dry runs still provide full YAML. `--print-config` by itself
+  is not a dry run. `config compose` edits the draft. `:show` is explicit.
+  The viewer opens on the current score. Sequences, other scores, files and
+  diagnostic samples are on demand.
+- **Laziness Protocol.** The launcher reuses the selected interpreter and
+  checks a changed interpreter before dispatch. The demo runs the original
+  collect, filter and report handlers in process, with isolated plotting
+  canvases. It does not fork three more CLIs. Both profile entries use
+  `profiling.cli`. The existing report reader and `posthoc.explorer.RunCatalog`
+  own history. The browser has no separate database or scheduler.
+- **Fix Root Causes.** A CPU-only handler asked the kernel to initialize an
+  optional Torch device. Removing that declaration did not change its proposal
+  logic. Both doctor forms now respect the selected environment and reject a
+  non-mapping YAML root. Failed reads cannot relabel stale comparisons.
+  Repeated steps retain row identity. Trace joins check process, thread,
+  origin, window and statistics. A missing queue or span is not zero.
+- **Prove It Works.** Independent review reproduced hidden execution modes,
+  missing skip reasons and unhelpful missing-profile errors. The final PTY
+  shows all three modes separately, the actual skip reason and missing input
+  names. The browser exercise includes a failed refresh, not just a screenshot.
+
+### Evidence and replay
+
+All relative evidence paths below are under `T=/tmp/zpzeng/Astrolabe-4o9.15.LcJU8KWC`
+on `f102.hn.org`. The local evidence directory is not shipped in the wheel.
+`decisions.tsv` records the decisions and retained failures. Run each checkout
+from outside its source directory. Use a fresh output label and the same warm
+Matplotlib cache for each timed invocation.
+
+```bash
+T=/tmp/zpzeng/Astrolabe-4o9.15.LcJU8KWC
+P=/tmp/zpzeng/arch-clean-main-OI5VCL/venv/bin/python
+cd "$T"
+# tree = absolute checkout path, lab = unused output name
+rtk proxy /usr/bin/time -f '%e %U %S %M %I %O %x' -o "$lab.time" \
+  env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  ASTROLABE_PY="$P" CUDA_VISIBLE_DEVICES= TMPDIR="$T" MPLCONFIGDIR="$T/mpl" \
+  "$tree/scripts/astrolabe" demo --out-dir "$T/$lab" >"$lab.out" 2>"$lab.err"
+```
+
+**Explain the Number.** Five interleaved A/B pairs, A first in each pair,
+new process each time, same bundled input and CPU-only Python 3.11.13
+(Biopython 1.88, Matplotlib 3.11.2, no Torch). No model, sample selection
+or independent designs. Source files `22_{A,B}{1..5}.{time,out,err}` and
+`22_load.txt`. Each timing covers entry to exit, including output. Profiling
+and tracing were separate invocations.
+
+| Measure | A, bb70c03a | B, a4c0037a |
+| --- | --- | --- |
+| Elapsed seconds, pair order | 5.63, 5.64, 5.60, 5.79, 5.55 | 4.10, 4.06, 3.74, 3.90, 4.42 |
+| Median seconds | 5.63 | 4.06 (−27.9%) |
+| Completed workflows / minute, 300 / total seconds | 10.63 (28.21 s) | 14.84 (20.22 s, +39.5%) |
+| Median user / system seconds | 5.23 / 0.34 | 3.87 / 0.13 |
+| Median maximum RSS, KiB, not summed process-tree memory | 96,684 | 114,844 (+18.8%) |
+| Filesystem input / output counts, not bytes | 0 / 1,888 | 0 / 1,888 |
+
+All 10 executions completed all three posthoc commands. Compared the tables,
+JSON, report text (normalized output paths) and rendered pixels of both PNGs.
+No work was removed. The higher peak RSS is a cost. The unpaired first launch
+(`01_cold_demo`, 10.90 s) is not a cold-start comparison. The earlier
+`baseline-demo` environment lacked dependencies and failed before timing.
+No long-run memory or steady-state model claim follows from these samples.
+
+`strace -f -ttt -e trace=execve,exit_group` records the launch timeline.
+Times are seconds from the first launch in each trace. They include useful
+work and instrumentation, not idle-time estimates.
+
+| Evidence | Python execs | Launch and posthoc boundaries | Exit |
+| --- | ---: | --- | ---: |
+| `04_before_trace.trace` | 8 | startup through 0.184, collect 2.629–3.738, filter 3.744–4.554, report 4.559–6.265 | 6.381 |
+| `23_final_trace.trace` | 4 | selected interpreter at 0.107, no posthoc child execs, three successful command receipts | 4.569 |
+
+`17_demo.pstats` separates report work from startup. `18_reads_all.trace`
+shows five CSV reads for five histories in the JSON view, down from ten.
+The second catalog pass had evicted entries before reuse.
+
+### Public-entry verification
+
+- `astrolabe run --task profiling_cpu_example out_dir=$T/02_cold_cpu`
+  failed on the old CPU declaration. Its `profiling_cpu/001_run/execution.json`
+  remains unknown and was not retried. A distinct no-model workload,
+  `astrolabe run --task profiling_cpu_example --repeats 2 --seed 31 out_dir=$T/03_two_cpu`,
+  completed two trajectories with seeds 31 and 32 and three assessments each.
+  The two profile sessions below contain 805 and 159 host spans, respectively.
+  Errors in nested calls do not count as separate failed jobs.
+- `rtk proxy script -qec 'astrolabe run --task profiling_cpu_example --dry-run' /dev/null`
+  changed from 749 to 7 lines. `25_{normal,proposal,beam,invalid,product}.tty`
+  show 7/6/6-line previews, an invalid repeat exit 2, and a 7-line documentation
+  preset preview with the method name only. `19_explicit.yaml` and `25_pipe.yaml`
+  retain the full YAML. `25_log.tty` and `25_live_events` distinguish warnings
+  and skip reasons from detailed file events. `obs-dx.nowm1D/updated-integrated`
+  covers interactive `:validate` and `:write-all`.
+- Built `git archive 6570114b` with `uv build --offline --wheel --python /usr/bin/python3.11 --out-dir dist-integrated src-integrated`
+  in `15_clean`. The first offline install lacked cached jsonschema. Used the
+  original 30 pinned CPU dependencies, then `uv pip install --offline --python venv/bin/python dist-integrated/*.whl`
+  and `uv pip check --python venv/bin/python` (31 packages). The installed CLI
+  ran under `env -i`, a fresh HOME and no checkout on PYTHONPATH. See
+  `26_setup.log`, `26_demo` and the browser evidence. This is not evidence
+  of an independent online install or GPU dependencies.
+
+```bash
+A="$T/15_clean/venv/bin/astrolabe"
+inputs=("$T/01_cold_demo" "$T/03_two_cpu" "$T/02_cold_cpu" "$T/05_after_trace"
+  --profile "$T/03_two_cpu/profile/3d4c403d349a45cba38baf366aa0af3f"
+  --profile "$T/02_cold_cpu/profile/6d0367e25e82457f8e5e5b95c6902f17")
+rtk proxy "$A" explore "${inputs[@]}" --json
+rtk proxy "$A" explore "${inputs[@]}" --export "$T/review-new.html"
+rtk proxy "$A" explore "${inputs[@]}"
+# In another terminal, use the printed loopback URL or the saved HTML path.
+rtk proxy /xcf26/zpzeng/miniconda/bin/python -B "$tree/scripts/validation/06_explorer_browser.py" "$url_or_path"
+```
+
+`26_runs.json` and `26_explorer.html` contain five records, with 1, 3, 3, 0
+and 1 rows. Two are analyses of the same bundled coordinates. They are not
+independent samples. Chromium 145 with Playwright 1.58 exercised the live
+server and the offline file. Filtering, sorting, points, history, two curves,
+rotation, original-frame overlay, raw CIF (131,058 bytes), CSV, diagnostics
+and a 390 px viewport passed. See `26_browser.png` and `26_live.png`.
+`--interrupt --host-samples --wait-new` exercised refresh failure and discovery
+of a sixth record in `26_watch` (a copy, not a new observation). The published
+frame also rotated the 1,458-point view, overlaid two files, opened row 2,
+showed both sessions and the unknown outcome, and downloaded `scores.csv`.
+No structural alignment or cross-run sample matching is implied.
+
+### Gate disposition
+
+The evidence above supplies the environment, commands, inputs and outputs for
+the rows below. PASS covers only the named software checks.
+
+| Gate | Status | Check, result and evidence |
+| --- | --- | --- |
+| A1–A6, B2 | N/A | No change to scientific inputs, outputs, proposal composition, scores, search controls or registered backend. The CPU dependency change is covered by B4/C6. |
+| B1, B3, F1 | PASS | `git branch -a`, `git worktree list`, `bd show Astrolabe-4o9.15`, existing entry, registry and report-reader inventory. One CLI, no new execution loop. |
+| B4, C6 | PASS | CPU dependency failure and distinct control above. Both doctor forms reject malformed YAML even with `--soft-fail` and invalid paths (exit 2), valid input exits 0. `23_{list,soft,absent,badpath,good}.log`. |
+| B5, D1 | PASS | Public `profile --help`, `profile` report and `--json`, checkout interpreter switch and installed CLI. `integration-eR52Dt1L/07_commands.txt`, `20_setup.json` and `26_setup.log`. No new private CLI. |
+| C1, C4 | N/A | No model residency, compilation or feature cache changes. |
+| C5, E1, E2, E5 | PASS | Fixed CPU demo only. All five pairs, outputs, process timeline, peak RSS cost and exclusions above. |
+| C2, C3, C5, D3 | BLOCKED | No production scheduling, native GPU, two-device repeat, beam execution, long-run memory, queue-wait or device-active trace. A preview and a host sample cannot establish starvation or an 80% target. |
+| C7, G5 | PASS | Unknown retained, no replay. `scripts/validation/verify_runtime_recovery.py` rejects both diagnostic modes together in either order with `--help` (exit 2), single-mode help exits 0. Parser and reader only. |
+| C7, F5 | BLOCKED | No crash/resume or production checkpoint qualification. The suite and self-test routes were not run under the no-unit-test rule. |
+| D2, D4 | PASS | PTY, YAML and saved-draft checks above. Installed `completion complete --shell bash --cword 2 -- astrolabe explore --` and the Zsh variant returned the same six options. |
+| D5, D7 | PASS | Isolated wheel, external working directory, setup, doctor, demo, export and live browser above. |
+| D6, E3 | PASS | `astrolabe.explorer/1` consumer and `18_edges.json`. Repeated steps, step 1000, renamed and partial inputs, mismatched trace and size limits. `26_monitor.json` shows two host devices, unverified daemon queue null. Invalid host, token and traversal rejected; POST not supported. |
+| E4, E6–E9 | N/A | No scientific comparison, new design outputs, selection, managed delivery, paper figures or replicate analysis. |
+| F2, F3, F4 | PASS | Isolated implementation branches and one integrator. `git status --short`, scoped diff, `git diff --check bb70c03a`, [CLI guide](getting_started.md#inspect-existing-runs), mental model and anchors. |
+| F5, G1–G4 | PASS | Direct CLI and browser checks above, retained reviewer cases, separate owner per lane. `python3 scripts/validation/architecture_ratchet.py` and `/usr/bin/python3.11 scripts/validation/architecture_ratchet.py` exit 0, zero regressions and unchanged ceilings. `27_ratchet.log` and `27_ratchet311.log`. |
+| F6, G6 | PASS | This scoped delivery is recorded in `Astrolabe-4o9.15`. Production qualification is not closed. |
+
+**Boundaries and recovery.** Stop the loopback reader with Ctrl+C. Reopen
+the same source directories without resubmitting anything. Preserve the
+unknown request for its original owner. Use `bb70c03a` as the software
+rollback reference, not as authority to rewind run state. Production device
+evidence (`Astrolabe-4o9.5`), wider compatibility retirement (`.8`),
+persistence (`.12`) and backend environment qualification (`.14`) remain with
+their existing owners. No evaluator, mutator policy, loss or model settings
+were tuned. The [usage guide](getting_started.md#preview-a-task) distinguishes
+explicit reproduction output from the default view.
+
 <a id="p23-runtime-20261212"></a>
 ## Astrolabe-wdg: ten P2 and two P3 regressions (2026-12-12)
 

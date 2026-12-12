@@ -483,7 +483,30 @@ configuration boundary.
 - `design.collection.CompletionPool` validates a finite generation before admission or dispatch. Job IDs remain unique across the pool lifetime, including failures and consumed results. A rehydrated job can be reconciled once using the owner's terminal admission proof, without execution; missing proof retains the unknown fence. Worker results must match the submitted job ID and generation and retain its input payload. These guards do not change collection selection, RNG or budgets.
 - Explicit repeat seed increments by repeat index; missing seed derives deterministically from task/index; zero is invalid. Bare shared chain selectors are chain-first; `protomer:A` expands repeated A copies.
 - `run --gpus` sends the composed config and planned repeat identities to one process per selected GPU by default. `--workers-per-gpu` / `repeat_plan.workers_per_gpu` sets an explicit process limit and requires `--gpus`, including when the value is `1`. Shared workers on each GPU use one parent-owned resource broker; actual VRAM and leases still decide admission, and the process limit never changes compute certification or memory budgets. Each process owns explicit CUDA visibility and uses the usual repeat loop and run output lifecycle. CLI seed sampling happens once in the parent, before GPU dispatch. See [repeat usage](getting_started.md#repeat-one-configuration-across-gpus).
-- `run --dry-run` keeps composed YAML on stdout and adds a source-labelled execution plan on stderr. `run --explain` prints that plan and exits; with `--print-config`, its plan moves to stderr. `config/planning.py` materializes each repeat through the execution owner before reading StageManager inheritance, normalized component fields and the selected search owner's budget/selection settings. Planning and `run.py` share `configuration.selects_proposal_only`; that route describes initialization, the default-stage initial evaluation, bounded proposals and the receipt followed by return. It omits trajectory rounds, proposal evaluation and acceptance. Unresolved references retain their spelling as unavailable fields. RNA static input constraints are shared with execution; pool proposals use independent same-parent inputs, while ordered composition passes preceding edits. Runtime-dependent sites and automatic pool choices remain unavailable. `--print-config` alone still executes. Experimental candidate-batch dry-run previews candidate collection in memory without writing candidate configurations; its completed results are simulations, not model results.
+- `run --dry-run` validates the full plan before displaying a short terminal preview. Redirected stdout and explicit `--dry-run --print-config` retain composed YAML on stdout and a source-labelled plan on stderr. `run --explain` prints that plan and exits; with `--print-config`, its plan moves to stderr. `config/planning.py` materializes each repeat through the execution owner before reading StageManager inheritance, normalized component fields and the selected search owner's budget/selection settings. Planning and `run.py` share `configuration.selects_proposal_only`; that route describes initialization, the default-stage initial evaluation, bounded proposals and the receipt followed by return. It omits trajectory rounds, proposal evaluation and acceptance. Unresolved references retain their spelling as unavailable fields. RNA static input constraints are shared with execution; pool proposals use independent same-parent inputs, while ordered composition passes preceding edits. Runtime-dependent sites and automatic pool choices remain unavailable. `--print-config` alone still executes. Experimental candidate-batch dry-run previews candidate collection in memory without writing candidate configurations; its completed results are simulations, not model results.
+
+### What the user sees
+
+Task intent, selected method names, run mode, progress, exceptions and result
+locations belong in the ordinary view. Model architecture belongs to the preset
+or checkpoint. Do not flatten a backend's defaults into editable task fields.
+`design_preset_builder.terminal_preview` projects the effective task and the
+existing repeat plan. It does not edit either. `config compose` completes the
+draft, not the model defaults. The public `profile` command and the main
+parser share `profiling.cli.register_commands` and `run_command`.
+
+`posthoc.explorer.RunCatalog` owns discovery for explicitly supplied directories.
+It uses the existing CSV reader. The pair of run ID and source row identifies
+one assessment, including repeated steps. A matching step alone cannot
+associate a structure with more than one row. File metadata changes invalidate
+the cached view. `utils.report_io` pins directories and verifies file identity
+while reading. The browser accepts a comparison only when both detail
+versions match the listing. A failed refresh must not relabel old data.
+
+`profiling.explorer` projects published summaries. It checks the original
+process and thread identities, time window and module statistics before
+joining a host trace. The viewer never owns a daemon, retries a request or
+changes recovery state. See the [integrated evidence](architecture_convergence.md#run-explorer-20261212).
 
 ## Verification routing
 

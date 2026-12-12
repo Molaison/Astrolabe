@@ -37,6 +37,7 @@ python -m pip install -e .
 astrolabe --help
 astrolabe setup
 astrolabe demo --out-dir outputs/first-check
+astrolabe explore outputs/first-check
 ```
 
 If `python3` is older, use `python3.11 -m venv .venv` instead. The CPU
@@ -47,6 +48,9 @@ Keep the checkout: the editable install makes its `scripts/install.py`
 available to `astrolabe setup` for model installation.
 `setup` checks the installed CPU package by default. The demo analyzes bundled
 coordinates and writes a report. It requires no GPU or model download.
+Open the local URL printed by `explore` to inspect the assessment and rotate
+the structure. Press Ctrl+C to stop the viewer. For multiple runs or a
+portable snapshot, see [Inspect existing runs](docs/getting_started.md#inspect-existing-runs).
 Run `astrolabe doctor` to check the package and find the next setup command.
 
 For model installation, choose only the software needed by your task:
@@ -110,13 +114,16 @@ be extracted with `tar -xzf astrolabe-source.tar.gz`; run the same installation
 commands from its `Astrolabe/` directory. The wheel and Python sdist install the
 CPU package. The full source archive also includes model installers and recipes.
 
-To inspect a composed design configuration without running a predictor:
+To preview a task without running a predictor:
 
 ```bash
 astrolabe run --task release_protein --dry-run env=env
 ```
 
-The source-checkout entry point is `./scripts/astrolabe`.
+The terminal shows the task, selected methods and output base. Use
+`--explain` for the execution plan. For the full YAML without starting a
+run, use `--dry-run --print-config`. The source-checkout entry point is
+`./scripts/astrolabe`.
 
 ## Run the paper workflows
 

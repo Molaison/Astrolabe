@@ -30,10 +30,12 @@ If `python3` is older, use `python3.11 -m venv .venv` instead.
 no models, builds no container, and imports no model runtime. It reports the
 package checks and the next commands.
 
-`astrolabe doctor` checks Python, packaged configuration, the bundled demo
-input, and source-installer availability. Add `--task TASK`, `--env PATH`,
-`--strict`, or `--python-deps` to delegate task-aware path and import checks to
-the existing `astrolabe env doctor` implementation.
+`astrolabe doctor` checks the CPU installation. Any diagnostic option or
+an explicit global `--config-dir` selects the same checks as `astrolabe env doctor`.
+The latter also supports `--format json`. To select an environment file,
+use `--env FILE`. Otherwise Astrolabe tries `env/env_local.yaml`, then
+`env.yaml`, under the configuration directory. A malformed YAML root still
+fails with `--soft-fail`.
 
 `astrolabe demo` reads the bundled `9TP_cid.cif` prediction, computes contact
 geometry for chains A:1-85 and B:1-87 at an 8 Angstrom cutoff, and runs the
@@ -60,6 +62,64 @@ outputs/cpu-demo/
 
 The input is an existing prediction. The demo verifies packaged analysis and
 reporting behavior. It does not predict a structure or evaluate a new design.
+The terminal prints the report path and a viewer command. Use `demo --json`
+with the same output option to print the metrics for a new demo. Redirected
+stdout keeps the JSON format. Read `onboarding.json` for an existing demo.
+
+## Inspect existing runs
+
+```bash
+astrolabe explore outputs/cpu-demo
+```
+
+Open the printed URL on the same host. Keep the URL private. The server binds
+to `127.0.0.1` and uses a fresh address token. Press Ctrl+C to stop it.
+No model or additional web package is required.
+
+1. Pass one or more run, task, output or demo directories before the options.
+   The visible page checks for changes every six seconds. It does not submit,
+   resume or retry work. A failed run can still have an unknown request.
+2. Filter runs by name or state. Choose a metric to sort by its last recorded
+   value. Missing values sort last. Select a point or a history row to see
+   the assessment. Expand **序列**, **全部评分** or **原始产物** for details.
+3. Use **对比轨迹** to add a second curve. Its horizontal axis shows each
+   trajectory's record order, not a shared sample ID. Repeated steps keep
+   separate rows. The viewer does not assign step-only coordinates to them.
+4. Drag a structure to rotate it. Use the wheel to zoom. **叠加** draws a
+   second file in the original coordinate frame without alignment. The viewer
+   shows up to 12,000 points of the first model. Download the original for
+   the other models or any omitted points.
+
+Use `--profile SESSION` to add a stored performance report. Repeat the option for
+another session. Open **运行诊断** to read the saved reports. Use **刷新** to reread
+them. Add `--gpu` to sample host devices or `--daemon-directory DIR` to show
+the queue of a verified daemon. The viewer never assigns a host sample to
+an individual run. Host spans do not measure GPU active time.
+
+```bash
+astrolabe explore outputs/cpu-demo --json > runs.json
+astrolabe explore outputs/cpu-demo --export review.html
+```
+
+`--json` emits `astrolabe.explorer/1` with the histories and artifact names.
+The HTML snapshot embeds scores, sequences and raw coordinates. Share it
+only with authorized readers. Use a new path outside the input directories.
+The viewer refuses symlinks. Select narrower roots if you reach 256 runs,
+4,096 directory entries or the 32 MiB attachment budget. Individual reports
+and coordinate previews have an 8 MiB limit. A history above 10,000 rows
+or 200,000 values gets a warning instead of a misleading partial total.
+
+## Preview a task
+
+Use `astrolabe run --task profiling_cpu_example --dry-run` for a short terminal
+preview. Use `--explain` instead to inspect the execution plan. Neither starts
+workers. For complete YAML, keep `--dry-run` and add `--print-config`.
+Redirecting the dry run also writes YAML to stdout and the plan to stderr.
+**Using `--print-config` alone does not prevent execution.**
+
+The `config compose` editor shows the selected component and edited fields.
+Use `:show` to inspect the draft. The editor does not offer the model's
+internal defaults as task options.
 
 ## Repeat one configuration across GPUs
 
@@ -89,7 +149,7 @@ broker's measured free VRAM, declared memory budgets and resource leases.
 `execution.max_concurrency`, or backend concurrency certification. A worker
 without capacity waits under the existing admission policy, or receives an
 explicit rejection with `ASTROLABE_GPU_ADMISSION_WAIT=no-wait`. Unknown
-memory requirements retain exclusive admission. The preview names each
+memory requirements retain exclusive admission. The detailed plan names each
 worker. The execution log also records its PID and CUDA visibility.
 The parent consumes this resource setting before the child saves its scientific
 run config, so it does not introduce a repeat plan into single-run recovery.
@@ -103,8 +163,8 @@ worker assignment does not establish numerical equivalence.
 `--seed 17` uses 17, 18 and so on in repeat order. Omit `--seed` to keep the
 configured seed policy. To specify seeds individually for two repeats, use
 `repeat_plan: {seeds: [17, 18]}` in YAML. The planner requires a list, not a
-scalar or a string such as `"17"`. Add `--dry-run` to see the assignments and composed
-config before launching. An automatic seed preview draws its own sample.
+scalar or a string such as `"17"`. Add `--explain` to see all assignments
+before launching. An automatic seed preview draws its own sample.
 The command prints the seeds used for execution. Standard runs keep their
 own `config.yaml` and `provenance.json` with the effective seed and repeat
 index. Parallel runs receive directory numbers in startup order. Put CLI

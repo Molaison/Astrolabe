@@ -15,6 +15,12 @@ Reuse the registered components, shared execution owners and installation entry.
 Installation prepares dependencies and assets; it does not establish successful
 model inference or numerical equivalence between runtimes.
 
+Ordinary views show task choices and actionable results, not model internals.
+Keep full configuration in explicit exports and run records. Use the
+[read-only Explorer](docs/getting_started.md#inspect-existing-runs) for local
+history and the [acceptance ledger](docs/architecture_convergence.md#run-explorer-20261212)
+for the limits of the CPU, host-timing and browser evidence.
+
 The supervised AF3 SIF at frozen source `286ac178` passed build, clean imports
 and the installed native CPU workflow. Its original dual-seed GPU canary failed
 no-wait memory admission after one completed infer phase; structures and scores
