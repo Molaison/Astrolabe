@@ -253,7 +253,8 @@ def plan_repeat_runs(base_cfg: Any, *, seed: str | None = None) -> tuple[RepeatR
     base_seed = _optional_seed(cfg.get("seed"), name="seed")
     explicit_seeds = repeat_plan.get("seeds")
     if explicit_seeds is not None and seed is None:
-        explicit_seeds = list(explicit_seeds)
+        if not isinstance(explicit_seeds, list):
+            raise ValueError("repeat_plan.seeds must be a list of seeds, e.g. [17, 18]")
         if len(explicit_seeds) < count:
             raise ValueError("repeat_plan.seeds must provide one seed per repeat")
 

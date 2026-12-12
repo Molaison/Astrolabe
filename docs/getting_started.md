@@ -101,7 +101,9 @@ worker assignment does not establish numerical equivalence.
 
 `--seed auto` samples a distinct seed per repeat for this invocation.
 `--seed 17` uses 17, 18 and so on in repeat order. Omit `--seed` to keep the
-configured seed policy. Add `--dry-run` to see the assignments and composed
+configured seed policy. To specify seeds individually for two repeats, use
+`repeat_plan: {seeds: [17, 18]}` in YAML. The planner requires a list, not a
+scalar or a string such as `"17"`. Add `--dry-run` to see the assignments and composed
 config before launching. An automatic seed preview draws its own sample.
 The command prints the seeds used for execution. Standard runs keep their
 own `config.yaml` and `provenance.json` with the effective seed and repeat
