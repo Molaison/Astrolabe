@@ -634,24 +634,27 @@ class Runtime:
         )
 
     @staticmethod
-    def _pruned_attempt_slots(
+    def _pruned_attempts(
         attempts: dict[str, dict], selected: set[str] | None, closure: set[Blob],
-    ) -> list[str]:
+    ) -> dict[str, dict]:
         if selected is None:
-            return []
-        pruned: list[str] = []
+            return {}
+        pruned = {}
         for slot, record in attempts.items():
             if record.get("status") not in ("completed", "failed"):
                 continue
-            result_record = record.get("result")
-            if (
-                isinstance(result_record, dict)
-                and "identity" in result_record
-                and "codec" in result_record
-                and _blob(result_record) not in closure
-            ):
-                pruned.append(slot)
-        return sorted(pruned)
+            # A checkpoint may retain the result but not its request or inputs.
+            result = record.get("result")
+            history = [record.get("request"), record.get("inputs"), result,
+                       *(record.get("references") or ())]
+            history = [ref for ref in history if ref is not None]
+            retained = [ref for ref in history if _blob(ref) in closure]
+            if len(retained) != len(history):
+                pruned[slot] = {
+                    "pruned": result is not None and result not in retained,
+                    "retained": retained,
+                }
+        return pruned
 
     def compact_storage(
         self, *, keep_checkpoints: Iterable[str] | None = None,
@@ -710,12 +713,18 @@ class Runtime:
                 collect_records(record.get("payload"))
                 # bind() restores this entry RNG independently of its payload.
                 collect_records(record.get("rng"))
-            for record in attempts.values():
-                if (selected is None or record.get("status") not in ("completed", "failed")
+            previous = self._records("attempt_pruned") if selected is None else {}
+            for slot, record in attempts.items():
+                if ((selected is None and slot not in previous)
+                        or record.get("status") not in ("completed", "failed")
                         or (record.get("native_issue") and record.get("terminal_evidence"))
                         or (record.get("recovery") or {}).get("policy") == "recovery.retry_failed_attempt"):
                     collect_records(record)
                 else:
+                    # Older pruning receipts only recorded a discarded result.
+                    # Always validate the mandatory recovery roots below.
+                    if slot in previous:
+                        collect_records(previous[slot].get("retained"))
                     collect_records(record.get("before"))
                     collect_records(record.get("rng"))
                     collect_records(record.get("native_issue"))
@@ -727,11 +736,7 @@ class Runtime:
                         and "codec" in key_record
                     ):
                         key_blob = _blob(key_record)
-                        try:
-                            key_value = self.data.get(key_blob, design_codec)
-                        except (BlobUnavailable, FileNotFoundError, KeyError, TypeError, ValueError):
-                            key_value = None
-                        if isinstance(key_value, CallKey):
+                        if isinstance(self.data.get(key_blob, design_codec), CallKey):
                             keep_blobs.append(key_blob)
                     if self._attempt_requires_result_for_recovery(record):
                         collect_records(record.get("result"))
@@ -741,13 +746,13 @@ class Runtime:
             # pruning never deletes blobs still referenced by a committed journal.
             self._validate_storage_boundaries(verify_open_journal=True)
             closure = self.data.collect_closure(tuple(keep_blobs))
-            pruned_slots = self._pruned_attempt_slots(attempts, selected, closure)
+            pruned = self._pruned_attempts(attempts, selected, closure)
 
             if self._connection is None:
                 for name in removed_names:
                     del self._memory["checkpoint", name]
-                for slot in pruned_slots:
-                    self._memory["attempt_pruned", slot] = {"pruned": True}
+                for slot, receipt in pruned.items():
+                    self._memory["attempt_pruned", slot] = receipt
                 stats = self.data._compact_closure(closure)
             else:
                 with self._connection:
@@ -756,11 +761,11 @@ class Runtime:
                             "DELETE FROM records WHERE kind='checkpoint' AND name=?",
                             ((name,) for name in removed_names),
                         )
-                    if pruned_slots:
+                    if pruned:
                         self._connection.executemany(
                             "INSERT OR REPLACE INTO records (kind, name, value) "
                             "VALUES ('attempt_pruned', ?, ?)",
-                            ((slot, '{"pruned":true}') for slot in pruned_slots),
+                            ((slot, json.dumps(receipt)) for slot, receipt in pruned.items()),
                         )
                 if removed_names:
                     self._connection.execute("VACUUM")
@@ -1128,7 +1133,7 @@ class Runtime:
                 try:
                     result = self.data.get(_blob(previous["result"]), descriptor.result_codec)
                 except (BlobUnavailable, FileNotFoundError) as error:
-                    pruned = self._read("attempt_pruned", slot) is not None
+                    pruned = (self._read("attempt_pruned", slot) or {}).get("pruned")
                     detail = (
                         f"attempt {slot} ({call_work_id}/{named_round}) "
                         "(pruned by storage compaction)"
