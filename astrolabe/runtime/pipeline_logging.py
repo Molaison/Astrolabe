@@ -29,6 +29,7 @@ from astrolabe.core.runtime_context import (
 from astrolabe.runtime.execution_audit import write_execution_audit
 from astrolabe.utils.logging_utils import (
     AnsiPolicyFormatter,
+    _is_tty,
     normalize_logging_config,
     parse_log_level,
     should_strip_console_ansi,
@@ -38,6 +39,55 @@ from astrolabe.utils.logging_utils import (
 
 class RawModelResultsCleanupError(RuntimeError):
     pass
+
+
+class _ProgressConsoleHandler(logging.StreamHandler):
+    """Summarize the run on a terminal without changing its log records."""
+
+    def __init__(self, stream, outdir: pathlib.Path) -> None:
+        super().__init__(stream)
+        self.outdir = outdir
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not super().filter(record):
+            return False
+        if not self._is_pipeline_info(record):
+            return True
+
+        message = record.msg
+        if not isinstance(message, str):
+            return True
+        if message.startswith((
+            "event=span_start ", "event=span_end ", "event=span_skip ",
+            "event=core_evaluation ", "event=sample_pae ",
+            "component=", "Deleted auto-managed raw_model_results_dir: ",
+        )):
+            return False
+        if message in ("[%s] %-4s %-18s %s", "[%s] sites %s: %s%s"):
+            return False
+        return not (
+            message.startswith("[")
+            and message.partition("] ")[2].startswith((
+                "changed_positions=", "No sequence changes applied.",
+            ))
+        )
+
+    def format(self, record: logging.LogRecord) -> str:
+        message = super().format(record)
+        if self._is_pipeline_info(record):
+            if message.startswith("stage_enter stage="):
+                return message.partition(" evaluator=")[0]
+            if message == "Pipeline completed successfully":
+                return f"{message}. Results: {self.outdir}"
+        return message
+
+    @staticmethod
+    def _is_pipeline_info(record: logging.LogRecord) -> bool:
+        return (
+            record.levelno == logging.INFO
+            and not (record.exc_info or record.stack_info)
+            and (record.name == "root" or record.name.startswith("astrolabe."))
+        )
 
 
 def timer(name: str = ""):
@@ -120,8 +170,12 @@ def setup_logging(
     root_logger.addHandler(debug_handler)
 
     # Console handler
-    stream_handler = logging.StreamHandler()
-    stream_handler.setLevel(parse_log_level(logging_cfg.get("console_level"), logging.INFO))
+    console_level = parse_log_level(logging_cfg.get("console_level"), logging.INFO)
+    if console_level == logging.INFO and _is_tty(stream):
+        stream_handler = _ProgressConsoleHandler(stream, outdir)
+    else:
+        stream_handler = logging.StreamHandler(stream)
+    stream_handler.setLevel(console_level)
     stream_handler.setFormatter(console_formatter)
     root_logger.addHandler(stream_handler)
 
