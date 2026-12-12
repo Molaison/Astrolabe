@@ -11,7 +11,7 @@
   }));
   let runs = [], current = null, comparison = null, selected = "", metric = "";
   let cursor = -1, page = 0, request = 0, rendering = 0, refreshing = false;
-  let diagnostic = false;
+  let diagnostic = false, selecting = false, stale = false;
 
   const node = (tag, value, css) => {
     const element = document.createElement(tag);
@@ -110,12 +110,22 @@
     $("dataTab").setAttribute("aria-pressed", !show);
     $("perfTab").setAttribute("aria-pressed", show);
     showWorkspace();
-    if (show) diagnostics();
+    if (show) diagnostics(true);
   }
   function load(record, previous) {
     if (!record) return null;
     if (previous?.id === record.id && previous.revision === record.revision) return previous;
     return snapshot ? record : api("run/" + record.id);
+  }
+  function comparisonOptions() {
+    options("compare", [["", "不对比"], ...runs.filter(r => r.id !== current?.id && r.rows)
+      .map(r => [r.id, title(r)])], comparison?.id || "");
+  }
+  function outdated(reason) {
+    stale = true;
+    message("notice", reason + "。详情未更新，请刷新。");
+    document.body.classList.remove("live");
+    $("transport").textContent = "刷新失败";
   }
   async function select(id, other) {
     const token = ++request;
@@ -125,23 +135,29 @@
     sidebar(visibleRuns());
     if (!item) {
       current = comparison = null;
+      selecting = false;
       showWorkspace();
-      return;
+      return true;
     }
     showWorkspace();
+    selecting = true;
+    // Do not relabel the previous chart or coordinates while the new request is in flight.
+    $("compare").value = comparison?.id || "";
+    $("compare").disabled = true;
     const compareId = other ?? (same ? comparison?.id : "");
-    const second = runs.find(r => r.id === compareId && r.id !== id);
+    const second = runs.find(r => r.id === compareId && r.id !== id && r.rows);
     try {
       const [a, b] = await Promise.all([load(item, current), load(second, comparison)]);
-      if (token !== request) return;
+      if (token !== request) return false;
+      if (a.revision !== item.revision || b?.revision !== second?.revision) {
+        throw Error("目录与详情的版本不同");
+      }
       const changed = a !== current || b !== comparison;
       const follow = !same || cursor === current.history.length - 1;
       current = a;
       comparison = b;
       showWorkspace();
-      options("compare", [["", "不对比"], ...runs.filter(r => r.id !== id && r.rows)
-        .map(r => [r.id, title(r)])], comparison?.id || "");
-      if (!changed) return;
+      if (!changed) return true;
       $("batch").textContent = "#" + a.source + "  /  " + a.input + "  /  " + a.batch;
       $("runTitle").textContent = a.name;
       $("runState").replaceChildren(state(a));
@@ -158,8 +174,15 @@
       download($("csv"), a.id, a.artifacts.find(f => f.kind === "scores"));
       const oldPoint = cursor;
       showPoint(follow ? a.history.length - 1 : Math.min(oldPoint, a.history.length - 1));
+      return true;
     } catch (error) {
-      if (token === request) message("notice", "未能更新轨迹：" + error.message + "。请刷新。");
+      if (token === request) outdated("未能更新轨迹：" + error.message);
+      return false;
+    } finally {
+      if (token === request) {
+        selecting = false;
+        comparisonOptions();
+      }
     }
   }
   function filter() {
@@ -167,14 +190,14 @@
     if (!list.some(r => r.id === selected)) select(list[0]?.id);
     else sidebar(list);
   }
-  async function refresh() {
-    if (refreshing) return;
+  async function refresh(manual = false) {
+    if (refreshing || selecting) return;
     refreshing = true;
     try {
       const data = snapshot || await api("overview");
       if (data.schema !== "astrolabe.explorer/1") throw Error("不支持的数据格式");
-      message("notice", "");
-      const changed = !runs.length || runs.length !== data.runs.length ||
+      if (selecting) return;
+      const changed = stale || !runs.length || runs.length !== data.runs.length ||
         runs.some((r, i) => r.id !== data.runs[i].id || r.revision !== data.runs[i].revision);
       runs = data.runs;
       if (changed || !current || current.id !== selected) {
@@ -189,15 +212,15 @@
         }));
         $("issue").textContent = runs.filter(r => !finished(r)).length || "";
         const list = visibleRuns();
-        await select(list.find(r => r.id === selected)?.id || list[0]?.id);
+        if (!await select(list.find(r => r.id === selected)?.id || list[0]?.id)) return;
       }
+      stale = false;
+      message("notice", "");
       $("transport").textContent = snapshot ? "离线快照" : "实时 · " + new Date().toLocaleTimeString();
       document.body.classList.toggle("live", !snapshot);
-      if (diagnostic) await diagnostics();
+      if (diagnostic) await diagnostics(manual);
     } catch (error) {
-      message("notice", "刷新失败，当前显示上次读取的记录：" + error.message);
-      document.body.classList.remove("live");
-      $("transport").textContent = "刷新失败";
+      outdated("目录刷新失败：" + error.message);
     } finally {
       refreshing = false;
     }
@@ -444,7 +467,7 @@
       box.append(node("p", "阶段累计时间 · 包含重叠区间，不可相加", "dim"));
       const max = Math.max(...stages.map(s => s.seconds)) || 1;
       for (const stage of stages) {
-        const row = bar(stage.name, fmt(stage.seconds, " s") + " ×" + stage.calls);
+        const row = bar(stage.name, fmt(stage.seconds, " s") + " / " + stage.calls + " 次");
         row.lastChild.title = "累计秒数及调用次数（不是单次时长）";
         const fill = node("i");
         fill.style.width = stage.seconds / max * 100 + "%";
@@ -502,7 +525,7 @@
   }
 
   let lastProfiles = "", observing = false;
-  async function diagnostics() {
+  async function diagnostics(readReports) {
     if (observing) return;
     observing = true;
     const failures = $("failures");
@@ -518,11 +541,14 @@
       line.append(button, "  ", state(r), "  ", r.warnings.join(" · "));
       failures.append(line);
     }
-    if (!failures.childElementCount) failures.append(node("p", "当前记录均已完成。", "dim"));
+    if (!failures.childElementCount) {
+      failures.append(node("p", runs.length ? "当前记录均已完成。" : "未发现运行，无法判断完成状态。", "dim"));
+    }
     try {
       const [profiles, sample] = snapshot ? [snapshot.profiles, snapshot.monitor] :
-        await Promise.all([api("profiles"), api("monitor")]);
+        await Promise.all([readReports || !lastProfiles ? api("profiles") : null, api("monitor")]);
       monitor(sample);
+      if (!profiles) return;
       const key = JSON.stringify(profiles);
       if (key !== lastProfiles) {
         $("sessions").replaceChildren(...profiles.map(session));
@@ -552,7 +578,8 @@
   $("overlay").onchange = showModels;
   $("reset").onclick = () => viewer.reset();
   $("reload").hidden = !!snapshot;
-  $("reload").onclick = refresh;
+  $("reportHint").hidden = !!snapshot;
+  $("reload").onclick = () => refresh(true);
   if (!snapshot) {
     setInterval(() => { if (!document.hidden) refresh(); }, 6000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

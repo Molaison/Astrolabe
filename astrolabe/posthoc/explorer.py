@@ -8,17 +8,17 @@ import json
 import math
 import os
 import re
-import stat
 from collections import Counter, defaultdict
-from contextlib import contextmanager
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from threading import RLock
-from typing import NamedTuple
 
 from astrolabe.posthoc.io_utils import _STRUCT_RE, iter_scores_csv_rows
 from astrolabe.utils.run_dirs import parse_run_dir_index
+from astrolabe.utils.report_io import (
+    REPORT_LIMIT, FileStamp, read_report, regular_file, report_directory,
+)
 
 _STATUS_FIELDS = {
     "execution_audit.json": "terminal_status",
@@ -28,40 +28,12 @@ _STATUS_FIELDS = {
 _REPORTS = ("scores.csv", *_STATUS_FIELDS)
 _MAX_RUNS = 256
 _MAX_ENTRIES = 4096
-_MAX_BYTES = 8 * 1024 * 1024
 _MAX_CELLS = 200_000
 _MAX_ROWS = 10_000
-_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 def _token(value) -> str:
     return hashlib.blake2b(os.fsencode(str(value)), digest_size=16).hexdigest()
-
-
-class _Stamp(NamedTuple):
-    device: int
-    inode: int
-    size: int
-    mtime: int
-    ctime: int
-
-
-def _stamp(info: os.stat_result) -> _Stamp:
-    return _Stamp(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
-@contextmanager
-def _directory(path: Path):
-    """Pin each component; a renamed parent must not redirect a report read."""
-    fd = os.open(path.anchor, _DIRECTORY)
-    try:
-        for part in path.parts[1:]:
-            child = os.open(part, _DIRECTORY, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        yield fd
-    finally:
-        os.close(fd)
 
 
 def _listing(fd: int, *, directories: bool = False) -> list[str]:
@@ -78,20 +50,13 @@ def _listing(fd: int, *, directories: bool = False) -> list[str]:
     return names
 
 
-def _regular(fd: int, name: str) -> _Stamp:
-    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError("Not a regular file")
-    return _stamp(info)
-
-
-def _inventory(run: Path) -> tuple[dict[Path, _Stamp], list[str]]:
+def _inventory(run: Path) -> tuple[dict[Path, FileStamp], list[str]]:
     files = {}
     warnings = set()
-    with _directory(run) as fd:
+    with report_directory(run) as fd:
         for name in _REPORTS:
             try:
-                files[run / name] = _regular(fd, name)
+                files[run / name] = regular_file(fd, name)
             except FileNotFoundError:
                 continue
             except (OSError, ValueError):
@@ -101,7 +66,7 @@ def _inventory(run: Path) -> tuple[dict[Path, _Stamp], list[str]]:
     structures = run / "structures"
     for folder in (structures, structures / "by-sha256"):
         try:
-            with _directory(folder) as fd:
+            with report_directory(folder) as fd:
                 names = _listing(fd)
                 for name in names:
                     if folder == structures:
@@ -110,7 +75,7 @@ def _inventory(run: Path) -> tuple[dict[Path, _Stamp], list[str]]:
                     elif not re.fullmatch(r"[0-9a-f]{64}\.(cif|pdb|ent)", name):
                         continue
                     try:
-                        info = _regular(fd, name)
+                        info = regular_file(fd, name)
                         if info.size:
                             files[folder / name] = info
                         else:
@@ -127,21 +92,12 @@ def _inventory(run: Path) -> tuple[dict[Path, _Stamp], list[str]]:
     return files, sorted(warnings)
 
 
-def _read(path: Path, expected: _Stamp, limit: int = _MAX_BYTES) -> bytes:
-    if expected.size > limit:
-        raise ValueError(f"{path.name}: read budget exceeded; select fewer or smaller inputs")
-    with _directory(path.parent) as parent:
-        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        with os.fdopen(fd, "rb") as stream:
-            if _stamp(os.fstat(fd)) != expected:
-                raise ValueError("Report changed before reading")
-            data = stream.read(expected.size + 1)
-            if len(data) != expected.size or _regular(parent, path.name) != expected:
-                raise ValueError("Report changed during reading")
-    return data
+def _read(path: Path, expected: FileStamp, limit: int = REPORT_LIMIT) -> bytes:
+    with report_directory(path.parent) as parent:
+        return read_report(parent, path.name, expected=expected, limit=limit)
 
 
-def _state(path: Path, stamp: _Stamp) -> tuple[str, int]:
+def _state(path: Path, stamp: FileStamp) -> tuple[str, int]:
     report = json.loads(_read(path, stamp).decode("utf-8"))
     state = report.get(_STATUS_FIELDS[path.name]) if isinstance(report, dict) else None
     if not isinstance(state, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", state):
@@ -152,7 +108,7 @@ def _state(path: Path, stamp: _Stamp) -> tuple[str, int]:
     return state, unknown
 
 
-def _history(path: Path, stamp: _Stamp) -> tuple[list[dict], list[str], bool]:
+def _history(path: Path, stamp: FileStamp) -> tuple[list[dict], list[str], bool]:
     source = _read(path, stamp).decode("utf-8")
     history = []
     warnings = set()
@@ -213,14 +169,14 @@ class RunCatalog:
         inspected = 0
         for index, root in enumerate(self._roots, 1):
             try:
-                with _directory(root) as fd:
+                with report_directory(root) as fd:
                     if parse_run_dir_index(root.name) is not None:
                         runs.add(root)
                         continue
                     children = _listing(fd, directories=True)
                     if "raw" in children:
                         root = root / "raw"
-                        with _directory(root) as raw:
+                        with report_directory(root) as raw:
                             children = _listing(raw, directories=True)
                         explicit = False
                     else:
@@ -238,7 +194,7 @@ class RunCatalog:
                     continue
                 for name in children:
                     child = root / name
-                    with _directory(child) as fd:
+                    with report_directory(child) as fd:
                         nested = _listing(fd, directories=True)
                     inspected += len(nested)
                     if inspected > _MAX_ENTRIES:
@@ -317,7 +273,7 @@ class RunCatalog:
         complete = False
         if scores not in files:
             warnings.append("scores.csv unavailable")
-        elif files[scores].size > _MAX_BYTES:
+        elif files[scores].size > REPORT_LIMIT:
             warnings.append("scores.csv exceeds the 8 MiB read limit")
         else:
             try:
@@ -359,7 +315,7 @@ class RunCatalog:
         rows = [{**row, "structures": by_step.get(row["step"], [])} for row in history]
         return {**summary, "history": rows, "artifacts": artifacts}
 
-    def read_artifact(self, run_id: str, artifact_id: str, limit: int = _MAX_BYTES) -> tuple[str, bytes]:
+    def read_artifact(self, run_id: str, artifact_id: str, limit: int = REPORT_LIMIT) -> tuple[str, bytes]:
         """Pin directories and the original identity through the entire transfer."""
         with self._lock:
             path, registered = self._artifacts[run_id][artifact_id]

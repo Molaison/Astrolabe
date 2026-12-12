@@ -10,6 +10,8 @@ import threading
 import time
 from urllib.parse import quote, unquote, urlsplit
 
+from astrolabe.utils.atomic_io import publish_bytes_exclusive
+
 
 _MAX_ATTACHMENT = 32 * 1024 * 1024
 
@@ -32,14 +34,12 @@ class Explorer:
         self.catalog = catalog
         self.profiles = [path.expanduser().absolute() for path in profiles]
         self.monitor = monitor
-        self._lock = threading.RLock()
         self._sampling = threading.Lock()
         self._observed = None
         self._next_sample = 0.0
 
-    def overview(self):
-        with self._lock:
-            runs = self.catalog.overview()
+    def overview(self, *, details=False):
+        runs = self.catalog.snapshot() if details else self.catalog.overview()
         return {"schema": "astrolabe.explorer/1", "runs": runs,
                 "monitoring": self.monitor is not None}
 
@@ -63,21 +63,16 @@ class Explorer:
                 self._next_sample = time.monotonic() + 5.0
             return self._observed
 
-    def detail(self, run):
-        with self._lock:
-            return self.catalog.detail(run)
-
     def geometry(self, run, key):
         from astrolabe.posthoc.explorer_geometry import load_geometry
         return load_geometry(*self.catalog.read_artifact(run, key))
 
     def snapshot(self, *, include_files):
-        payload = self.overview()
+        payload = self.overview(details=True)
         if not payload["runs"]:
             raise ValueError("No runs found. Supply a run directory or its task/output parent.")
         payload["monitor"] = self.observe()
         payload["profiles"] = self.reports()
-        payload["runs"] = [self.detail(row["id"]) for row in payload["runs"]]
         if not include_files:
             return payload
         budget = _MAX_ATTACHMENT
@@ -100,8 +95,7 @@ def write_snapshot(app, target):
     if target.exists():
         raise FileExistsError(f"Refusing to overwrite {target}. Choose a new --export path.")
     page = _page(app.snapshot(include_files=True))
-    with target.open("x", encoding="utf-8") as handle:
-        handle.write(page)
+    publish_bytes_exclusive(target, page.encode("utf-8"), allow_identical=False)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -151,7 +145,7 @@ class _Handler(BaseHTTPRequestHandler):
                 case ["api", "profiles"]:
                     result = app.reports()
                 case ["api", "run", run]:
-                    result = app.detail(run)
+                    result = app.catalog.detail(run)
                 case ["api", "geometry", run, key]:
                     result = app.geometry(run, key)
                 case ["api", "file", run, key]:

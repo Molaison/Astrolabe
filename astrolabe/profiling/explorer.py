@@ -3,42 +3,23 @@
 from collections import defaultdict
 from contextlib import ExitStack
 from json import JSONDecodeError
-import os
 from pathlib import Path
-import stat
 
+from astrolabe.utils.report_io import read_report, report_directory
 from .report import _dict, _json, _ns, _span_stats
 
 
-_MAX_BYTES = 8 * 1024 * 1024
 _MAX_SPANS = 1024
 _MAX_STAGES = 128
 
 
-def _directory(path, stack):
-    descriptor = None
-    for part in path.parts:
-        if part == "..":
-            raise ValueError("Parent traversal is not allowed")
-        descriptor = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
-        stack.callback(os.close, descriptor)
-    return descriptor
-
-
 def _document(directory, filename, warnings):
-    def opener(name, flags):
-        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-
     try:
-        with open(filename, "rb", opener=opener) as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
-                warnings.append(f"{filename}: expected a regular file of at most 8 MiB.")
-                return None
-            raw = stream.read(info.st_size + 1)
-            if len(raw) != info.st_size or os.fstat(stream.fileno()).st_mtime_ns != info.st_mtime_ns:
-                warnings.append(f"{filename}: changed during read; possibly still being written.")
-                return None
+        try:
+            raw = read_report(directory, filename)
+        except ValueError as error:
+            warnings.append(f"{filename}: {error}")
+            return None
         value = _json(raw.decode("utf-8"))
         if not isinstance(value, dict):
             raise ValueError("Expected an object")
@@ -207,7 +188,7 @@ def read_profile(directory: Path) -> dict:
                   backlog=None, failures=None, stages=[], spans=[], warnings=warnings)
     with ExitStack() as stack:
         try:
-            root = _directory(directory, stack)
+            root = stack.enter_context(report_directory(directory))
         except (OSError, ValueError):
             warnings.append("Profile directory missing, inaccessible or unsafe (symlinks refused).")
             return result

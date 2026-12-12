@@ -81,23 +81,29 @@ def run(args):
     from astrolabe.posthoc.explorer import RunCatalog
     from astrolabe.posthoc.explorer_web import Explorer, serve, write_snapshot
 
+    try:
+        args.roots = [path.expanduser() for path in args.roots]
+        args.profile = [path.expanduser() for path in args.profile]
+        args.daemon_directory = [path.expanduser() for path in args.daemon_directory]
+        target = args.export.expanduser().absolute() if args.export is not None else None
+    except RuntimeError as exc:
+        raise ValueError(f"Cannot expand a local path: {exc}. Use an absolute path.") from exc
     if args.port is not None and not 0 <= args.port <= 65535:
         raise ValueError("--port must be between 0 and 65535.")
-    if args.export is not None:
-        target = args.export.expanduser().absolute()
+    if target is not None:
         if target.suffix.lower() != ".html":
             raise ValueError("--export needs a new .html file.")
         for root in [*args.roots, *args.profile, *args.daemon_directory]:
-            if target.resolve().is_relative_to(root.expanduser().resolve()):
+            if target.resolve().is_relative_to(root.resolve()):
                 raise ValueError("Choose an --export path outside the input directories.")
     for folder in [*args.roots, *args.profile]:
-        if not folder.expanduser().is_dir():
+        if not folder.is_dir():
             raise ValueError(f"Not a directory: {folder}. Supply a run, batch or profile directory.")
     monitor = (lambda: _observe(args)) if args.gpu or args.daemon_directory else None
     app = Explorer(RunCatalog(args.roots), args.profile, monitor)
     if args.json:
         print(json.dumps(app.snapshot(include_files=False), ensure_ascii=False, allow_nan=False))
-    elif args.export is not None:
+    elif target is not None:
         write_snapshot(app, target)
         print(f"Saved offline snapshot: {target}")
     else:
