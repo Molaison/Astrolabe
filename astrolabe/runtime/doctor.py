@@ -13,7 +13,8 @@ from collections import namedtuple
 from shutil import which
 from typing import Any, Iterable, List, Tuple
 
-from omegaconf import OmegaConf, open_dict
+import yaml
+from omegaconf import DictConfig, OmegaConf, open_dict
 from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.runtime import runtime_requirements
@@ -23,8 +24,8 @@ from astrolabe.runtime.process_lifetime import (
     terminate_process_tree,
 )
 from astrolabe.cli.dev_wrapper import default_local_env_path_for_config_dir
+from astrolabe.config.config_merge import merge_configs
 from astrolabe.config.hydra_compose import (
-    _apply_override_config_file,
     _compose_hydra_config,
     _default_config_dir,
     _get_by_dotted_key,
@@ -64,10 +65,25 @@ def _looks_like_path(value: str) -> bool:
     return False
 
 
-def _doctor_scan_env(env_path, resolve):  # type: (pathlib.Path, bool) -> List[DoctorItem]
+def _load_doctor_env(env_path: pathlib.Path) -> DictConfig:
+    # OmegaConf.load can turn a null or string root into a mapping. Check the
+    # original document before applying OmegaConf's usual YAML semantics.
+    with env_path.open(encoding="utf-8") as stream:
+        root = yaml.compose(stream, Loader=yaml.SafeLoader)
+        if (
+            not isinstance(root, yaml.MappingNode)
+            or root.tag != yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG
+        ):
+            raise ValueError(
+                f"{env_path}: expected a YAML mapping at the document root. Use key: value entries."
+            )
+        stream.seek(0)
+        return OmegaConf.load(stream)
+
+
+def _doctor_scan_env(env_path: pathlib.Path, cfg: DictConfig, resolve: bool) -> List[DoctorItem]:
     from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
 
-    cfg = OmegaConf.load(str(env_path))
     as_obj = OmegaConf.to_container(cfg, resolve=resolve)
     items = []  # type: List[DoctorItem]
 
@@ -381,16 +397,23 @@ def _doctor_env_repo_file_items(
     return items
 
 
+def _resolve_doctor_path(value: str | pathlib.Path, option: str) -> pathlib.Path:
+    try:
+        return pathlib.Path(value).expanduser().resolve()
+    except (RuntimeError, OSError) as exc:
+        raise ValueError(f"Cannot resolve {option} {str(value)!r}: {exc} Use a valid absolute path.") from exc
+
+
 def _doctor_env_path(config_dir: pathlib.Path, ns: argparse.Namespace) -> tuple[pathlib.Path, str]:
     if ns.env is not None:
-        env_path = pathlib.Path(ns.env).expanduser().resolve()
+        env_path = _resolve_doctor_path(ns.env, "--env")
         source = "--env"
     else:
         source = "--config-dir" if ns.config_dir else "default config directory"
         env_path = default_local_env_path_for_config_dir(config_dir)
         if not env_path.exists():
             source += f", fallback because {env_path} was not found"
-            env_path = (config_dir / "env.yaml").resolve()
+            env_path = _resolve_doctor_path(config_dir / "env.yaml", "env.yaml")
     if not env_path.exists():
         raise FileNotFoundError(
             f"env.yaml not found: {env_path} ({source}). Use --env FILE to select an existing YAML file."
@@ -401,7 +424,7 @@ def _doctor_env_path(config_dir: pathlib.Path, ns: argparse.Namespace) -> tuple[
 
 
 def _cmd_doctor(ns: argparse.Namespace) -> int:
-    config_dir = pathlib.Path(ns.config_dir).expanduser().resolve() if ns.config_dir else _default_config_dir()
+    config_dir = _resolve_doctor_path(ns.config_dir, "--config-dir") if ns.config_dir else _default_config_dir()
     env_path, source = _doctor_env_path(config_dir, ns)
     resolve = bool(getattr(ns, "resolve", False) or getattr(ns, "strict", False))
     task_name = getattr(ns, "task", None)
@@ -414,6 +437,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
             print(f"task: {task_name}")
             print(f"task config: {config_dir / (task_name + '.yaml')}")
 
+    env_cfg = _load_doctor_env(env_path)
     req = getattr(ns, "task_requirements", None)
     rapidock_ckpt = "rapidock_global.pt"
     if task_name:
@@ -424,7 +448,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
         )
         # Doctor also accepts task templates that omit the base environment group.
         with open_dict(task_cfg):
-            task_cfg = _apply_override_config_file(task_cfg, env_path)
+            task_cfg = merge_configs(task_cfg, env_cfg)
         if task_cfg.get("explicit_core") is not None:
             from astrolabe.config.startup_validation import validate_startup_config
 
@@ -437,9 +461,8 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
 
     items: List[DoctorItem] = []
     if req is None:
-        items = _doctor_scan_env(env_path, resolve=resolve)
+        items = _doctor_scan_env(env_path, env_cfg, resolve=resolve)
     else:
-        env_cfg = OmegaConf.load(str(env_path))
         env_obj = OmegaConf.to_container(env_cfg, resolve=False)
         if resolve:
             keys = set(req.get("required_env_keys") or ())
