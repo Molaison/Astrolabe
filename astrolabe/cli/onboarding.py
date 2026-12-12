@@ -508,36 +508,32 @@ def prepared_cpu_command(python, argv):
         print("Use: " + shlex.join([str(python.parent / "astrolabe"), *argv]))
 
 
-def _report_command(argv: Sequence[str], *, cwd: Path, log_path: Path) -> None:
-    install_root = str(Path(__file__).resolve().parents[2])
-    python_path = os.pathsep.join(
-        value
-        for value in (install_root, os.environ.get("PYTHONPATH", ""))
-        if value
-    )
-    completed = subprocess.run(
-        list(argv),
-        cwd=str(cwd),
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env={
-            **os.environ,
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONPATH": python_path,
-        },
-        check=False,
-    )
+def _report_command(argv: Sequence[str], *, log_path: Path) -> None:
+    import traceback
+    from contextlib import redirect_stderr, redirect_stdout
+    from io import StringIO
+
+    from astrolabe.cli.main import main
+
+    args = ["posthoc", *argv]
+    with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+        try:
+            exit_code = main(args) or 0
+        except SystemExit as exc:
+            exit_code = exc.code if exc.code is not None else 0
+        except Exception:
+            traceback.print_exc()
+            exit_code = 1
+
     with log_path.open("a", encoding="utf-8") as handle:
-        handle.write("$ " + " ".join(argv) + "\n")
-        handle.write(completed.stdout)
-        if completed.stderr:
-            handle.write(completed.stderr)
-        handle.write(f"\nexit_code={completed.returncode}\n")
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout).strip()
+        handle.write(f"$ {sys.executable} -m astrolabe.cli.main " + " ".join(args) + "\n")
+        handle.write(stdout.getvalue())
+        handle.write(stderr.getvalue())
+        handle.write(f"\nexit_code={exit_code}\n")
+    if exit_code != 0:
+        detail = (stderr.getvalue() or stdout.getvalue()).strip()
         raise OnboardingError(
-            f"Demo report command failed with exit code {completed.returncode}: {detail}"
+            f"Demo report command failed with exit code {exit_code}: {detail}"
         )
 
 
@@ -554,13 +550,20 @@ def run_cpu_demo(out_dir: str | Path) -> dict[str, object]:
         raise OnboardingError(
             f"Output already exists: {out}. Choose a new --out-dir to preserve previous results."
         )
-    out.mkdir(parents=True, exist_ok=False)
+    missing = [name for name in _CPU_MODULES if find_spec(name) is None]
+    if missing:
+        raise OnboardingError(
+            f"CPU demo dependencies missing: {', '.join(missing)}. "
+            f"From the Astrolabe checkout, run {shlex.quote(sys.executable)} -m pip install -e . "
+            "and verify with astrolabe doctor."
+        )
 
     from omegaconf import OmegaConf
 
     from astrolabe.analysis.constraint_compliance import compute_geometry_metrics
     from astrolabe.core.binding_site import parse_binding_site
 
+    out.mkdir(parents=True, exist_ok=False)
     specification = {
         "binder": "A:1-85",
         "target": "B:1-87",
@@ -628,11 +631,8 @@ def run_cpu_demo(out_dir: str | Path) -> dict[str, object]:
 
     log_path = out / "logs" / "posthoc.log"
     log_path.parent.mkdir(parents=True)
-    cli = [sys.executable, "-m", "astrolabe.cli.main"]
     _report_command(
         [
-            *cli,
-            "posthoc",
             "collect",
             "--out-root",
             str(out / "raw"),
@@ -647,13 +647,10 @@ def run_cpu_demo(out_dir: str | Path) -> dict[str, object]:
             "--workers",
             "1",
         ],
-        cwd=out,
         log_path=log_path,
     )
     _report_command(
         [
-            *cli,
-            "posthoc",
             "filter",
             "--db",
             str(out / "scores.sqlite"),
@@ -664,13 +661,10 @@ def run_cpu_demo(out_dir: str | Path) -> dict[str, object]:
             "--dst",
             str(out / "selected"),
         ],
-        cwd=out,
         log_path=log_path,
     )
     _report_command(
         [
-            *cli,
-            "posthoc",
             "report",
             "--db",
             str(out / "scores.sqlite"),
@@ -683,7 +677,6 @@ def run_cpu_demo(out_dir: str | Path) -> dict[str, object]:
             "--dst",
             str(out / "report"),
         ],
-        cwd=out,
         log_path=log_path,
     )
 
