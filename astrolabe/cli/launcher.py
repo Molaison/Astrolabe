@@ -356,7 +356,6 @@ def _dispatch_runtime(root, argv, *, checkout_python=None):
         return
     profile = runtime_profile(root, argv, os.environ)
     if profile is not None:
-        # A profile replaces the checkout interpreter, bypassing its entry check.
         if checkout_python is not None and checkout_python != sys.executable:
             import subprocess
 

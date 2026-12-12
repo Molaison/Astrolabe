@@ -161,7 +161,6 @@ class RunCatalog:
         self._history = lru_cache(maxsize=4)(_history)
         self._summaries = {}
         self._artifacts = {}
-        # Discover at first use so a fresh snapshot does not scan its inputs twice.
         self._runs: dict[str, Path] = {}
 
     def _discover(self) -> dict[str, Path]:
@@ -208,7 +207,6 @@ class RunCatalog:
                                    if run.is_relative_to(root)) for run in runs}
 
         def order(run: Path):
-            # Only explicitly supplied reports can lack a numeric run prefix.
             index = parse_run_dir_index(run)
             position = index if index is not None else math.inf
             return self._sources[run], str(run.parent), position, run.name
