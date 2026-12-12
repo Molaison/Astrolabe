@@ -18,7 +18,7 @@ from threading import RLock
 from typing import NamedTuple
 
 from astrolabe.posthoc.io_utils import _STRUCT_RE, iter_scores_csv_rows
-from astrolabe.utils.run_dirs import parse_run_dir_index, run_dir_sort_key
+from astrolabe.utils.run_dirs import parse_run_dir_index
 
 _STATUS_FIELDS = {
     "execution_audit.json": "terminal_status",
@@ -205,7 +205,8 @@ class RunCatalog:
         self._history = lru_cache(maxsize=4)(_history)
         self._summaries = {}
         self._artifacts = {}
-        self._runs = self._discover()
+        # Discover at first use so a fresh snapshot does not scan its inputs twice.
+        self._runs: dict[str, Path] = {}
 
     def _discover(self) -> dict[str, Path]:
         runs = set()
@@ -249,21 +250,36 @@ class RunCatalog:
             raise ValueError(f"More than {_MAX_RUNS} runs; provide a narrower root")
         self._sources = {run: next(i for i, root in enumerate(self._roots, 1)
                                    if run.is_relative_to(root)) for run in runs}
-        ordered = sorted(runs, key=lambda p: (self._sources[p], str(p.parent), run_dir_sort_key(p)))
-        return {_token(run): run for run in ordered}
+
+        def order(run: Path):
+            # Only explicitly supplied reports can lack a numeric run prefix.
+            index = parse_run_dir_index(run)
+            position = index if index is not None else math.inf
+            return self._sources[run], str(run.parent), position, run.name
+
+        return {_token(run): run for run in sorted(runs, key=order)}
 
     def overview(self) -> list[dict]:
         """Rediscover run directories, including failed runs with no scores."""
+        return self._refresh(detail=False)
+
+    def snapshot(self) -> list[dict]:
+        """Rediscover and project all run details in one pass, without a summary pre-read."""
+        return self._refresh(detail=True)
+
+    def _refresh(self, *, detail: bool) -> list[dict]:
         with self._lock:
             current = self._discover()
             for removed in self._runs.keys() - current.keys():
                 self._summaries.pop(removed, None)
                 self._artifacts.pop(removed, None)
             self._runs = current
-            return [deepcopy(self._project(key, detail=False)) for key in self._runs]
+            return [deepcopy(self._project(key, detail=detail)) for key in self._runs]
 
     def detail(self, run_id: str) -> dict:
         with self._lock:
+            if not self._runs:
+                self._runs = self._discover()
             return deepcopy(self._project(run_id, detail=True))
 
     def _status(self, run: Path, files: dict, warnings: list[str]) -> str:
