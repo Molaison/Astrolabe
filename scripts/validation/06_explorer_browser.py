@@ -71,7 +71,17 @@ def check_device_report(page, args):
                 arg=previous,
             )
             require(warning.is_visible(), "Monitor refresh hid a failed report refresh")
-        page.locator("#reload").click()
+
+            def reload_during_poll(route):
+                page.locator("#reload").click()
+                route.continue_()
+
+            page.route("**/api/monitor", reload_during_poll, times=1)
+            with page.expect_response("**/api/profiles") as resumed:
+                page.wait_for_event("request", predicate=lambda req: req.url.endswith("/api/monitor"))
+            require(resumed.value.ok, "Reload during a device poll did not return the report")
+        else:
+            page.locator("#reload").click()
         warning.wait_for(state="hidden")
         require(rows.count() == len(devices), "Device records lost after recovery")
     page.set_viewport_size({"width": 390, "height": 820})

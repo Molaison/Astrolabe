@@ -137,6 +137,7 @@
       current = comparison = null;
       selecting = false;
       showWorkspace();
+      flushReload();
       return true;
     }
     showWorkspace();
@@ -181,6 +182,7 @@
       if (token === request) {
         selecting = false;
         comparisonOptions();
+        flushReload();
       }
     }
   }
@@ -188,6 +190,12 @@
     const list = visibleRuns();
     if (!list.some(r => r.id === selected)) select(list[0]?.id);
     else sidebar(list);
+  }
+  let reloadPending = false;
+  function flushReload() {
+    if (!reloadPending || refreshing || selecting || observing) return;
+    reloadPending = false;
+    refresh(true);
   }
   async function refresh(manual = false) {
     if (refreshing || selecting || (reportsOnly && !monitoring && !manual)) return;
@@ -234,6 +242,7 @@
       outdated("目录刷新失败：" + error.message);
     } finally {
       refreshing = false;
+      flushReload();
     }
   }
 
@@ -625,6 +634,7 @@
       await Promise.all([refreshMonitor(), readReports || !lastProfiles ? refreshReports() : null]);
     } finally {
       observing = false;
+      flushReload();
     }
   }
 
@@ -645,7 +655,10 @@
   $("reset").onclick = () => viewer.reset();
   $("reload").hidden = !!snapshot;
   $("reportHint").hidden = !!snapshot;
-  $("reload").onclick = () => refresh(true);
+  $("reload").onclick = () => {
+    reloadPending = true;
+    flushReload();
+  };
   if (!snapshot) {
     setInterval(() => { if (!document.hidden) refresh(); }, 6000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
