@@ -31,7 +31,6 @@ from astrolabe.runtime.doctor import (
     _validate_path_value,
 )
 from astrolabe.config.hydra_compose import (
-    _compose_hydra_config,
     _default_config_dir,
     _ensure_sys_path_has_repo_root,
     _get_by_dotted_key,
@@ -41,7 +40,7 @@ from astrolabe.config.hydra_compose import (
     _split_overrides_string,
     _strip_defaults_key,
 )
-from astrolabe.config.mutator_config import DISABLED_MUTATOR_TYPES, MUTATOR_DEFAULTS
+from astrolabe.config.mutator_config import DISABLED_MUTATOR_TYPES
 from astrolabe.runtime.runtime_requirements import task_requirements as _task_requirements
 
 
@@ -509,41 +508,6 @@ def _compose_expression_words(overlay_obj: dict, stage_conf: dict) -> List[str]:
     return expanded + prefixes + score_keys + loss_aliases + funcs + ops + literals
 
 
-def _compose_default_config_tree(config_dir: pathlib.Path) -> dict:
-    base_path = config_dir / "base.yaml"
-    if not base_path.exists():
-        return {}
-    cfg = _compose_hydra_config(
-        config_dir=config_dir.resolve(), config_name="base", overrides=["env=env"]
-    )
-    obj = OmegaConf.to_container(cfg, resolve=False)
-    return obj if isinstance(obj, dict) else {}
-
-
-def _flatten_dict_keys(obj: Any, *, prefix: str = "", max_depth: int = 2) -> List[str]:
-    out: List[str] = []
-
-    def _walk(node: Any, pfx: str, depth: int) -> None:
-        if depth > max_depth:
-            return
-        if isinstance(node, dict):
-            for k, v in node.items():
-                kk = str(k)
-                np = f"{pfx}.{kk}" if pfx else kk
-                out.append(np)
-                _walk(v, np, depth + 1)
-
-    _walk(obj, prefix, 1)
-    # de-dupe keep order
-    seen = set()
-    dedup: List[str] = []
-    for k in out:
-        if k not in seen:
-            dedup.append(k)
-            seen.add(k)
-    return dedup
-
-
 def _ensure_dict_at(obj: dict, dotted_key: str) -> dict:
     """
     Ensure a dict exists at dotted_key and return the live reference.
@@ -783,68 +747,64 @@ def _backend_type_choices(component: str) -> List[str]:
     ))
 
 
-def _compose_section_evaluator(overlay_obj: dict, config_dir: pathlib.Path) -> None:
+def _print_edit_summary(label: str, conf: dict) -> None:
+    kind = f" (_type={conf['_type']})" if "_type" in conf else ""
+    fields = [key for key in conf if key != "_type"]
+    listed = ", ".join(fields[:6]) or "none"
+    if len(fields) > 6:
+        listed += f" (+{len(fields) - 6} more)"
+    print(f"Editing {label}{kind}. Set fields: {listed}. :show for full edit.")
+
+
+def _compose_edit_backend(component: str, terms: dict, alias: str) -> None:
+    conf = terms.get(alias) or {}
+    if not isinstance(conf, dict):
+        conf = {}
+    _print_edit_summary(f"{component} {alias}", conf)
+    while True:
+        # Only explicit draft fields are candidates; model defaults belong to the backend.
+        fields = [key for key in conf if key != "_type"]
+        raw = _prompt_words(
+            "edit> field (Tab) or key=value (:back to stop): ",
+            [":back", ":show", ":del"] + fields,
+        )
+        if raw in {"", "b", "back", ":back"}:
+            break
+        if raw == ":show":
+            print(json.dumps(conf, indent=2, sort_keys=True))
+            continue
+        if raw.startswith(":del"):
+            dk = _prompt_choice_from_list("delete key: ", sorted(fields), allow_empty=True)
+            if dk:
+                conf.pop(dk, None)
+            continue
+        if "=" in raw:
+            key, value = raw.split("=", 1)
+            field = key.strip()
+            if field == "_type":
+                print("ERR: _type locked; delete+re-add instead")
+                continue
+            conf[field] = _parse_scalar_value(value)
+            continue
+
+        if raw == "_type":
+            continue
+        current = conf.get(raw)
+        current_text = "" if current is None else str(current)
+        prompt = f"{raw} [{current_text}]: " if current_text else f"{raw}: "
+        value = _prompt_line(prompt, default=current_text)
+        if not value:
+            continue
+        try:
+            conf[raw] = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            conf[raw] = _parse_scalar_value(value)
+    terms[alias] = conf
+
+
+def _compose_section_evaluator(overlay_obj: dict) -> None:
     evaluator_types = _backend_type_choices("evaluator")
     eval_terms = _ensure_dict_at(overlay_obj, "evaluator.evaluator_terms")
-    defaults = _compose_default_config_tree(config_dir).get("evaluator") or {}
-
-    def _edit_alias(alias: str) -> None:
-        conf = eval_terms.get(alias) or {}
-        if not isinstance(conf, dict):
-            conf = {}
-        t = str(conf.get("_type") or "").strip()
-        # Match the evaluator factory's alias normalization.
-        kind = t.lower()
-        base_node = defaults.get("mol1" if kind == "mol-1" else kind)
-        default_keys = _flatten_dict_keys(base_node)
-        while True:
-            print(json.dumps(conf, indent=2, sort_keys=True))
-            raw = _prompt_words(
-                "edit> field (Tab) or key=value (:back to stop): ",
-                [":back", ":show", ":del"]
-                + [k.split(".", 1)[0] for k in default_keys]
-                + list(conf.keys()),
-                default="",
-            ).strip()
-            if raw in {"", "b", "back", ":back"}:
-                break
-            if raw in {":show"}:
-                continue
-            if raw.startswith(":del"):
-                dk = _prompt_choice_from_list(
-                    "delete key: ",
-                    sorted([k for k in conf.keys() if k != "_type"]),
-                    allow_empty=True,
-                )
-                if dk:
-                    conf.pop(dk, None)
-                continue
-            if "=" in raw:
-                k, v = raw.split("=", 1)
-                kk = k.strip()
-                if kk == "_type":
-                    print("ERR: _type locked; delete+re-add instead")
-                    continue
-                conf[kk] = _parse_scalar_value(v)
-                continue
-
-            field = raw.strip()
-            if not field or field == "_type":
-                continue
-            cur = conf.get(field)
-            cur_s = "" if cur is None else str(cur)
-            hint = ""
-            # pull hint from base defaults if present
-            if isinstance(base_node, dict) and field in base_node:
-                hint = f" (default type={type(base_node[field]).__name__})"
-            v = _prompt_line(f"{field}{hint} [{cur_s}]: " if cur_s else f"{field}{hint}: ", default=cur_s)
-            if v.strip() == "":
-                continue
-            try:
-                conf[field] = ast.literal_eval(v)
-            except (ValueError, SyntaxError):
-                conf[field] = _parse_scalar_value(v)
-        eval_terms[alias] = conf
 
     while True:
         print("evaluator: [a]dd [e]dit [d]elete :back")
@@ -865,7 +825,7 @@ def _compose_section_evaluator(overlay_obj: dict, config_dir: pathlib.Path) -> N
                 continue
             eval_terms[alias] = {"_type": t}
             # Immediately allow setting type-specific fields (press Enter to skip).
-            _edit_alias(alias)
+            _compose_edit_backend("evaluator", eval_terms, alias)
             continue
         if cmd in {"d", "del", "delete"}:
             if not eval_terms:
@@ -881,76 +841,16 @@ def _compose_section_evaluator(overlay_obj: dict, config_dir: pathlib.Path) -> N
             alias = _prompt_choice_from_list("edit alias: ", sorted(list(eval_terms.keys())), allow_empty=True)
             if not alias:
                 continue
-            _edit_alias(alias)
+            _compose_edit_backend("evaluator", eval_terms, alias)
             continue
         if cmd in {":?", ":help"}:
             print("Add/edit evaluator_terms entries used by stages.evaluator.")
             continue
 
 
-def _compose_section_mutator(overlay_obj: dict, config_dir: pathlib.Path) -> None:
+def _compose_section_mutator(overlay_obj: dict) -> None:
     mutator_types = _backend_type_choices("mutator")
     mut_terms = _ensure_dict_at(overlay_obj, "mutator.mutator_terms")
-    defaults = _compose_default_config_tree(config_dir).get("mutator") or {}
-
-    def _edit_alias(alias: str) -> None:
-        conf = mut_terms.get(alias) or {}
-        if not isinstance(conf, dict):
-            conf = {}
-        t = str(conf.get("_type") or "").strip()
-        base_node = {}
-        for key in MUTATOR_DEFAULTS.get(t.lower(), (t,)):
-            node = defaults.get(key)
-            if isinstance(node, dict):
-                base_node.update(node)
-        default_keys = _flatten_dict_keys(base_node)
-        while True:
-            print(json.dumps(conf, indent=2, sort_keys=True))
-            raw = _prompt_words(
-                "edit> field (Tab) or key=value (:back to stop): ",
-                [":back", ":show", ":del"]
-                + [k.split(".", 1)[0] for k in default_keys]
-                + list(conf.keys()),
-                default="",
-            ).strip()
-            if raw in {"", "b", "back", ":back"}:
-                break
-            if raw in {":show"}:
-                continue
-            if raw.startswith(":del"):
-                dk = _prompt_choice_from_list(
-                    "delete key: ",
-                    sorted([k for k in conf.keys() if k != "_type"]),
-                    allow_empty=True,
-                )
-                if dk:
-                    conf.pop(dk, None)
-                continue
-            if "=" in raw:
-                k, v = raw.split("=", 1)
-                kk = k.strip()
-                if kk == "_type":
-                    print("ERR: _type locked; delete+re-add instead")
-                    continue
-                conf[kk] = _parse_scalar_value(v)
-                continue
-
-            field = raw.strip()
-            if not field or field == "_type":
-                continue
-            cur = conf.get(field)
-            cur_s = "" if cur is None else str(cur)
-            hint = ""
-            if field in base_node:
-                hint = f" (default type={type(base_node[field]).__name__})"
-            v = _prompt_line(f"{field}{hint} [{cur_s}]: " if cur_s else f"{field}{hint}: ", default=cur_s)
-            if v.strip() == "":
-                continue
-            try:
-                conf[field] = ast.literal_eval(v)
-            except (ValueError, SyntaxError):
-                conf[field] = _parse_scalar_value(v)
-        mut_terms[alias] = conf
 
     while True:
         print("mutator: [a]dd [e]dit [d]elete :back")
@@ -971,7 +871,7 @@ def _compose_section_mutator(overlay_obj: dict, config_dir: pathlib.Path) -> Non
                 continue
             mut_terms[alias] = {"_type": t}
             # Immediately allow setting type-specific fields (press Enter to skip).
-            _edit_alias(alias)
+            _compose_edit_backend("mutator", mut_terms, alias)
             continue
         if cmd in {"d", "del", "delete"}:
             if not mut_terms:
@@ -987,7 +887,7 @@ def _compose_section_mutator(overlay_obj: dict, config_dir: pathlib.Path) -> Non
             alias = _prompt_choice_from_list("edit alias: ", sorted(list(mut_terms.keys())), allow_empty=True)
             if not alias:
                 continue
-            _edit_alias(alias)
+            _compose_edit_backend("mutator", mut_terms, alias)
             continue
         if cmd in {":?", ":help"}:
             print("Add/edit mutator_terms entries used by stages.mutators (mutator.names is ignored).")
@@ -1063,10 +963,12 @@ def _compose_section_loss(overlay_obj: dict) -> None:
             conf = loss_terms.get(alias) or {}
             if not isinstance(conf, dict):
                 conf = {}
-            print(json.dumps(conf, indent=2, sort_keys=True))
-            raw = input("set 'key=value' (under loss.loss_terms.<alias>), blank stops: ").strip()
+            _print_edit_summary(f"loss {alias}", conf)
+            raw = input("set 'key=value' (blank stops): ").strip()
             while raw:
-                if "=" in raw:
+                if raw == ":show":
+                    print(json.dumps(conf, indent=2, sort_keys=True))
+                elif "=" in raw:
                     k, v = raw.split("=", 1)
                     conf[k.strip()] = _parse_scalar_value(v)
                 raw = input("... ").strip()
@@ -1090,10 +992,12 @@ def _compose_section_predocker(overlay_obj: dict) -> None:
         conf = pred_terms.get(alias) or {}
         if not isinstance(conf, dict):
             conf = {}
-        print(json.dumps(conf, indent=2, sort_keys=True))
-        raw = input("set 'key=value' (under predocker.predocker_terms.<alias>), blank stops: ").strip()
+        _print_edit_summary(f"predocker {alias}", conf)
+        raw = input("set 'key=value' (blank stops): ").strip()
         while raw:
-            if "=" in raw:
+            if raw == ":show":
+                print(json.dumps(conf, indent=2, sort_keys=True))
+            elif "=" in raw:
                 k, v = raw.split("=", 1)
                 kk = k.strip()
                 if kk == "_type":
@@ -1174,7 +1078,7 @@ def _compose_section_stages(overlay_obj: dict) -> None:
         conf = stages.get(name) or {}
         if not isinstance(conf, dict):
             conf = {}
-        print(f"edit stage: {name} (enter/b/back to stop)")
+        _print_edit_summary(f"stage {name}", conf)
         fields = [
             "evaluator",
             "oligo",
@@ -1187,9 +1091,8 @@ def _compose_section_stages(overlay_obj: dict) -> None:
             "mutation_num",
         ]
         while True:
-            print(json.dumps(conf, indent=2, sort_keys=True))
             raw = _prompt_words(
-                "stage> field (Tab) or key=value: ",
+                "stage> field (Tab) or key=value (:back to stop): ",
                 fields
                 + [":show", ":del", ":back"]
                 + eval_aliases
@@ -1198,7 +1101,8 @@ def _compose_section_stages(overlay_obj: dict) -> None:
             ).strip()
             if raw in {"", "b", "back", ":back", ":q", ":quit", ":exit"}:
                 break
-            if raw in {":show"}:
+            if raw == ":show":
+                print(json.dumps(conf, indent=2, sort_keys=True))
                 continue
             if raw.startswith(":del"):
                 _, *rest = raw.split(" ", 1)
@@ -1709,10 +1613,10 @@ def _cmd_compose(ns: argparse.Namespace) -> int:
             _compose_section_basic(overlay_obj)
             continue
         if cmd == "evaluator":
-            _compose_section_evaluator(overlay_obj, config_dir)
+            _compose_section_evaluator(overlay_obj)
             continue
         if cmd == "mutator":
-            _compose_section_mutator(overlay_obj, config_dir)
+            _compose_section_mutator(overlay_obj)
             continue
         if cmd == "loss":
             _compose_section_loss(overlay_obj)
