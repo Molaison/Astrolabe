@@ -1103,99 +1103,100 @@ def pae_min(eval_result, chain_a: str, chain_b: str):
       2) Fallback to full residue-level PAE matrices under `eval_result.pae[oligo]` using structure
          chain-to-residue indexing from `eval_result.artifacts.structures[oligo]`.
     """
-    scores: dict[str, float] = {}
+    return {
+        name: _pae_min_for_oligo(eval_result, name, chain_a, chain_b)
+        for name in eval_result.names
+    }
+
+
+def _pae_min_for_oligo(eval_result, oligo_name: str, chain_a: str, chain_b: str) -> float:
     chain_pair_scores = eval_result.overall.chain_pair_metrics or {}
     complex_paths = eval_result.artifacts.structures or {}
 
-    for oligo_name in eval_result.names:
-        # Preferred: chain-level summary matrix from evaluator outputs.
-        mats = (chain_pair_scores.get(oligo_name) or {}).get("chain_pair_pae_min")
-        if mats:
-            averaged = _mean_chain_pair_matrix(
-                mats,
-                context="pae_min.chain_pair_pae_min",
-            )
-            n = int(averaged.shape[0])
-            pair_indices = _resolve_chain_pair_indices(
-                oligo_name,
-                chain_a=chain_a,
-                chain_b=chain_b,
-                matrix_size=n,
-                context="pae_min.chain_pair",
-            )
-            selected_a_ids, selected_b_ids = _resolve_chain_pair_ids(
-                oligo_name,
-                chain_a=chain_a,
-                chain_b=chain_b,
-            )
-            pair_values = [
-                min(float(averaged[a_idx, b_idx]), float(averaged[b_idx, a_idx]))
-                for a_idx, b_idx in pair_indices
-            ]
-            if pair_values:
-                # A multi-chain target is an explicit group and is averaged
-                # pairwise.  Preserve the historical protomer-level minimum
-                # when only the binder selector expands to multiple copies.
-                if (
-                    len(selected_b_ids) > 1
-                    or len(selected_a_ids) <= 1
-                    or not _selector_is_protomer_group(chain_a)
-                ):
-                    scores[oligo_name] = float(np.mean(pair_values))
-                else:
-                    scores[oligo_name] = float(min(pair_values))
-                continue
-
-        # Fallback: compute from full residue-level PAE matrix.
-        structure_path = complex_paths.get(oligo_name)
-        mats = _resolve_residue_level_pae_matrices(eval_result, oligo_name=oligo_name)
-        if not mats or structure_path is None:
-            raise ValueError(f"Missing confidence observations, coordinates or selected chain values for {oligo_name!r}")
-        selected_a, selected_b = _resolve_chain_pair_ids(
+    # Preferred: chain-level summary matrix from evaluator outputs.
+    mats = (chain_pair_scores.get(oligo_name) or {}).get("chain_pair_pae_min")
+    if mats:
+        averaged = _mean_chain_pair_matrix(
+            mats,
+            context="pae_min.chain_pair_pae_min",
+        )
+        n = int(averaged.shape[0])
+        pair_indices = _resolve_chain_pair_indices(
+            oligo_name,
+            chain_a=chain_a,
+            chain_b=chain_b,
+            matrix_size=n,
+            context="pae_min.chain_pair",
+        )
+        selected_a_ids, selected_b_ids = _resolve_chain_pair_ids(
             oligo_name,
             chain_a=chain_a,
             chain_b=chain_b,
         )
-        pair_indices = [
-            (
-                _chain_residue_indices(structure_path, chain_a_id),
-                _chain_residue_indices(structure_path, chain_b_id),
-            )
-            for chain_a_id in selected_a
-            for chain_b_id in selected_b
-            if chain_a_id != chain_b_id
-        ]
-        pair_indices = [
-            (a_idx, b_idx)
+        pair_values = [
+            min(float(averaged[a_idx, b_idx]), float(averaged[b_idx, a_idx]))
             for a_idx, b_idx in pair_indices
-            if a_idx.size and b_idx.size
         ]
-        if not pair_indices:
-            raise ValueError(f"Missing confidence observations, coordinates or selected chain values for {oligo_name!r}")
-        per_matrix_vals: list[float] = []
-        for matrix in mats:
-            pair_vals = [
-                _pae_min_between_chains(
-                    matrix,
-                    chain_a_idx=a_idx,
-                    chain_b_idx=b_idx,
-                )
-                for a_idx, b_idx in pair_indices
-            ]
-            if pair_vals:
-                if (
-                    len(selected_b) > 1
-                    or len(selected_a) <= 1
-                    or not _selector_is_protomer_group(chain_a)
-                ):
-                    per_matrix_vals.append(float(np.mean(pair_vals)))
-                else:
-                    per_matrix_vals.append(float(min(pair_vals)))
-        if not per_matrix_vals:
-            raise ValueError(f"Missing selected confidence values for {oligo_name!r}")
-        scores[oligo_name] = float(np.mean(per_matrix_vals))
+        if pair_values:
+            # A multi-chain target is an explicit group and is averaged
+            # pairwise.  Preserve the historical protomer-level minimum
+            # when only the binder selector expands to multiple copies.
+            if (
+                len(selected_b_ids) > 1
+                or len(selected_a_ids) <= 1
+                or not _selector_is_protomer_group(chain_a)
+            ):
+                return float(np.mean(pair_values))
+            return float(min(pair_values))
 
-    return scores
+    # Fallback: compute from full residue-level PAE matrix.
+    structure_path = complex_paths.get(oligo_name)
+    mats = _resolve_residue_level_pae_matrices(eval_result, oligo_name=oligo_name)
+    if not mats or structure_path is None:
+        raise ValueError(f"Missing confidence observations, coordinates or selected chain values for {oligo_name!r}")
+    selected_a, selected_b = _resolve_chain_pair_ids(
+        oligo_name,
+        chain_a=chain_a,
+        chain_b=chain_b,
+    )
+    pair_indices = [
+        (
+            _chain_residue_indices(structure_path, chain_a_id),
+            _chain_residue_indices(structure_path, chain_b_id),
+        )
+        for chain_a_id in selected_a
+        for chain_b_id in selected_b
+        if chain_a_id != chain_b_id
+    ]
+    pair_indices = [
+        (a_idx, b_idx)
+        for a_idx, b_idx in pair_indices
+        if a_idx.size and b_idx.size
+    ]
+    if not pair_indices:
+        raise ValueError(f"Missing confidence observations, coordinates or selected chain values for {oligo_name!r}")
+    per_matrix_vals: list[float] = []
+    for matrix in mats:
+        pair_vals = [
+            _pae_min_between_chains(
+                matrix,
+                chain_a_idx=a_idx,
+                chain_b_idx=b_idx,
+            )
+            for a_idx, b_idx in pair_indices
+        ]
+        if pair_vals:
+            if (
+                len(selected_b) > 1
+                or len(selected_a) <= 1
+                or not _selector_is_protomer_group(chain_a)
+            ):
+                per_matrix_vals.append(float(np.mean(pair_vals)))
+            else:
+                per_matrix_vals.append(float(min(pair_vals)))
+    if not per_matrix_vals:
+        raise ValueError(f"Missing selected confidence values for {oligo_name!r}")
+    return float(np.mean(per_matrix_vals))
 
 
 @loss_registry.register(
@@ -1233,13 +1234,7 @@ def scaled_pae_min(eval_result, chain_a: str, chain_b: str, cutoff: float = 10.0
                 for target_id in selected_b:
                     if binder_id == target_id:
                         continue
-                    one_pair = pae_min(
-                        eval_result,
-                        chain_a=binder_id,
-                        chain_b=target_id,
-                    ).get(oligo_name)
-                    if one_pair is not None:
-                        pair_raw.append(float(one_pair))
+                    pair_raw.append(_pae_min_for_oligo(eval_result, oligo_name, binder_id, target_id))
             if pair_raw:
                 scores[oligo_name] = float(
                     np.mean(
@@ -1251,9 +1246,6 @@ def scaled_pae_min(eval_result, chain_a: str, chain_b: str, cutoff: float = 10.0
                 )
                 continue
 
-        raw = pae_min(eval_result, chain_a=chain_a, chain_b=chain_b).get(oligo_name)
-        if raw is None:
-            raise ValueError(f"Missing PAE minimum for {oligo_name!r}")
-        else:
-            scores[oligo_name] = float(np.clip(1.0 - (float(raw) / cutoff_val), 0.0, 1.0))
+        raw = _pae_min_for_oligo(eval_result, oligo_name, chain_a, chain_b)
+        scores[oligo_name] = float(np.clip(1.0 - (raw / cutoff_val), 0.0, 1.0))
     return scores
