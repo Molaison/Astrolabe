@@ -35,7 +35,9 @@ an explicit global `--config-dir` selects the same checks as `astrolabe env doct
 The latter also supports `--format json`. To select an environment file,
 use `--env FILE`. Otherwise Astrolabe tries `env/env_local.yaml`, then
 `env.yaml`, under the configuration directory. A malformed YAML root still
-fails with `--soft-fail`.
+fails with `--soft-fail`. With no task selected, local path fields such as
+`data_dir`, `input_file` and `tool_path` treat `tools/example` and
+`./tools/example` alike. The check starts at the environment file's directory.
 
 `astrolabe demo` reads the bundled `9TP_cid.cif` prediction, computes contact
 geometry for chains A:1-85 and B:1-87 at an 8 Angstrom cutoff, and runs the
@@ -96,13 +98,27 @@ them. Add `--gpu` to sample host devices or `--daemon-directory DIR` to show
 the queue of a verified daemon. The viewer never assigns a host sample to
 an individual run. Host spans do not measure GPU active time.
 
+To inspect **only** the saved report, omit the run directories:
+
+```bash
+astrolabe explore --profile SESSION_DIR
+```
+
+This opens diagnostics directly. It does not look for runs or attach their
+artifacts. Select **刷新** to reread the report. If the read fails, the
+warning stays visible until a report read succeeds. A fresh device sample
+does not clear it. A series number refers to its position in this report,
+not a GPU index. Coverage tells you how much of the session was sampled,
+not how long a task was active.
+
 ```bash
 astrolabe explore outputs/cpu-demo --json > runs.json
 astrolabe explore outputs/cpu-demo --export review.html
 ```
 
 `--json` emits `astrolabe.explorer/1` with the histories and artifact names.
-The HTML snapshot embeds scores, sequences and raw coordinates. Share it
+When given run directories, the HTML snapshot embeds scores, sequences and
+raw coordinates. Reports can also contain names and error messages. Share it
 only with authorized readers. Use a new path outside the input directories.
 The viewer refuses symlinks. Select narrower roots if you reach 256 runs,
 4,096 directory entries or the 32 MiB attachment budget. Individual reports
@@ -117,7 +133,11 @@ workers. For complete YAML, keep `--dry-run` and add `--print-config`.
 Redirecting the dry run also writes YAML to stdout and the plan to stderr.
 **Using `--print-config` alone does not prevent execution.**
 
-The `config compose` editor shows the selected component and edited fields.
+For the bundled configuration directory, the template picker and shell
+completion omit environment and installer files, profiling settings and
+`.overlay.yaml` files. In a custom directory, only `env.yaml` is reserved.
+Explicit names still use the existing resolver. The `config compose` editor shows the selected
+component and edited fields.
 Use `:show` to inspect the draft. The editor does not offer the model's
 internal defaults as task options.
 

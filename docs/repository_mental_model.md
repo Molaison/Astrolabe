@@ -503,6 +503,13 @@ the cached view. `utils.report_io` pins directories and verifies file identity
 while reading. The browser accepts a comparison only when both detail
 versions match the listing. A failed refresh must not relabel old data.
 
+`profiling.report.gpu_sampling` projects the saved device rows for the
+terminal, HTML and Explorer. The per-report position is not a hardware
+identity. There is no task-active-time calculation. In reports-only mode
+the Explorer has no run catalog or artifact routes. Successful monitor
+refreshes cannot clear a failed report read. See the
+[device observation checks](architecture_convergence.md#device-observation-20261212).
+
 `profiling.explorer` projects published summaries. It checks the original
 process and thread identities, time window and module statistics before
 joining a host trace. The viewer never owns a daemon, retries a request or

@@ -20,6 +20,9 @@ Keep full configuration in explicit exports and run records. Use the
 [read-only Explorer](docs/getting_started.md#inspect-existing-runs) for local
 history and the [acceptance ledger](docs/architecture_convergence.md#run-explorer-20261212)
 for the limits of the CPU, host-timing and browser evidence.
+The [standalone device report](docs/architecture_convergence.md#device-observation-20261212)
+distinguishes sampled device utilization from job activity. Reopening completed
+work is not evidence that interrupted work resumed.
 
 The supervised AF3 SIF at frozen source `286ac178` passed build, clean imports
 and the installed native CPU workflow. Its original dual-seed GPU canary failed

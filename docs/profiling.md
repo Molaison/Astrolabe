@@ -57,7 +57,17 @@ astrolabe profile compare /path/to/before /path/to/after --output comparison
 
 终端默认显示会话状态、耗时、异常和报告位置。使用 `--json` 或重定向标准输出可保留完整 JSON。
 HTML 报告引用同目录的 JSON，不再直接展示完整配置。只读查看已有报告可用
-`astrolabe explore RUN_DIR --profile SESSION_DIR`，不会重建或改写报告。
+`astrolabe explore --profile SESSION_DIR`。无需附带运行目录，也不会重建或改写报告。
+只有要同时查看轨迹时才在 `--profile` 前指定运行目录。
+
+**设备利用率不是任务活跃率。** 每组数据对应原报告中的一个设备采样序列，
+编号是本报告内的顺序，不是 GPU 编号。时间加权利用率包含同卡其他工作。
+覆盖率表示会话中有有效采样区间的时间比例。采样缺失显示为未知，实测零保留为零。
+仅打开报告时，页面直接展开设备记录。网页刷新设备读数不会清除报告读取失败的提示。
+
+`explore --json` 的 `profiles[].gpu_sampling` 保留 `status`、`series` 和 `omitted`。
+状态区分已观测、未启用、不可用和未知。每份报告最多显示前 64 组中的有效记录。
+多设备不合并，原单卡标量仍为空。若关闭 GPU 采样，原 `coverage_pct` 仅表示 CPU 覆盖率。
 
 两个命令只读原始采集数据。比较会显示配置与源码差异、模块耗时比率以及缺失证据；
 它是诊断对照，不自动宣称科学等价或性能提升。

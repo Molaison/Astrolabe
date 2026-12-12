@@ -1,5 +1,77 @@
 # Architecture convergence implementation ledger
 
+<a id="device-observation-20261212"></a>
+## Astrolabe-4o9.16: distinguish recorded GPU samples from task activity (2026-12-12)
+
+The operator can open a saved report without exporting an unrelated trajectory.
+This is a reporting and general CLI change. It does not implement production
+scheduling or establish a throughput gain. Baseline `main@e595bdfc`. Integrated
+code `abbb34e6` includes the two independent CLI changes and review corrections.
+
+**Observed counterexample.** On f102 the ordinary repository architecture
+check took 14.976 s inside one observation window. No accelerator work was
+requested. Each of two device series contained 24 samples. Both recorded a
+time-weighted device mean of 0% with 98.9981% sampling coverage. At baseline
+the Explorer showed neither series. The new CLI, HTML and viewer use one
+projection of the original report. They keep measured zero, missing intervals,
+disabled collection and an unreadable report distinct. There is no job-level
+active-time denominator or claim of GPU starvation. The host clock difference
+and missing inference boundary remain in the report warnings.
+
+**Evidence.** On f102, `T=/tmp/zpzeng/Astrolabe-4o9.16.kyg75dCq`.
+`S=$T/01_host/profile/d599ecaecc6f4152942ae84a76d2a6da`. The documented
+`profile_session` API observed `/usr/bin/python3.11 scripts/validation/architecture_ratchet.py`
+under `repository.architecture_check`, with device observation enabled and
+0.5 s nominal interval. Checkout interpreter
+`/tmp/zpzeng/arch-clean-main-OI5VCL/venv/bin/python`, Python 3.11.13.
+`decisions.tsv` and `01_baseline.log` retain the context. Replay from outside
+the checkout with the installed wheel, using a new export name:
+
+```bash
+T=/tmp/zpzeng/Astrolabe-4o9.16.kyg75dCq
+S="$T/01_host/profile/d599ecaecc6f4152942ae84a76d2a6da"
+A="$T/16_install/venv/bin/astrolabe"
+rtk proxy "$A" explore --profile "$S" --json
+rtk proxy "$A" explore --profile "$S" --export "$T/device-review.html"
+rtk proxy "$A" explore --profile "$S" --gpu
+# In another terminal, from the checkout, set URL to the printed loopback address.
+rtk proxy /xcf26/zpzeng/miniconda/bin/python -B scripts/validation/06_explorer_browser.py \
+  "$URL" --device-report "$S" --host-samples --interrupt
+```
+
+**Independent findings.** A monitor response erased a failed report read
+(`11_fresh.log`). A manual refresh during a later poll was silently dropped
+(`21_overlap.log`). The report warning now belongs to the report and clicks
+during a read result in one pending reload. An initial template fix also
+hid user-defined `profiling.yaml`. The built-in support-file list now applies
+only to the bundled directory. Review also found that `python_bin` escaped
+the generic path check. Removed one redundant comment and reused the existing
+field classifier. No suppressions or outstanding comment exceptions.
+
+| Gate | Status | Public check, result and evidence relative to T |
+| --- | --- | --- |
+| A1–A6, B2, C1, C4, E4, E6–E9 | N/A | No scientific contract, backend, model, compilation, selection, delivery or replicate change. |
+| B1, B3, F1, F2 | PASS | `git branch -a`, `git worktree list`, `bd show Astrolabe-4o9.16`, existing CLI and projection callers. One integrator, isolated templates and diagnostic worktrees. No new collector. |
+| B4, C6, D1 | PASS | `astrolabe doctor --env FILE` and `env doctor --env FILE --format json` with `paths/` and `18_cli/`. Existing ordinary files exit 0. Both missing relative spellings exit 2, soft failure reports the missing item and exits 0. URLs and labels excluded. `paths/04_acceptance.txt`, `18_cli/19_diag-*`, `25-missing.json`. |
+| B5, D2, D4 | PASS | `completion complete --shell bash --cword 3 -- config compose --task ""`, Zsh and PTY `config compose --base template`. Built-in non-tasks hidden. Custom `--config-dir` shows both user templates and still omits `env.yaml`. `templates/`, `20_before-bash.log`, `22_custom.tty`, `25_{custom,default}-*.log`. Explicit resolution unchanged. |
+| D5, D7 | PASS | `git archive abbb34e6`, `uv build --offline --wheel --python /usr/bin/python3.11 --out-dir dist src`, fresh `uv venv`, prior 30 pinned CPU packages from `/tmp/zpzeng/Astrolabe-4o9.15.LcJU8KWC/15_clean/pinned-deps.txt`, `uv pip install --offline --python venv/bin/python dist/*.whl`, `uv pip check` (31 compatible). `env -i`, isolated HOME, no PYTHONPATH, `16_install/`. |
+| D6, E1–E3, E5 | PASS | `profile report`, `profile compare` and `explore --profile` on the same source and the earlier two non-model control sessions. `02_original.json`, `03_original.json`, `04_report.tty`, `05_compare.tty`, `15_fields.log`, `17_missing.json`, `25_device.json`. Both series preserved, no combined figure. Missing input and explicitly empty run roots exit 2. |
+| F3, F4, F5 | PASS | `git diff --check e595bdfc`, [user guide](getting_started.md#inspect-existing-runs), [profiling](profiling.md), public CLI and browser. `python3 scripts/validation/architecture_ratchet.py` and the Python 3.11 run exit 0 with no regressions or lower ceilings (`24_ratchet.log`, `24_ast.log`). No unit or hash tests. |
+| G1–G4 | PASS | Chromium 145, live and offline. `23_concurrent.log` covers a failed read, a new monitor timestamp, and a click while another real poll was pending. `15_mixed.log` checks existing history and comparison rollback. `13_portable.log` retains an initial screenshot error. A separate same-input attempt succeeded (`14_portable.log`), not a new observation. Installed `25_device.html`, `25_browser.log` and the published frame show two series and no run attachments. |
+| F6, G5, G6 | PASS | Only this bounded reporting outcome is closed. No unknown attempt resumed or resubmitted. The production items below are not passed. |
+| C2, C3, C5, C7, D3 | BLOCKED | No production scheduling, throughput, job-level active time, starvation attribution, multi-GPU repeat, native Beam interruption or checkpoint recovery qualification here. |
+
+**Historical limits.** The r58 device means in [profiling](profiling.md)
+are not a current production active-time measurement. The native Beam record
+covered reopening finished work. The interruption control used a non-native
+evaluator. Neither establishes native mid-run recovery on this version.
+Existing owners remain open for evaluator evidence (`Astrolabe-4o9.1` and
+`.5`), proposal composition (`.3`), loss coverage (`.6`), compatibility
+retirement (`.8`), Beam (`.11`), persistence (`.12`) and isolated backend
+qualification (`.14`). No production threshold or method was changed.
+To recover the view, reread the same saved report. Closing the viewer does
+not change a job or checkpoint. The software rollback reference is `e595bdfc`.
+
 <a id="run-explorer-20261212"></a>
 ## Astrolabe-4o9.15: read-only Run Explorer, concise CLI and CPU demo (2026-12-12)
 
