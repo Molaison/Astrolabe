@@ -147,7 +147,9 @@ class ScoreObservation:
 
     @property
     def status(self) -> str:
-        if self.availability is not None:
+        # A declared limitation survives finite values. Published arrays can
+        # change in place, so even a declared present value needs rechecking.
+        if self.availability not in (None, "present"):
             return self.availability
         if self.metric.values is None:
             return "missing"
@@ -418,10 +420,8 @@ class Confidence:
         contexts = {(record.producer, record.request_id) for record in records}
         if sample is not None and len(contexts) > 1:
             raise ValueError(f"{metric}/{subject}/{sample}: choose an explicit producer and request_id")
-        present = sum(record.metric.values is not None for record in records)
-        complete = sum(record.metric.values is not None and np.asarray(record.metric.values).size > 0
-                       and bool(np.all(np.isfinite(record.metric.values))) for record in records)
-        status = "present" if complete == len(records) else "partial" if present else "missing"
+        statuses = {record.status for record in records}
+        status = statuses.pop() if len(statuses) == 1 else "partial"
         return ConfidenceResult(metric, subject, actual_scope, status, records)
 
     def values(self, metric: str, subject: str, *, scope: str | None = None) -> list[Any]:
