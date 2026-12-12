@@ -220,6 +220,24 @@ def configured_repeat_count(cfg: Mapping[str, Any]) -> int:
     return count
 
 
+def needs_separate_outputs(cfg: Mapping[str, Any]) -> bool:
+    """These adapters create the planned directory itself, not a new run below it."""
+    from astrolabe.config.configuration import SearchAlgorithm, selected_search_target
+
+    return selected_search_target(cfg) in {
+        SearchAlgorithm.PROTEIN_BEAM, SearchAlgorithm.RNA_BEAM,
+    } and configured_repeat_count(cfg) > 1
+
+
+def _resuming(cfg: Any) -> bool:
+    conf = cfg if isinstance(cfg, DictConfig) else OmegaConf.create(cfg)
+    return any(
+        OmegaConf.select(conf, key) is True for key in (
+            "search.resume", "search.execution.resume", "recovery.resume",
+        )
+    )
+
+
 def plan_repeat_runs(base_cfg: Any, *, seed: str | None = None) -> tuple[RepeatRun, ...]:
     """Validate and plan every repeat before execution starts."""
 
@@ -267,6 +285,18 @@ def plan_repeat_runs(base_cfg: Any, *, seed: str | None = None) -> tuple[RepeatR
         raise TypeError("repeat_plan.output must be a string path template")
     if output_pattern and out_dir is None:
         raise ValueError("repeat_plan.output requires an output directory")
+
+    separate_outputs = needs_separate_outputs(cfg)
+    namespace = None
+    if separate_outputs:
+        if _resuming(base_cfg) or base_cfg.get("root_prediction_receipt") is not None:
+            raise ValueError("Resuming or importing a root prediction requires exactly one repeat.")
+        if out_dir is None:
+            raise ValueError("This search requires out_dir for repeat outputs.")
+        if not output_pattern:
+            namespace = f"batch_{uuid4().hex}"
+            out_dir /= namespace
+            output_pattern = "repeat_{repeat:03d}"
 
     initial_spec = repeat_plan.get("initial_sequence")
     if initial_spec is not None and starts:
@@ -330,26 +360,29 @@ def plan_repeat_runs(base_cfg: Any, *, seed: str | None = None) -> tuple[RepeatR
                 output=output,
                 start=start,
                 initial_sequence=initial_sequence,
+                raw_namespace=namespace,
             )
         )
+    if separate_outputs:
+        roots = {run.output.resolve() for run in planned}
+        if len(roots) != count:
+            raise ValueError("Each repeat must have a separate output directory.")
+        if any(root in roots for path in roots for root in path.parents):
+            raise ValueError("Repeat output directories cannot be nested.")
     return tuple(planned)
 
 
 def plan_cli_repeats(cfg: Any, *, count: int | None, seed: str | None) -> tuple[RepeatRun, ...]:
     """Apply CLI controls and isolate fresh repeats that share an output root."""
-    from astrolabe.config.configuration import SearchAlgorithm, validate_execution_selection
+    from astrolabe.config.configuration import validate_execution_selection
 
-    algorithm = validate_execution_selection(cfg)
+    validate_execution_selection(cfg)
     if count is not None:
         with open_dict(cfg):
             cfg.repeats = count
             if OmegaConf.select(cfg, "repeat_plan.count") is not None:
                 cfg.repeat_plan.count = count
-    resuming = any(
-        OmegaConf.select(cfg, key) is True for key in (
-            "search.resume", "search.execution.resume", "recovery.resume",
-        )
-    )
+    resuming = _resuming(cfg)
     replaying_root = cfg.get("root_prediction_receipt") is not None
     if resuming and seed is not None:
         raise ValueError("A resume uses its original seed. Remove --seed.")
@@ -358,30 +391,10 @@ def plan_cli_repeats(cfg: Any, *, count: int | None, seed: str | None) -> tuple[
     planned = plan_repeat_runs(cfg, seed=seed)
     if len(planned) > 1 and (resuming or replaying_root):
         raise ValueError("Resuming or importing a root prediction requires exactly one repeat.")
-    if resuming:
+    if resuming or planned[0].raw_namespace is not None:
         return planned
 
     namespace = f"batch_{uuid4().hex}"
-    if len(planned) > 1 and algorithm in {
-        SearchAlgorithm.PROTEIN_BEAM, SearchAlgorithm.RNA_BEAM,
-    }:
-        plan = cfg.get("repeat_plan") or {}
-        if not (plan.get("output") or plan.get("output_pattern")):
-            planned = tuple(
-                replace(run, output=run.output / namespace / f"repeat_{run.number:03d}")
-                if run.output is not None else run
-                for run in planned
-            )
-        roots = set()
-        for run in planned:
-            if run.output is None:
-                raise ValueError("This search requires out_dir for repeat outputs.")
-            root = run.output.resolve()
-            if root in roots:
-                raise ValueError("Each repeat must have a separate output directory.")
-            roots.add(root)
-        if any(root in roots for path in roots for root in path.parents):
-            raise ValueError("Repeat output directories cannot be nested.")
     return tuple(replace(run, raw_namespace=namespace) for run in planned)
 
 
