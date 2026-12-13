@@ -357,8 +357,9 @@ def main():
         results.extend(foreground(root, env, action) for action in (
             "drain", "output", "close_error", "long_path", "log_error", "crash", "stall",
         ))
-        print("PASS" if all(results) else "FAIL")
-        return int(not all(results))
+        passed = all(results)
+        print("PASS" if passed else "FAIL")
+        return int(not passed)
 
 
 if __name__ == "__main__":
