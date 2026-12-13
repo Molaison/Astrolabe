@@ -1,7 +1,7 @@
 :root {
   color-scheme: light;
   --ink: #163039; --dim: #5e747a; --line: #dce6e6; --jade: #00776f;
-  --mint: #e3f5ef; --warm: #be6b28; --rail: #102e35;
+  --mint: #e3f5ef; --rail: #102e35;
   --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   font: 14px/1.55 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
   color: var(--ink); background: #f1f5f5;
@@ -27,10 +27,10 @@ select:hover { border-color: #7eafab }
 aside { background: var(--rail); color: #effdfc; height: 100vh; position: sticky; top: 0; display: flex; flex-direction: column; min-width: 0 }
 .brand { padding: 24px 20px 25px; font-size: 22px; font-weight: 650; line-height: 1.22; letter-spacing: -.5px }
 .brand svg { color: #7ed2c6 }
-.brand small, .eyebrow { display: block; letter-spacing: 2px; font-weight: 600; font-size: 10px; margin-top: 5px; color: #97bec0 }
+.brand small { display: block; letter-spacing: 2px; font-weight: 600; font-size: 10px; margin-top: 5px; color: #97bec0 }
 .filters { padding: 0 18px 16px }
 .filters .section-title { margin-bottom: 12px }
-#runCount, .aside-foot, .group { font-size: 12px; color: #adc9cb }
+#runCount, .aside-foot { font-size: 12px; color: #adc9cb }
 .filters input, .filters select, #reload { border-color: #39565c; background: #1b3a41; color: #effdfc }
 .filters input { width: 100%; margin-bottom: 8px; padding: 9px 11px }
 .filters input::placeholder { color: #a2bec2 }
@@ -42,7 +42,7 @@ aside { background: var(--rail); color: #effdfc; height: 100vh; position: sticky
 .run:hover { background: #1d4349 }
 .run[aria-current=true] { background: #214c51; border-color: #45817e; box-shadow: inset 3px 0 #8de2cd }
 .run b { display: block; overflow-wrap: anywhere; font-size: 14px; font-weight: 550 }
-.run small { font-size: 11px; color: #bad3d5; flex-shrink: 0 }
+.run small { font-size: 11px; color: #bad3d5 }
 .run .section-title { margin: 1px 0 7px }
 .aside-foot { margin-top: auto; padding: 17px 20px; border-top: 1px solid #315159 }
 .light { width: 7px; height: 7px; background: #efc182; border-radius: 50% }
@@ -65,11 +65,10 @@ main { padding: 0 clamp(17px,3.1vw,52px) 24px; min-width: 0; max-width: 1700px; 
 .columns { display: grid; grid-template-columns: minmax(0,1.28fr) minmax(330px,1fr); gap: 18px; align-items: start }
 .stack { display: grid; gap: 18px; min-width: 0; grid-template-columns: minmax(0,1fr) }
 .panel { background: white; border: 1px solid var(--line); border-radius: 13px; padding: 18px 20px; min-width: 0; box-shadow: 0 2px 4px #132e3403 }
-.state { font-size: 11px; font-weight: 550; letter-spacing: 0; border-radius: 5px; padding: 3px 7px; line-height: 1.45; background: #edf1f2; color: #50656d; overflow-wrap: anywhere }
+.state { font-size: 11px; font-weight: 550; letter-spacing: 0; border-radius: 5px; padding: 3px 7px; line-height: 1.45; overflow-wrap: anywhere }
 .ok { color: #10695c; background: var(--mint) }
 .bad { background: #fff0e7; color: #a13d20 }
 .busy { background: #e4effc; color: #286091 }
-.run .state { color: #cee0e3; background: #ffffff12 }
 .run .ok { color: #9ae6ce; background: #3cc6ac1a }
 .run .bad { color: #ffc2a4; background: #ff98661c }
 .run .busy { color: #b9dfff; background: #68a4fb26 }
@@ -80,11 +79,11 @@ main { padding: 0 clamp(17px,3.1vw,52px) 24px; min-width: 0; max-width: 1700px; 
 #plot svg { display: block; width: 100%; overflow: visible }
 #plot.single { min-height: 0; margin-top: 13px }
 #legend:empty { display: none }
-#plot text,.spark text { fill: var(--dim); font: 11px var(--mono) }
+#plot text { fill: var(--dim); font: 11px var(--mono) }
 #plot circle[tabindex] { cursor: pointer }
 #plot circle[tabindex]:hover { stroke-width: 4 }
 .legend { font-size: 11px; color: var(--dim); gap: 12px }
-.legend i,.swatch { display: inline-block; width: 10px; height: 3px; margin-right: 5px; vertical-align: middle; border-radius: 9px }
+.legend i { display: inline-block; width: 10px; height: 3px; margin-right: 5px; vertical-align: middle; border-radius: 9px }
 .legend span { overflow-wrap: anywhere }
 #viewer select { width: 100%; font-size: 12px }
 #model { margin: 12px 0 0 }
@@ -124,7 +123,7 @@ dd { text-align: right }
 footer { margin-top: 23px }
 #diagnostics .panel { margin-bottom: 16px }
 #diagnostics h2 { overflow-wrap: anywhere }
-#diagnostics p { color: var(--dim); margin: 10px 0; font-size: 13px; overflow-wrap: anywhere }
+#diagnostics p { color: var(--dim); margin: 9px 0; font-size: 13px; overflow-wrap: anywhere }
 #failures button { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); width: 100%; padding: 11px 0; margin-top: 8px; overflow-wrap: anywhere }
 .facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(135px,1fr)); gap: 8px; margin: 12px 0 }
 .fact { background: #f4f8f8; padding: 10px 14px; border-radius: 8px; font-size: 12px; color: var(--dim) }
@@ -135,16 +134,13 @@ footer { margin-top: 23px }
 .bar i { display:block; height: 10px; background: #2d938c; border-radius: 3px }
 .bar small { text-align: right; font-size: 11px }
 .bar svg { display: block }
-#diagnostics h2, #diagnostics p { overflow-wrap: anywhere }
-#diagnostics p { margin: 9px 0 }
 .profiles-only { display: block }
 .profiles-only aside { height: auto; position: static; flex-direction: row; align-items: center; flex-wrap: wrap }
 .profiles-only .aside-foot { margin: 0 0 0 auto; border: none }
 .profiles-only .filters, .profiles-only #runs, .profiles-only .top,
 .profiles-only #failurePanel, .profiles-only footer { display: none }
 .profiles-only main { max-width: 1060px }
-#overlay { min-width: 0; flex: 1 }
-#model { width: 100% }
+#overlay { flex: 1 }
 #space:focus-visible { outline-offset: -3px }
 @media(max-width:1120px) {
   body { grid-template-columns: 232px minmax(0,1fr) }
