@@ -62,11 +62,11 @@ def _observe(args):
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             result["warnings"].append(f"GPU sample unavailable: {type(exc).__name__}")
     if args.daemon_directory:
-        from astrolabe.cli.daemon_cli import DaemonCliError, collect_status
+        from astrolabe.cli.daemon_cli import collect_status
         for directory in args.daemon_directory:
             try:
                 record, = collect_status(directory=directory)
-            except (DaemonCliError, OSError, ValueError) as exc:
+            except (OSError, ValueError) as exc:
                 result["warnings"].append(f"{directory.name}: daemon status unavailable ({type(exc).__name__})")
                 continue
             item = {k: record.get(k) for k in ("backend", "state", "generation_verified")}
