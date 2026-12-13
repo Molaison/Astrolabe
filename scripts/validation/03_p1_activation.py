@@ -27,7 +27,6 @@ def isolated_checkout(work):
         path = checkout / name
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(SOURCE / name, path, follow_symlinks=False)
-    # The installer publishes only tracked config entries.
     subprocess.run(["git", "add", "config"], cwd=checkout, check=True)
     return checkout
 
@@ -204,7 +203,6 @@ def verify(work, wheel):
     activate_host()
     check("switch back", python)
 
-    # The pre-existing native format, plus a user-defined command.
     native = [
         {"command": [name], "backend": "native", "python": str(python), "env": {"GH_WEIGHT_AF3": "/models"}}
         for name in ("run", "env", "doctor", "config", "refold", "design", "posthoc")
