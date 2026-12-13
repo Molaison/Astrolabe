@@ -691,7 +691,7 @@ def _gpu_html(summary, prefix=""):
 def _html(summary, *, records=None):
     sections = []
     if "full_run_window" in summary:
-        title, evidence_file = _escaped("Astrolabe profiling report"), _escaped("summary.json")
+        title, evidence_file = "Astrolabe profiling report", "summary.json"
         keys = ("count", "errors", "total_inclusive_wall_ns", "union_active_wall_ns", "mean_ns", "p50_ns", "p95_ns", "max_ns", "thread_cpu_ns", "max_simultaneous_host_spans")
         headers = ("module", "count", "errors", "inclusive total (ms)", "union active (ms)", "mean (ms)", "p50 (ms)", "p95 (ms)", "max (ms)", "thread CPU (ms)", "max simultaneous host spans")
         modules = sorted(summary["modules"].items(), key=lambda item: (-(item[1]["total_inclusive_wall_ns"] or 0), item[0]))
@@ -754,7 +754,7 @@ def _html(summary, *, records=None):
                 )
             )
     else:
-        title, evidence_file = _escaped("Astrolabe diagnostic comparison"), _escaped("comparison.json")
+        title, evidence_file = "Astrolabe diagnostic comparison", "comparison.json"
         sections.append(_gpu_html(summary["baseline"], "Baseline / "))
         sections.append(_gpu_html(summary["candidate"], "Candidate / "))
         sections.append("<h2>Same-module diagnostic comparison</h2>")
@@ -767,7 +767,8 @@ def _html(summary, *, records=None):
                                                                    for item in summary.get("warnings", []) + summary.get("limitations", [])) + "</ul>")
     return ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
-            "<title>" + title + "</title><style>body{font:14px system-ui;margin:2em;color:#17212b}"
+            f"<title>{title}</title>"
+            "<style>body{font:14px system-ui;margin:2em;color:#17212b}"
             "table{border-collapse:collapse;display:block;overflow:auto}th,td{border:1px solid #bcc6d0;padding:.4em;text-align:left}"
             ".chart{overflow-x:auto}svg{min-width:1000px;width:100%;font:12px system-ui}</style><body>"
             f"<h1>{title}</h1>"
