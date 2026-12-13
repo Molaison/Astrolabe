@@ -1,5 +1,37 @@
 # Architecture convergence implementation ledger
 
+<a id="prune-20261213"></a>
+## Astrolabe-1b8: CLI and Explorer cleanup (2026-12-13)
+
+Reviewed the 55 changed paths in `622ce317..003ae1b2`. The behavior baseline
+is **003ae1b2**, not the pre-P1 tree. Executable candidate **595f0fca**.
+On f102, `T=/tmp/zpzeng/Astrolabe-1b8.VOgXA0aJ`. See `12_checks.json` for
+commands, inputs, environments and exit codes. Replay in separate checkouts
+and fresh output directories. Checkout Python 3.11.13, CUDA disabled.
+
+Two counterexamples justify changes beyond deletion. With one read failing,
+the catalog reused the failed summary indefinitely because the file metadata
+never changed. An error revision now expires at the next listing. A partial
+last row also hid all earlier CR-delimited rows because only LF was sought.
+Reader recovery never retries the job. Normal results remain unchanged.
+
+| Gate | Status | Evidence relative to T |
+| --- | --- | --- |
+| B1, B3, B5, F1, F2, G4 | PASS | `git diff`, worktree and caller inventory, `bd show Astrolabe-1b8`. Six GPT-6.3 review areas, separate comment pass, isolated branches and one integrator. One compose menu, no new public route. `decisions.tsv`. |
+| C6, D1, D2, D4 | PASS | `run --task profiling_cpu_example --dry-run`: 7 terminal lines, full YAML on pipe or explicit request. Invalid counts still exit 2. Both interactive menus, help, Bash/Zsh completion, and `env doctor` success/error match. `cli/03_comparison.log`, `01_orig/`, `08_current/`. |
+| D5, D7 | PASS | `git archive 595f0fca`, offline wheel, 30 pinned dependencies, `uv pip check`, fresh HOME under `env -i`. Installed help, preview, mixed history and exported device view passed. `03_install/`, `10_*`. Not an online or accelerator installation. |
+| D6, E2, E3, E5, G5 | PASS | All five supplied histories retained (1/3/3/0/1 rows, including a failure and unknown outcome); two read the same example. Three saved reports have 805/159/1 spans. Single and comparison report files unchanged. `06_profile/`, `profile/03_checks.txt`. No job retried or speed claim. |
+| F3, F4 | PASS | `git diff --check`; obsolete fixture references removed without adding a production alias. `02_p1_runtime.py --daemon-only` exercised local CPU echo processes including long paths, crash and timeout (`06_daemon_*.log`). Four edited guides: 179 valid local references after repairing or retiring 14 stale links (`docs/07_integrated_links.tsv`). |
+| F5, G1 | PASS | Chromium 145, live and offline, 390 px and desktop: selection, 131058-byte original download, overlay, rollback and refresh recovery. Two saved device series of 24 readings each, not task activity. `09_*.log`, `10_device.log`, `ui/`. |
+| G2, G3 | PASS | `strace` injected one EIO per control on scores or status. Two subsequent overview reads recover three rows or the unknown-outcome warning without changing the file. `05_once_*`, `05_status_*`. Incomplete CR/LF/CRLF inputs now retain 2/2/2 rows instead of 0/2/2. `04_eol/`. |
+| F6, G6 | PASS | Independent GPT-6.3 replay: complete 108626-byte `explore --json` unchanged, complete fields equal across line endings, no partial attachment. `review/05_receipt.json`. `python3 scripts/validation/architecture_ratchet.py` and Python 3.11 full AST pass 23/23 with unchanged ceilings (`11_ratchet.log`, `11_ast.log`). |
+| A1–A6, B2, B4, C1–C5, C7, D3, E1, E4, E6–E9 | N/A | No scientific, model, scheduling, production recovery or performance qualification in this cleanup. |
+
+**Outside this comparison.** The recovery coverage manifest still names
+`astrolabe/model_execution.py`, absent at both endpoints. Formal coverage
+remains unverified until its owner reconciles the source list and evidence.
+No unit or hash tests were run. The production limits below still apply.
+
 <a id="device-observation-20261212"></a>
 ## Astrolabe-4o9.16: distinguish recorded GPU samples from task activity (2026-12-12)
 
