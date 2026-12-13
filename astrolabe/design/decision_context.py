@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
+import logging
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from astrolabe.design.types import Candidate, System, make_candidate
@@ -136,15 +139,84 @@ def attach_transition_consistency_gate_details(
     return scores_detail
 
 
+def history_definitions(details: dict | None) -> dict[str, str]:
+    """Read the definitions of this measurement, never a live Scores publication."""
+    definitions = {
+        name: record["definition"]
+        for name, record in getattr(details, "loss_measurements", {}).items()
+        if record.get("definition")
+    }
+    definitions.update(
+        (name, definition)
+        for name, definition in getattr(details, "loss_reference_definitions", {}).items()
+        if definition
+    )
+    return definitions
+
+
+@lru_cache(maxsize=256)
+def _comparison_definition(definition: str):
+    try:
+        value = json.loads(definition)
+    except json.JSONDecodeError:
+        return definition  # Opaque definition identifiers.
+    if isinstance(value, dict):
+        value.pop("stage", None)
+        if value.get("kind") == "objective":
+            # The full configuration includes unrelated gates and reporting
+            # terms. Compare the actual expression and its dependencies below.
+            value.pop("configuration", None)
+    return value
+
+
+def history_conflicts(current: dict[str, str], previous: dict[str, str]) -> set[str]:
+    """Only positive evidence can disqualify a historical number."""
+    shared = current.keys() & previous.keys()
+    conflicts = {
+        name for name in shared
+        if _comparison_definition(current[name]) != _comparison_definition(previous[name])
+    }
+    if not conflicts:
+        return set()
+
+    from astrolabe.losses.base import extract_loss_terms
+
+    # An unchanged expression can still depend on a redefined alias.
+    dependencies = {}
+    for name in shared - conflicts:
+        definition = _comparison_definition(current[name])
+        if isinstance(definition, dict) and definition.get("kind") in {"expression", "objective"}:
+            dependencies[name] = set(extract_loss_terms(
+                [definition["expression"]], loss_aliases=shared,
+            ))
+    while affected := {name for name, terms in dependencies.items() if terms & conflicts}:
+        conflicts.update(affected)
+        for name in affected:
+            del dependencies[name]
+    if "objective" in conflicts:
+        # Only the published objective describes the weighted scalar. A bare
+        # unbound Loss alias named "objective" is not such a publication.
+        objectives = (_comparison_definition(terms["objective"]) for terms in (current, previous))
+        if all(isinstance(item, dict) and item.get("kind") == "objective" for item in objectives):
+            conflicts.add("weighted_score")
+    return conflicts | {prefix + name for prefix in SCORE_CONTEXT_PREFIXES for name in conflicts}
+
+
 def component_deltas(
     current_scores: dict,
     previous_scores: dict,
+    *,
+    conflicts: set[str] | None = None,
 ) -> list[tuple[str, float | None, float | None, float | None]]:
+    if conflicts is None:
+        conflicts = history_conflicts(
+            history_definitions(current_scores), history_definitions(previous_scores)
+        )
     rows: list[tuple[str, float | None, float | None, float | None]] = []
     keys = sorted(set(current_scores.keys()) | set(previous_scores.keys()))
     for key in keys:
         current = to_numeric(current_scores.get(key))
-        previous = to_numeric(previous_scores.get(key))
+        previous = None if key in conflicts else to_numeric(previous_scores.get(key))
         delta = None
         if current is not None and previous is not None:
             delta = current - previous
@@ -160,7 +232,13 @@ def previous_delta_score_details(
     current_scores: dict | None,
 ) -> dict[str, float]:
     details: dict[str, float] = {}
-    previous_weighted_num = to_numeric(previous_weighted)
+    conflicts = history_conflicts(
+        history_definitions(current_scores), history_definitions(previous_scores)
+    )
+    if conflicts:
+        logging.warning("Incompatible historical score definitions; omitting previous/delta for %s",
+                        sorted(conflicts))
+    previous_weighted_num = None if "weighted_score" in conflicts else to_numeric(previous_weighted)
     current_weighted_num = to_numeric(current_weighted)
     if previous_weighted_num is not None:
         details["previous_weighted_score"] = float(previous_weighted_num)
@@ -171,6 +249,7 @@ def previous_delta_score_details(
     for name, previous, _current, delta in component_deltas(
         current_scores=current_scores or {},
         previous_scores=previous_scores or {},
+        conflicts=conflicts,
     ):
         if name.startswith(SCORE_CONTEXT_PREFIXES):
             continue
@@ -260,7 +339,7 @@ def build_decision_score_context(
                 previous_weighted=previous_weighted,
                 current_weighted=weighted_score,
                 previous_scores=previous_scores,
-                current_scores=dict(scores_detail or {}),
+                current_scores=scores_detail,
             )
         )
     if stage_entry is not None:

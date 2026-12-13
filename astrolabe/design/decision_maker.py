@@ -18,6 +18,8 @@ from astrolabe.design.decision_context import (
     build_decision_score_context,
     component_deltas,
     get_reference_gate_result,
+    history_conflicts,
+    history_definitions,
 )
 from astrolabe.evaluators.score_snapshot import (
     flatten_score_details,
@@ -89,14 +91,26 @@ def _copy_evidence(value):
     return {"unserialized_type": f"{type(value).__module__}.{type(value).__qualname__}"}
 
 
-def _snapshot_result(result):
-    return {
+def _snapshot_result(result, details):
+    snapshot = {
         name: _copy_evidence(getattr(result, name, None) or default)
         for name, default in (
             ("complex_paths", {}), ("evaluation_records", ()),
             ("derived_structures", {}), ("candidate_groups", ()),
         )
     }
+    definitions = history_definitions(details)
+    if definitions:
+        snapshot["loss_definitions"] = definitions
+    return snapshot
+
+
+class _HistoricalScores(dict):
+    """Numeric-tree recovery restores plain dicts, not live Loss contexts."""
+
+    def __init__(self, details, assessment):
+        super().__init__(details)
+        self.loss_reference_definitions = assessment.evidence_snapshot.get("loss_definitions", {})
 
 
 @dataclass(frozen=True)
@@ -220,7 +234,7 @@ class Decisions:
             score_details=_copy_evidence(self.scores_detail.get(step, {}) or {}),
             sequences=dict(self.sequences.get(step, {}) or {}),
             evaluation_result=result,
-            evidence_snapshot=_snapshot_result(result),
+            evidence_snapshot=_snapshot_result(result, self.scores_detail.get(step)),
             decision_reason=decision_reason,
             deterministic_rejection=deterministic_rejection,
             sequence_plan=_copy_evidence(sequence_plan),
@@ -339,7 +353,9 @@ class Decisions:
         )
 
     @classmethod
-    def _merge_prefix_best_metrics(cls, best: dict[str, Any], values: dict) -> None:
+    def _merge_prefix_best_metrics(
+        cls, best: dict[str, Any], values: dict, *, conflicts: set[str],
+    ) -> None:
         for raw_key, value in dict(values or {}).items():
             key = str(raw_key)
             if isinstance(value, dict):
@@ -349,9 +365,11 @@ class Decisions:
                         f"Cannot build prefix early-stopping best context: "
                         f"score key {key!r} is both scalar and nested."
                     )
-                cls._merge_prefix_best_metrics(existing, value)
+                cls._merge_prefix_best_metrics(existing, value, conflicts=conflicts)
                 continue
 
+            if key in conflicts:
+                continue
             numeric = to_numeric(value)
             if numeric is None:
                 continue
@@ -374,15 +392,43 @@ class Decisions:
         )
 
     def _build_prefix_best_score_context(self, *, through_step: int) -> LossTerms:
+        # A stage reassessment replaces the step's live context. Its snapshot
+        # is likewise the last one for that step, not the last accepted row.
+        latest = {item.step: item for item in self.assessments}
+        definitions = {}
+        for step in self.scores_detail:
+            if int(step) <= int(through_step):
+                definitions[step] = history_definitions(self._history_scores(step, latest.get(step)))
+        current = definitions.get(through_step, {})
+        # Without a current definition, do not choose between two incompatible
+        # known histories. Entirely unlabelled histories remain comparable.
+        known = {}
+        ambiguous = set()
+        excluded = {}
+        for step, terms in definitions.items():
+            excluded[step] = history_conflicts(current, terms)
+            if not terms.keys() <= current.keys():
+                missing = {name: terms[name] for name in terms.keys() - current.keys()}
+                ambiguous.update(history_conflicts(known, missing))
+                known.update(missing)
+        omitted = ambiguous.union(*excluded.values())
+        if omitted:
+            logging.warning("step=%s incompatible definitions excluded from prefix best: %s",
+                            through_step, sorted(omitted))
         best: dict[str, Any] = {}
-        for historical_step in sorted(self.scores_detail.keys()):
-            if int(historical_step) > int(through_step):
-                continue
+        for historical_step in sorted(definitions):
             self._merge_prefix_best_metrics(
                 best,
                 self.scores_detail.get(historical_step, {}) or {},
+                conflicts=excluded[historical_step] | ambiguous,
             )
         return self._as_loss_terms(best)
+
+    def _history_scores(self, step, assessment):
+        details = self.scores_detail.get(step, {})
+        if type(details) is dict and assessment is not None:
+            return _HistoricalScores(details, assessment)
+        return details
 
     def _evaluate_prefix_early_stop(
         self,
@@ -759,7 +805,10 @@ class Decisions:
     ) -> tuple[bool, Scores, bool]:
         previous_step = self.last_accepted
         previous_weighted = self.scores.get(previous_step)
-        previous_scores_detail = dict(self.scores_detail.get(previous_step, {}) or {})
+        previous_assessment = next(
+            (item for item in reversed(self.assessments) if item.step == previous_step), None
+        )
+        previous_scores_detail = self._history_scores(previous_step, previous_assessment)
         stage_state = _current_stage_state()
         context = build_decision_score_context(
             eval_result=eval_result,
@@ -775,6 +824,11 @@ class Decisions:
         )
         score = context.weighted_score
         scores_detail = context.scores_detail
+        incompatible_objective = "weighted_score" in history_conflicts(
+            history_definitions(scores_detail), history_definitions(previous_scores_detail)
+        )
+        if incompatible_objective:
+            previous_weighted = None
         if stage_state is None:
             standard_early_stop = context.early_stop
             soft_accepted = context.soft_accepted
@@ -807,9 +861,9 @@ class Decisions:
             previous_weighted=previous_weighted,
             current_weighted=score,
             previous_scores=previous_scores_detail,
-            current_scores=dict(scores_detail or {}),
+            current_scores=scores_detail,
         )
-        last_score_text = format_metric_value(self.scores[self.last_accepted])
+        last_score_text = format_metric_value(previous_weighted)
         current_score_text = format_metric_value(score)
         consistency_assessment = (
             None
@@ -906,6 +960,11 @@ class Decisions:
                     f"previous={last_score_text} current={current_score_text}"
                 ),
                 log_before_last=True,
+            )
+        if incompatible_objective:
+            raise ValueError(
+                f"Cannot compare weighted scores at steps {previous_step} and {step}: "
+                "incompatible objective definitions; reassess the accepted baseline first."
             )
         delta = self.scores[self.last_accepted] - score
 
