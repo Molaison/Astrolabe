@@ -260,9 +260,10 @@ class RunCatalog:
             files, warnings = _inventory(run)
         except OSError:
             raise KeyError(run_id) from None
-        revision = _token((run_id, sorted(files.items()), warnings))
-        cached = self._summaries.get(run_id)
-        if not detail and cached and cached["revision"] == revision:
+        ordered_files = sorted(files.items())
+        revision = _token((run_id, ordered_files, warnings))
+        cached = None if detail else self._summaries.get(run_id)
+        if cached and cached["revision"] == revision:
             return cached
 
         status = self._status(run, files, warnings)
@@ -281,7 +282,7 @@ class RunCatalog:
                 warnings.append("scores.csv: malformed or changed during reading")
 
         counts = Counter(row["step"] for row in history)
-        if any(count > 1 for count in counts.values()):
+        if len(counts) != len(history):
             warnings.append("Repeated steps: step-only structures cannot identify an assessment")
         summary = {
             "id": run_id, "name": run.name, "batch": run.parent.name,
@@ -299,7 +300,7 @@ class RunCatalog:
         artifacts = []
         allowed = {}
         by_step = defaultdict(list)
-        for path, stamp in sorted(files.items()):
+        for path, stamp in ordered_files:
             if path.name in _STATUS_FIELDS or (path == scores and not complete):
                 continue
             artifact_id = _token((path, stamp))

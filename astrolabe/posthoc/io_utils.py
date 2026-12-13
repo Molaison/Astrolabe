@@ -58,11 +58,12 @@ def iter_scores_csv_rows(
               else Path(path).open("r", encoding="utf-8", newline=""))
     with source as f:
         r = csv.DictReader(f, strict=strict)
-        if strict and not any(name.strip() == "step" for name in r.fieldnames or ()):
+        raw_names = r.fieldnames
+        fieldnames = [name.strip() for name in raw_names or ()]
+        if strict and "step" not in fieldnames:
             raise ValueError("scores.csv is missing its step column")
-        if r.fieldnames is None:
+        if raw_names is None:
             return
-        fieldnames = [str(name).strip() for name in r.fieldnames]
         if any(not name for name in fieldnames):
             raise ValueError(f"scores.csv contains an empty column name: {path}")
         duplicate_names = sorted(name for name, count in Counter(fieldnames).items() if count > 1)
