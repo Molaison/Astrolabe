@@ -84,8 +84,6 @@ def check_device_report(page, args):
             page.locator("#reload").click()
         warning.wait_for(state="hidden")
         require(rows.count() == len(devices), "Device records lost after recovery")
-    page.set_viewport_size({"width": 390, "height": 820})
-    require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Mobile viewport overflow")
     return {"device_series": len(devices), "samples": [d["sample_count"] for d in devices],
             "refresh_recovered": True if args.interrupt else None}
 
@@ -146,6 +144,7 @@ def exercise(page, address, args):
         item("#reload").click()
         item("#notice").wait_for(state="hidden")
         report["comparison_rollback"] = item("#compare").input_value() == alternate
+        require(report["comparison_rollback"], "Reload did not restore the original comparison")
 
     item("#search").fill("profiling_cpu")
     item("#status").select_option("completed")
@@ -183,8 +182,6 @@ def exercise(page, address, args):
     if args.host_samples:
         require(report["device_panels"] > 0, "No observed devices")
     item("#dataTab").click()
-    page.set_viewport_size({"width": 390, "height": 820})
-    require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Mobile viewport overflow")
     if args.wait_new:
         print("Ready for a new directory", flush=True)
         runs.nth(before).wait_for(state="attached", timeout=60000)
@@ -223,6 +220,8 @@ def main():
                 if urlparse(req.url).scheme in ("http", "https") and urlparse(req.url).netloc != origin.netloc
                 else None)
         report = exercise(page, address, args)
+        page.set_viewport_size({"width": 390, "height": 820})
+        require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Mobile viewport overflow")
         report["chromium"] = browser.version
         browser.close()
     require(not errors, "; ".join(errors))

@@ -172,8 +172,7 @@
       }));
       $("artifacts").hidden = !a.artifacts.length;
       download($("csv"), a.id, a.artifacts.find(f => f.kind === "scores"));
-      const oldPoint = cursor;
-      showPoint(follow ? a.history.length - 1 : Math.min(oldPoint, a.history.length - 1));
+      showPoint(follow ? a.history.length - 1 : Math.min(cursor, a.history.length - 1));
       return true;
     } catch (error) {
       if (token === request) outdated("未能更新轨迹：" + error.message);
@@ -246,7 +245,7 @@
     }
   }
 
-  function svg(tag, attrs = {}, value) {
+  function svg(tag, attrs, value) {
     const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
     for (const [k,v] of Object.entries(attrs)) el.setAttribute(k, v);
     if (value != null) el.textContent = value;
@@ -256,9 +255,11 @@
     const primary = current.history;
     const point = primary[cursor];
     const series = [[current, "#00776f"]];
-    if (comparison) series.push([comparison, "#be6b28"]);
     const notes = current.warnings.slice();
-    if (comparison) notes.push(...comparison.warnings.map(w => title(comparison) + ": " + w));
+    if (comparison) {
+      series.push([comparison, "#be6b28"]);
+      notes.push(...comparison.warnings.map(w => title(comparison) + ": " + w));
+    }
     $("currentValue").textContent = fmt(point?.metrics[metric]);
     $("currentValue").title = String(point?.metrics[metric] ?? "");
     $("currentStep").textContent = point ? "Step " + point.step : "";
@@ -266,12 +267,9 @@
     $("columnMetric").textContent = metric || "分数";
     $("legend").replaceChildren();
     $("plot").replaceChildren();
-    const length = Math.max(...series.map(([run]) => run.history.length));
-    $("plot").classList.toggle("single", length <= 1);
-    const stack = $(length <= 1 ? "curve" : "viewer").parentElement;
-    if ($("point").parentElement !== stack) stack.append($("point"));
-    let low = Infinity, high = -Infinity;
-    for (const [run, color] of series) {
+    let length = 0, low = Infinity, high = -Infinity;
+    for (const [run] of series) {
+      length = Math.max(length, run.history.length);
       let count = 0;
       for (const p of run.history) {
         const value = p.metrics[metric];
@@ -282,20 +280,25 @@
         }
       }
       if (!count && run === comparison) notes.push("对比轨迹没有此指标，不补零、不插值。");
+    }
+    $("plot").classList.toggle("single", length <= 1);
+    const stack = $(length <= 1 ? "curve" : "viewer").parentElement;
+    if ($("point").parentElement !== stack) stack.append($("point"));
+    message("runWarning", notes.join(" · "));
+    const hasValues = Number.isFinite(low);
+    if (hasValues && length === 1 && !comparison) {
+      $("plot").append(node("p", "只有一次评估，暂无趋势可比较。", "dim"));
+      return;
+    }
+    for (const [run, color] of series) {
       const label = node("span", title(run));
       const swatch = node("i");
       swatch.style.background = color;
       label.prepend(swatch);
       $("legend").append(label);
     }
-    message("runWarning", notes.join(" · "));
-    if (!Number.isFinite(low)) {
+    if (!hasValues) {
       $("plot").append(node("div", "没有可显示的评分记录", "empty"));
-      return;
-    }
-    if (length === 1 && !comparison) {
-      $("plot").append(node("p", "只有一次评估，暂无趋势可比较。", "dim"));
-      $("legend").replaceChildren();
       return;
     }
     const pad = high > low ? (high - low) / 10 : (Math.abs(high) || 1) / 10;
@@ -384,8 +387,9 @@
     const point = current.history[index];
     $("rowLabel").textContent = point ? "Step " + point.step + " · CSV " + point.row : "无记录";
     $("sequence").replaceChildren();
-    $("chains").hidden = !Object.keys(point?.sequences || {}).length;
-    for (const [name, seq] of Object.entries(point?.sequences || {})) {
+    const sequences = Object.entries(point?.sequences || {});
+    $("chains").hidden = !sequences.length;
+    for (const [name, seq] of sequences) {
       const para = node("p", seq);
       para.prepend(node("small", name));
       $("sequence").append(para);
@@ -478,8 +482,7 @@
   }
   function bar(label, description) {
     const row = node("div", null, "bar");
-    const track = node("div");
-    row.append(node("span", label), track, node("small", description));
+    row.append(node("span", label), node("div"), node("small", description));
     return row;
   }
   function session(profile, index) {
@@ -655,11 +658,11 @@
   $("reset").onclick = () => viewer.reset();
   $("reload").hidden = !!snapshot;
   $("reportHint").hidden = !!snapshot;
-  $("reload").onclick = () => {
-    reloadPending = true;
-    flushReload();
-  };
   if (!snapshot) {
+    $("reload").onclick = () => {
+      reloadPending = true;
+      flushReload();
+    };
     setInterval(() => { if (!document.hidden) refresh(); }, 6000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   }
