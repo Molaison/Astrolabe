@@ -147,10 +147,10 @@ pLDDT/PAE/PDE 在同一发布中同时有整体摘要和位点量时，默认优
 `scaled_pae_min` 按当前对象解析链对，也只在该对象上读取对应值。
 例如合并 AB 和 ABC 后，ABC 的 C 链不要求 AB 也有 C；当前对象缺少显式要求的链仍报错。
 
-`read` 保留观测声明的状态。有限值不能把 `partial` 提升为 `present`，
-空值也不能把 `unsupported` 改为 `missing`。同一读取范围内的状态不一致时
-返回 `partial`。只有仍含完整、有限数值的 `present` 才能通过 `require()`，
-真实 0 保持为 0。
+`read` 仅在观测值完整、有限时判为 `present`，真实 0 保持为 0。
+有限值不能把 `partial` 提升为 `present`，空值也不能把 `unsupported` 改为 `missing`。
+同一读取范围内状态不一致时返回 `partial`。`require()` 只检查该次读取的状态
+是否为 `present`，不复查数值。
 `confidence.values/mean` 要求完整数据；共享 `confidence_scale` 按显式
 percent/fraction/angstrom 单位转换消费值。Loss、默认快照、调用标量及表达式
 使用同一换算，pLDDT 的消费值为 fraction。`read` 和持久记录保留原始值及

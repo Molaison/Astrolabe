@@ -470,9 +470,8 @@ configuration boundary.
 - `RuntimeContext()` captures the active store; `reset()` replaces the facade's store without retargeting existing contexts. Use init/update/set methods, not registered public module assignments. This does not isolate native backend globals or make legacy concurrent runs safe.
 - A frozen Input can contain mutable lists. Snapshotting at dispatch isolates caller inputs while preserving backend-expected types; it does not alter native inference or sample selection.
 - Scores numerical/native values retain their existing shallow sharing semantics. Evidence has explicit clone/filter/merge rules. Equal metric names do not prove cross-backend scientific equivalence.
-- `Confidence.read` uses each selected observation's status. A finite value does not
-  upgrade a declared `partial` sample. Mixed statuses are partial, and only a
-  complete `present` result passes `require()`.
+- `Confidence.read` resolves the [observation status](development/08_evaluator_score_execution.md#canonical-scoped-scores).
+  `ConfidenceResult.require()` accepts only a recorded `present` status.
 - `design.repeats.plan_repeat_runs` consumes `repeat_plan.seeds` as a resolved
   list, never as characters or mapping keys. CLI `--seed` still takes precedence.
 - Unaligned candidate groups remain evidence, not a new selection policy. Input seeds are observed values, not proof of backend RNG consumption or exact sample identity.
@@ -503,12 +502,9 @@ the cached view. `utils.report_io` pins directories and verifies file identity
 while reading. The browser accepts a comparison only when both detail
 versions match the listing. A failed refresh must not relabel old data.
 
-`profiling.report.gpu_sampling` projects the saved device rows for the
-terminal, HTML and Explorer. The per-report position is not a hardware
-identity. There is no task-active-time calculation. In reports-only mode
-the Explorer has no run catalog or artifact routes. Successful monitor
-refreshes cannot clear a failed report read. See the
-[device observation checks](architecture_convergence.md#device-observation-20261212).
+`profiling.report.gpu_sampling` supplies [device samples](profiling.md) to the
+terminal, HTML reports and Explorer. Reports-only mode has no run catalog or
+artifact routes. See the [device observation checks](architecture_convergence.md#device-observation-20261212).
 
 `profiling.explorer` projects published summaries. It checks the original
 process and thread identities, time window and module statistics before
@@ -526,27 +522,24 @@ dispatch. The installer publishes `ASTROLABE_DEFAULT_ENV=env_local` only in
 the layered-host runtime profile. Explicit environment choices override it.
 Apptainer treats both `run --explain` and `run --dry-run` as CPU previews.
 
-## P0 failure and cleanup protocols
+<a id="p0-failure-and-cleanup-protocols"></a>
+## Runtime failures and cleanup
 
-- [Seven local P1 regressions](architecture_convergence.md#p1-runtime-20261212)
-  cover the following ownership boundaries. A checkout activated for Apptainer
-  ignores the installer's complete native command group, not an explicitly
-  selected runtime profile. A foreground daemon waits for an external drain
-  to finish. Disconnection alone is not an exit receipt. The independent
-  command supervisor cleans up the owned process group before publication.
-- Only SQLite opens live checkpoint and journal files for I/O. Closing an
-  unrelated descriptor for the same file can cancel the process's POSIX
-  locks. The packed store checks cached immutable roots against the current
-  database before reusing a closure. A different owner may have pruned those
-  objects between two runs in the same process. Selective compaction records
-  which terminal references it kept in `attempt_pruned`. A later default
-  compaction follows those references and mandatory recovery roots, not
-  deleted history. An absent required object still fails recovery.
-- A daemon waits for active calls and output delivery before closing the
-  handler. The lifecycle receipt, not the log stream, establishes successful
-  drain. A close failure is not a clean stop. A validated queue-full refusal
-  carries the original request identity; a duplicate or damaged reply does
-  not prove that execution was refused.
+- In a checkout activated for Apptainer, the launcher skips the installer's
+  complete native command group but honors explicit runtime profiles. The
+  independent command supervisor cleans up its process group before publishing
+  results. See the [P1 regressions](architecture_convergence.md#p1-runtime-20261212).
+- Only SQLite opens live checkpoint and journal files for I/O. Closing another
+  descriptor for the same file can release the process's POSIX locks. The packed
+  store rechecks cached immutable roots in SQLite before reuse because another
+  owner may have pruned them. Selective compaction records retained terminal
+  references in `attempt_pruned`. Default compaction follows those references
+  and mandatory recovery roots. Missing required objects still fail recovery.
+- A clean [foreground daemon stop](adaptive_runtime.md#qualification) requires
+  an acknowledged drain and a matching successful child exit. Neither a
+  disconnect nor a log entry suffices. A handler close error fails shutdown.
+  A validated queue-full refusal identifies the original request and counts
+  as a known failure. Duplicate or damaged replies leave the outcome unknown.
 - DPLM and RAPiDock freeze each request once. A lost, malformed, mismatched or
   unmaterializable response after send is `RequestOutcomeUnknown`; neither a
   daemon restart nor a cache hit may bypass that fence. DPLM does not draw a

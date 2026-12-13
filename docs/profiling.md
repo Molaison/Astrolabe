@@ -55,22 +55,21 @@ astrolabe profile report /path/to/session
 astrolabe profile compare /path/to/before /path/to/after --output comparison
 ```
 
-终端默认显示会话状态、耗时、异常和报告位置。使用 `--json` 或重定向标准输出可保留完整 JSON。
-HTML 报告引用同目录的 JSON，不再直接展示完整配置。只读查看已有报告可用
-`astrolabe explore --profile SESSION_DIR`。无需附带运行目录，也不会重建或改写报告。
-只有要同时查看轨迹时才在 `--profile` 前指定运行目录。
+两个命令都不改写原始采集数据。终端默认显示会话状态、耗时、异常和报告位置。
+用 `--json` 或重定向标准输出可获取完整 JSON。HTML 报告引用同目录的 JSON，不展示完整配置。
+比较结果列出配置与源码差异、模块耗时比率和缺失证据，不能证明科学等价或性能提升。
 
-**设备利用率不是任务活跃率。** 每组数据对应原报告中的一个设备采样序列，
-编号是本报告内的顺序，不是 GPU 编号。时间加权利用率包含同卡其他工作。
-覆盖率表示会话中有有效采样区间的时间比例。采样缺失显示为未知，实测零保留为零。
-仅打开报告时，页面直接展开设备记录。网页刷新设备读数不会清除报告读取失败的提示。
+`astrolabe explore --profile SESSION_DIR --json` 只读已有报告。目录存在但
+`summary.json` 缺失或无法解析时，对应的 `profiles[]` 条目中 `status` 为 `unknown`，
+`gpu_sampling` 为 `null`，原因见 `warnings`。读到有效摘要后，`gpu_sampling.status`
+区分已观测（`observed`）、未启用（`disabled`）、不可用（`unavailable`）和未知（`unknown`）。
+`series` 保留前 64 组中的有效记录，`omitted` 统计无效或超限的组数。
 
-`explore --json` 的 `profiles[].gpu_sampling` 保留 `status`、`series` 和 `omitted`。
-状态区分已观测、未启用、不可用和未知。每份报告最多显示前 64 组中的有效记录。
-多设备不合并，原单卡标量仍为空。若关闭 GPU 采样，原 `coverage_pct` 仅表示 CPU 覆盖率。
-
-两个命令只读原始采集数据。比较会显示配置与源码差异、模块耗时比率以及缺失证据；
-它是诊断对照，不自动宣称科学等价或性能提升。
+**设备利用率不是任务活跃率。** `series[].position` 是报告内的序号，不是 GPU 编号。
+时间加权利用率包含同卡其他工作。覆盖率表示有效采样区间占会话时间的比例。
+多设备不合并，报告级单卡字段为 `null`。关闭 GPU 采样时，报告级 `coverage_pct` 仅指 CPU。
+仅查看报告时，网页默认展开已有的设备序列，缺失读数显示为“—”，实测零保留为零。
+网页获取报告列表失败时会提示内容可能已过期。刷新设备读数不会清除此提示。
 
 ## 用现有并发配置做对照
 
