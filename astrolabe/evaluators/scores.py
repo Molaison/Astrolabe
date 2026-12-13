@@ -404,7 +404,22 @@ class Confidence:
             )
             if records:
                 found.append((owner.scope, records))
+        # Scope preference is only a choice of resolution within one source.
+        # In particular, a detailed sample cannot hide a foreign summary.
+        contexts = {(row.producer_kind, row.producer, row.request_id, row.candidate_id,
+                     row.proposal_id, row.subject_kind)
+                    for _, records in found for row in records}
+        if len(contexts) > 1:
+            raise AmbiguousScoreReference(
+                f"{metric}/{subject}/{sample}: conflicting sources {contexts}; "
+                "specify scope, producer and request_id or use Scores.lookup"
+            )
         if len(found) > 1:
+            if sample is None:
+                publications = {self.scores.metric_origin(name, metric, subject).publication_id
+                                for name, _ in found}
+                if len(publications) > 1:
+                    raise AmbiguousScoreReference(f"{metric}/{subject}: different publications; specify scope")
             preferred = "per_residue" if metric == "plddt" else "residue_pair"
             # Prefer the resolved observations to a model-level summary, while
             # keeping the latter independently addressable by scope='overall'.
@@ -414,14 +429,23 @@ class Confidence:
         if not found:
             expected = scope or {"plddt": "per_residue", "ptm": "overall", "iptm": "overall",
                                  "pae": "residue_pair", "pde": "residue_pair"}[metric]
-            status = self.scores.availability.get((metric, subject), "missing")
+            status = "missing"
+            if sample is None:
+                origin = self.scores.metric_origin(expected, metric, subject)
+                if ((producer is None or origin.producer == producer)
+                        and (request_id is None or origin.request_id == request_id)):
+                    status = self.scores.availability.get((metric, subject), status)
             return ConfidenceResult(metric, subject, expected, status, ())
         actual_scope, records = found[0]
-        contexts = {(record.producer, record.request_id) for record in records}
-        if sample is not None and len(contexts) > 1:
-            raise ValueError(f"{metric}/{subject}/{sample}: choose an explicit producer and request_id")
+        if sample is not None and len({record.metric.name for record in records}) != len(records):
+            raise AmbiguousScoreReference(
+                f"{metric}/{subject}/{sample}: multiple native definitions in {actual_scope}; "
+                "choose an exact identity with Scores.lookup"
+            )
         statuses = {record.status for record in records}
         status = statuses.pop() if len(statuses) == 1 else "partial"
+        if sample is None:
+            status = self.scores.availability.get((metric, subject), status)
         return ConfidenceResult(metric, subject, actual_scope, status, records)
 
     def values(self, metric: str, subject: str, *, scope: str | None = None) -> list[Any]:
@@ -495,7 +519,9 @@ class Scores:
             raise ValueError("Do not mix scoped Scores construction with legacy field arguments")
         if not canonical:
             self.plddt = plddt or {}
-            self.complex_paths = complex_paths or {}
+            self.artifacts.structures = complex_paths or {}
+            self.artifacts.origins = {name: self.origins.get(name, ScoreOrigin())
+                                      for name in self.artifacts.structures}
             self.per_proto_scores = per_proto_scores
             self.per_proto_score_terms = per_proto_score_terms
             self.ptm, self.iptm, self.pae, self.pde = ptm, iptm, pae, pde
@@ -581,6 +607,7 @@ class Scores:
         values = owner.values(metric, subject)
         if values is None:
             return ()
+        availability = self.availability.get((metric, subject))
         records = []
         for value in values:
             rank = np.ndim(value) if value is not None else 0
@@ -598,8 +625,13 @@ class Scores:
             observed = Metric(metric, value, unit, axes)
             if value is not None:
                 _check_scope(scope, observed)
+            # Preserve raw storage for provenance, but a direct scoped read
+            # must not expose a stale number behind an unavailable view.
+            if availability in {"missing", "unsupported"} and value is not None:
+                observed = dataclasses.replace(observed, values=None)
             records.append(ScoreObservation(observed, subject, "assembly",
-                                            origin.producer, origin.request_id, None, origin.definition))
+                                            origin.producer, origin.request_id, None, origin.definition,
+                                            availability=availability))
         return tuple(records)
 
     def publish_observation(self, scope: str, observation: ScoreObservation, *, replace: bool = False) -> None:
@@ -656,6 +688,8 @@ class Scores:
         def retain_declared(previous, context):
             if previous is None:
                 return context
+            if previous.publication_id is not None and previous.publication_id != context.publication_id:
+                return previous
             if previous.producer not in {None, producer}:
                 return previous
             if previous.request_id is not None and previous.request_id != context.request_id:
@@ -746,7 +780,11 @@ class Scores:
         pending = {scope: [] for scope in self.scopes}
         artifacts = []
         selections = {}
+        seen = set()
         for prediction in predictions:
+            if prediction.state not in self.names or prediction.state in seen:
+                raise ValueError(f"Unexpected or duplicate prediction state {prediction.state!r}")
+            seen.add(prediction.state)
             if prediction.selected is not None:
                 selections[prediction.state] = (producer, request_id, prediction.selected)
             for sample in prediction.samples:
@@ -913,9 +951,22 @@ class Scores:
                 continue
             if not isinstance(scores, cls):
                 raise TypeError(f"{alias}: expected canonical Scores")
+            dispatched = set()
+            for record in scores.evaluation_records or ():
+                assembly = record.input.oligomer
+                if (record.evaluator_alias != alias or assembly not in scores.names
+                        or assembly in dispatched):
+                    raise ValueError(f"{alias}/{assembly}: foreign or duplicate member dispatch")
+                dispatched.add(assembly)
+            for artifact in scores.artifacts.samples:
+                if (artifact.assembly not in scores.names
+                        or (artifact.producer, artifact.request_id) != (alias, request_id)):
+                    raise ValueError(f"{alias}: foreign sample artifact in group member output")
             for owner in scores.scopes.values():
                 for row in owner.native:
-                    if (row.producer, row.request_id) != (alias, request_id):
+                    if (row.subject_kind != "assembly" or row.subject not in scores.names
+                            or row.producer_kind not in (None, "evaluator")
+                            or (row.producer, row.request_id) != (alias, request_id)):
                         raise ValueError(f"{alias}: foreign producer/request in group member output")
                     if row.candidate_id is not None:
                         candidates.add(row.candidate_id)
@@ -931,8 +982,9 @@ class Scores:
             if item is not None:
                 if set(item.names) - set(assemblies):
                     raise ValueError(f"{alias}: result contains an unexpected object")
-                for assembly, origin in item.origins.items():
-                    if origin.producer != alias or origin.request_id != request_id:
+                for assembly in item.names:
+                    origin = item.origins.get(assembly)
+                    if origin is None or (origin.producer, origin.request_id) != (alias, request_id):
                         raise ValueError(f"{alias}/{assembly}: result is not bound to this candidate request")
                 if item.candidate_scores or item.candidate_groups:
                     raise ValueError("Multi-Evaluator candidate-group correspondence is unverified")
@@ -961,15 +1013,18 @@ class Scores:
                     if item is not None and contract.sample_id is None:
                         # A control scalar is not a model sample. Read only the
                         # actual assembly publication bound by evaluate_core.
-                        origin = item.origins.get(assembly)
                         observation = item.confidence.read(native_name, assembly)
                         if observation.status == "present":
-                            if origin is None or (origin.producer, origin.request_id) != (alias, request_id):
+                            origin = item.metric_origin(observation.scope, native_name, assembly)
+                            if (assembly not in item.names or (origin.producer, origin.request_id) != (alias, request_id)
+                                    or not same_score_publication(origin, item.origins[assembly])):
                                 raise ValueError(f"{alias}/{assembly}: unbound control scalar")
-                            values = np.asarray(item.confidence.values(native_name, assembly))
-                            if values.size != 1 or item.overall.units.get(native_name) != unit:
+                            if observation.scope != "overall" or len(observation.observations) != 1:
                                 raise ValueError(f"{alias}/{assembly}: incompatible control scalar")
-                            scalar = float(values.item())
+                            observed, = observation.require()
+                            if observed.metric.axes or observed.metric.unit != unit:
+                                raise ValueError(f"{alias}/{assembly}: incompatible control scalar")
+                            scalar = float(observed.metric.values)
                             value = scalar if np.isfinite(scalar) else None
                     elif item is not None:
                         selection = item.artifacts.selected_predictions.get(assembly)
@@ -1057,7 +1112,7 @@ class Scores:
             return results[0]
         result = cls(names=[])
         protomer_plddt, protomer_metrics, chain_pairs = {}, {}, {}
-        protomer_units, protomer_metric_units = {}, {}
+        protomer_units, protomer_metric_units, chain_owners = {}, {}, {}
         contributions = []
         poses = {}
         for item in results:
@@ -1095,10 +1150,19 @@ class Scores:
                                             records[0].metric if records else None)
                             if observed is not None:
                                 target.axes.setdefault(metric, {})[subject] = observed.axes
+                                if target.units.setdefault(metric, observed.unit) != observed.unit:
+                                    raise ValueError(f"{metric}: cannot merge different units")
                             target.origins.setdefault(metric, {})[subject] = owner.origins.get(metric, {}).get(
                                 subject, item.origins.get(subject, ScoreOrigin()),
                             )
                 for metric, unit in owner.units.items():
+                    if (not owner.metrics.get(metric) and
+                            (metric in Confidence.names or scope == "overall" and any(
+                                metric in metrics for metrics in (owner.chain_pair_metrics or {}).values()
+                            ))):
+                        # Projected chain and protomer series are reconciled
+                        # after deciding which source survives for each key.
+                        continue
                     if metric in target.units and target.units[metric] != unit:
                         raise ValueError(f"{metric}: cannot merge different units")
                     target.units[metric] = unit
@@ -1125,9 +1189,15 @@ class Scores:
                     if metric == "plddt":
                         protomer_metric_units[proto] = item.per_residue.units.get(metric, "fraction")
             chain_pairs.update(item.overall.chain_pair_metrics or {})
+            for assembly in item.overall.chain_pair_metrics or {}:
+                chain_owners[assembly] = item
             contributions.extend(normalize_score_contributions(item.score_contributions))
             result.artifacts.structures.update(item.artifacts.structures)
             for assembly in item.artifacts.structures:
+                # The historical samples are addressable by identity, but
+                # their selection and loaded pose do not describe a new path.
+                result.artifacts.selected_predictions.pop(assembly, None)
+                poses.pop(assembly, None)
                 result.artifacts.origins[assembly] = item.artifacts.origins.get(assembly, ScoreOrigin())
             result.artifacts.samples += item.artifacts.samples
             result.artifacts.sources += item.artifacts.sources
@@ -1151,6 +1221,13 @@ class Scores:
             protomer_metrics[proto]["plddt"] = _convert_plddt_series(protomer_metrics[proto]["plddt"], source_unit, unit)
         result.per_residue.protomer_metrics = protomer_metrics or None
         result.overall.chain_pair_metrics = chain_pairs or None
+        for assembly, metrics in chain_pairs.items():
+            item = chain_owners[assembly]
+            for metric in metrics:
+                rows = item.overall.chain_observations(metric, assembly)
+                if rows and result.overall.units.setdefault(metric, rows[0].metric.unit) != rows[0].metric.unit:
+                    raise ValueError(f"{metric}: cannot merge different chain units")
+                result.overall.origins.setdefault(metric, {})[assembly] = item.metric_origin("overall", metric, assembly)
         result.score_contributions = contributions or None
         if poses:
             from astrolabe.evaluators.utils import ComplexPoses
@@ -1158,7 +1235,17 @@ class Scores:
             result.artifacts.poses = ComplexPoses(poses)
         bindings = [getattr(item, "loss_input_binding", None) for item in results]
         admitted = [binding for binding in bindings if binding is not None]
+        candidates = {item.score_reference_candidate_id for item in results
+                      if getattr(item, "score_reference_candidate_id", None) is not None}
+        if len(candidates) > 1:
+            raise ValueError("Cannot merge score references bound to different Candidates")
+        if candidates:
+            result.score_reference_candidate_id = candidates.pop()
         if admitted:
+            if len(admitted) != len(bindings) and any(
+                row.producer_kind == "loss" for scope in result.scopes.values() for row in scope.native
+            ):
+                raise ValueError("Cannot discard the active Loss request while merging historical publications")
             if any((binding["candidate_id"], binding["system_id"]) !=
                    (admitted[0]["candidate_id"], admitted[0]["system_id"]) for binding in admitted):
                 raise ValueError("Cannot merge Loss inputs from different Candidates/Systems")
@@ -1190,8 +1277,14 @@ class Scores:
 
     @complex_paths.setter
     def complex_paths(self, value):
+        # A delivery path update is not an original prediction publication.
+        # Keep the coordinate owner on unchanged paths, even after a score
+        # merge changed the current assembly's evaluation-view origin.
+        self.artifacts.origins = {
+            name: self.artifacts.origins[name] for name, path in (value or {}).items()
+            if name in self.artifacts.origins and self.artifacts.structures.get(name) == path
+        }
         self.artifacts.structures = value
-        self.artifacts.origins = {name: self.origins.get(name, ScoreOrigin()) for name in value or {}}
 
     @property
     def complex_poses(self):

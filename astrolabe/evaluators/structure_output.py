@@ -44,7 +44,14 @@ def publish_source_structures(scores, out_dir: Path, *, step: int) -> None:
                    if source.artifact.assembly == assembly and source.artifact.path == path]
         if len(sources) != 1:
             raise ValueError(f"Structure publication requires one bound original source for {assembly}")
-        sources[0].verify()
+        source, = sources
+        artifact = source.artifact
+        origin = scores.artifacts.origins.get(assembly)
+        if origin is None or (origin.producer, origin.request_id) != (artifact.producer, artifact.request_id):
+            raise ValueError(f"{assembly}: delivery and original source have different owners")
+        if source.kind == "generated" and artifact not in scores.artifacts.samples:
+            raise ValueError(f"{assembly}: generated source does not match a published sample")
+        source.verify()
         if Path(assembly).name != assembly or path.suffix.lower() not in {".cif", ".pdb", ".ent", ".mmcif"}:
             raise ValueError(f"Unsupported structure publication name or format: {assembly}, {path}")
         suffix = ".cif" if path.suffix.lower() == ".mmcif" else path.suffix.lower()
