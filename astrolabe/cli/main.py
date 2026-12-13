@@ -364,15 +364,17 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
 
         plan = build_execution_plan(cfg, repeats=preview_repeats, gpus=gpus)
         preview = design_preset_builder.terminal_preview(ns, cfg, repeats=preview_repeats, gpus=gpus)
-    if planned_repeats is not None:
-        worker_by_repeat = {}
-        if gpus is not None:
-            from astrolabe.runtime.repeat_workers import plan_gpu_repeat_workers
+    workers = ()
+    if planned_repeats is not None and gpus is not None:
+        from astrolabe.runtime.repeat_workers import plan_gpu_repeat_workers
 
-            workers = plan_gpu_repeat_workers(planned_repeats, gpus, worker_count)
-            worker_by_repeat = {repeat.index: worker.identity
-                                for worker in workers for repeat in worker.repeats}
-    if planned_repeats is not None and not preview:
+        workers = plan_gpu_repeat_workers(planned_repeats, gpus, worker_count)
+    if preview:
+        print(preview)
+        return 0
+    if planned_repeats is not None:
+        worker_by_repeat = {repeat.index: worker.identity
+                            for worker in workers for repeat in worker.repeats}
         for repeat in planned_repeats:
             gpu = f", GPU {gpus[repeat.index % len(gpus)]}" if gpus is not None else ""
             worker = f", worker {worker_by_repeat[repeat.index]}" if gpus is not None else ""
@@ -380,17 +382,15 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
                 f"[astrolabe] Repeat {repeat.number}/{repeat.total}: seed {repeat.seed}{gpu}{worker}",
                 file=sys.stderr,
             )
-    if not preview and (explain or ns.dry_run):
+    if explain or ns.dry_run:
         print(plan.render(), file=sys.stderr if ns.print_config or ns.dry_run else sys.stdout)
     if ns.print_config or ns.dry_run:
         from astrolabe.config.loss_config import canonicalize_legacy_loss_selectors
 
         effective = OmegaConf.to_container(cfg, resolve=False)
         canonicalize_legacy_loss_selectors(effective, cfg)
-        print(preview or OmegaConf.to_yaml(effective, resolve=False))
-        if explain or ns.dry_run:
-            return 0
-    if explain:
+        print(OmegaConf.to_yaml(effective, resolve=False))
+    if explain or ns.dry_run:
         return 0
 
     if planned_repeats is None:

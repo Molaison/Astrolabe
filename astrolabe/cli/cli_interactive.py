@@ -801,96 +801,39 @@ def _compose_edit_backend(component: str, terms: dict, alias: str) -> None:
     terms[alias] = draft
 
 
-def _compose_section_evaluator(overlay_obj: dict) -> None:
-    evaluator_types = _backend_type_choices("evaluator")
-    eval_terms = _ensure_dict_at(overlay_obj, "evaluator.evaluator_terms")
+def _compose_section_backend(overlay_obj: dict, family: str) -> None:
+    backend_types = _backend_type_choices(family)
+    terms = _ensure_dict_at(overlay_obj, f"{family}.{family}_terms")
 
     while True:
-        print("evaluator: [a]dd [e]dit [d]elete :back")
-        if eval_terms:
-            for k in sorted(eval_terms.keys()):
-                t = (eval_terms.get(k) or {}).get("_type") if isinstance(eval_terms.get(k), dict) else None
-                print(f"- {k} (_type={t})")
-        cmd = input("evaluator> ").strip()
+        print(f"{family}: [a]dd [e]dit [d]elete :back")
+        for alias in sorted(terms):
+            term = terms[alias]
+            kind = term.get("_type") if isinstance(term, dict) else None
+            print(f"- {alias} (_type={kind})")
+        cmd = input(f"{family}> ").strip()
         if cmd in {"", "b", "back", ":back", ":q", ":quit", ":exit"}:
             return
         if cmd in {"a", "add"}:
-            t = _prompt_choice_from_list("type (Tab to complete): ", evaluator_types, allow_empty=True)
-            if not t:
+            kind = _prompt_choice_from_list("type (Tab to complete): ", backend_types, allow_empty=True)
+            if not kind:
                 continue
-            alias_default = t
-            alias = input(f"alias [{alias_default}]: ").strip() or alias_default
-            if not alias:
-                continue
-            eval_terms[alias] = {"_type": t}
-            # Immediately allow setting type-specific fields (press Enter to skip).
-            _compose_edit_backend("evaluator", eval_terms, alias)
-            continue
-        if cmd in {"d", "del", "delete"}:
-            if not eval_terms:
-                continue
-            alias = _prompt_choice_from_list("delete alias: ", sorted(list(eval_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            eval_terms.pop(alias, None)
-            continue
-        if cmd in {"e", "edit"}:
-            if not eval_terms:
-                continue
-            alias = _prompt_choice_from_list("edit alias: ", sorted(list(eval_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            _compose_edit_backend("evaluator", eval_terms, alias)
-            continue
-        if cmd in {":?", ":help"}:
-            print("Add/edit evaluator_terms entries used by stages.evaluator.")
-            continue
-
-
-def _compose_section_mutator(overlay_obj: dict) -> None:
-    mutator_types = _backend_type_choices("mutator")
-    mut_terms = _ensure_dict_at(overlay_obj, "mutator.mutator_terms")
-
-    while True:
-        print("mutator: [a]dd [e]dit [d]elete :back")
-        if mut_terms:
-            for k in sorted(mut_terms.keys()):
-                t = (mut_terms.get(k) or {}).get("_type") if isinstance(mut_terms.get(k), dict) else None
-                print(f"- {k} (_type={t})")
-        cmd = input("mutator> ").strip()
-        if cmd in {"", "b", "back", ":back", ":q", ":quit", ":exit"}:
-            return
-        if cmd in {"a", "add"}:
-            t = _prompt_choice_from_list("type (Tab to complete): ", mutator_types, allow_empty=True)
-            if not t:
-                continue
-            alias_default = t
-            alias = input(f"alias [{alias_default}]: ").strip() or alias_default
-            if not alias:
-                continue
-            mut_terms[alias] = {"_type": t}
-            # Immediately allow setting type-specific fields (press Enter to skip).
-            _compose_edit_backend("mutator", mut_terms, alias)
-            continue
-        if cmd in {"d", "del", "delete"}:
-            if not mut_terms:
-                continue
-            alias = _prompt_choice_from_list("delete alias: ", sorted(list(mut_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            mut_terms.pop(alias, None)
-            continue
-        if cmd in {"e", "edit"}:
-            if not mut_terms:
-                continue
-            alias = _prompt_choice_from_list("edit alias: ", sorted(list(mut_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            _compose_edit_backend("mutator", mut_terms, alias)
-            continue
-        if cmd in {":?", ":help"}:
-            print("Add/edit mutator_terms entries used by stages.mutators (mutator.names is ignored).")
-            continue
+            alias = input(f"alias [{kind}]: ").strip() or kind
+            terms[alias] = {"_type": kind}
+            _compose_edit_backend(family, terms, alias)
+        elif cmd in {"d", "del", "delete"} and terms:
+            alias = _prompt_choice_from_list("delete alias: ", sorted(terms), allow_empty=True)
+            if alias:
+                terms.pop(alias, None)
+        elif cmd in {"e", "edit"} and terms:
+            alias = _prompt_choice_from_list("edit alias: ", sorted(terms), allow_empty=True)
+            if alias:
+                _compose_edit_backend(family, terms, alias)
+        elif cmd in {":?", ":help"}:
+            if family == "evaluator":
+                print("Add/edit evaluator_terms entries used by stages.evaluator.")
+            else:
+                print("Add/edit mutator_terms entries used by stages.mutators (mutator.names is ignored).")
 
 
 def _compose_section_loss(overlay_obj: dict) -> None:
@@ -1611,11 +1554,8 @@ def _cmd_compose(ns: argparse.Namespace) -> int:
         if cmd == "basic":
             _compose_section_basic(overlay_obj)
             continue
-        if cmd == "evaluator":
-            _compose_section_evaluator(overlay_obj)
-            continue
-        if cmd == "mutator":
-            _compose_section_mutator(overlay_obj)
+        if cmd in {"evaluator", "mutator"}:
+            _compose_section_backend(overlay_obj, cmd)
             continue
         if cmd == "loss":
             _compose_section_loss(overlay_obj)
