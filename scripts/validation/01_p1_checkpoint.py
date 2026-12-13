@@ -54,7 +54,6 @@ def check_locks(root):
                 if name == "data.sqlite":
                     assert DataStore(root / "data").get(saved, design_codec) == "original"
                 else:
-                    # Stop before the Runtime's first write to the locked journal.
                     try:
                         with Runtime(root=root, budgets={"changed": 1}):
                             raise AssertionError("accepted a changed contract")

@@ -176,7 +176,6 @@ def listener_closed(client):
 
 
 def blocked_output_stop(client, root, env):
-    # Leave the reply unread until stop has closed the listener.
     with socket.socket(socket.AF_UNIX) as reader, ThreadPoolExecutor(1) as pool:
         reader.settimeout(10)
         reader.connect(str(client.socket_path))
@@ -263,7 +262,6 @@ def foreground(tmp, env, action):
             ok = action != "long_path" or check_discovery(root, env, ready)
             code, stopped = manage(root, env, "stop", directory)
             if action == "long_path" and code and "must start with" in stopped["error"]:
-                # The old CLI rejects this directory before sending a stop.
                 client.request_stop()
         events = service.communicate(timeout=40)[0].splitlines()
         lifecycle = json.loads((directory / "lifecycle.json").read_text())
