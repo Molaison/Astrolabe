@@ -114,7 +114,8 @@ def _history(path: Path, stamp: FileStamp) -> tuple[list[dict], list[str], bool]
     warnings = set()
     complete = source.endswith(("\n", "\r"))
     if not complete:
-        source = source[:source.rfind("\n") + 1]
+        end = max(source.rfind("\n"), source.rfind("\r"))
+        source = source[:end + 1]
         warnings.add("scores.csv: incomplete final record omitted")
     cells = 0
     for row, values in iter_scores_csv_rows(path, snapshot=source):
@@ -236,8 +237,9 @@ class RunCatalog:
                 self._runs = self._discover()
             return deepcopy(self._project(run_id, detail=True))
 
-    def _status(self, run: Path, files: dict, warnings: list[str]) -> str:
+    def _status(self, run: Path, files: dict, warnings: list[str]) -> tuple[str, bool]:
         states = set()
+        read_failed = False
         for name in _STATUS_FIELDS:
             path = run / name
             if path in files:
@@ -246,13 +248,15 @@ class RunCatalog:
                     states.add(state)
                     if unknown:
                         warnings.append(f"execution.json: {unknown} attempt(s) with unknown outcome; do not retry blindly")
-                except (ValueError, OSError, RecursionError):
+                except (ValueError, OSError, RecursionError) as exc:
+                    read_failed |= isinstance(exc, OSError)
                     warnings.append(f"{name}: invalid, changing or oversized report")
         if not states:
             warnings.append("No public run status")
         elif len(states) > 1:
             warnings.append("Conflicting public run statuses")
-        return next(iter(states)) if len(states) == 1 else "unknown"
+        status = next(iter(states)) if len(states) == 1 else "unknown"
+        return status, read_failed
 
     def _project(self, run_id: str, *, detail: bool) -> dict:
         run = self._runs[run_id]
@@ -266,7 +270,7 @@ class RunCatalog:
         if cached and cached["revision"] == revision:
             return cached
 
-        status = self._status(run, files, warnings)
+        status, read_failed = self._status(run, files, warnings)
         scores = run / "scores.csv"
         history = []
         complete = False
@@ -278,7 +282,8 @@ class RunCatalog:
             try:
                 history, notes, complete = self._history(scores, files[scores])
                 warnings.extend(notes)
-            except (ValueError, OSError, csv.Error):
+            except (ValueError, OSError, csv.Error) as exc:
+                read_failed |= isinstance(exc, OSError)
                 warnings.append("scores.csv: malformed or changed during reading")
 
         counts = Counter(row["step"] for row in history)
@@ -290,7 +295,8 @@ class RunCatalog:
             "status": status,
             "rows": len(history), "last_step": history[-1]["step"] if history else None,
             "updated": max((info.mtime / 1e9 for info in files.values()), default=None),
-            "revision": revision, "latest": history[-1]["metrics"] if history else {},
+            "revision": _token((revision, warnings)) if read_failed else revision,
+            "latest": history[-1]["metrics"] if history else {},
             "warnings": warnings,
         }
         self._summaries[run_id] = summary
