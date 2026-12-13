@@ -275,7 +275,15 @@ def review_counterexamples(output, archive, source, positions):
         unit_receipts[unit] = {**observed, "raw_value": value, "raw_unit": unit, "cold_Loss": 0.8}
     receipt["units"] = unit_receipts
 
-    sample_context = SelectionContext.from_structures({"ABC": source})
+    # This literal crop defines one segment on A; bare coordinates carry
+    # no Segment identity. Do not infer that identity for archived samples.
+    from dataclasses import replace
+    from astrolabe.selectors.selection import SegmentSpan
+    physical = SelectionContext.from_structures({"ABC": source})
+    sample_context = SelectionContext(tuple(
+        replace(chain, segments=(SegmentSpan("literal-A", 1, len(chain.sequence)),))
+        if chain.name == "A" else chain for chain in physical.chains
+    ), physical.structures)
     native = SamplePrediction(SampleKey("literal-native-percent", 17), source, (
         Metric("plddt", np.array([90., 10.]), "percent", (reverse,)),
         Metric("pae", np.array([[1., 2.], [3., 4.]]), "angstrom", (forward, reverse)),
@@ -956,6 +964,21 @@ def main():
     core = evaluator.evaluate_core(EvaluationRequest({"ABC": fold}, request_id="9tp-score-contract-cpu-17"))
     scores = core.scores
 
+    # The same coordinates may be published in two independent assessments.
+    from astrolabe.selectors.measurement import CoordinateSelection
+    scope = {"identity": "complex", "expression": 'positions(chain="A")'}
+    selection = CoordinateSelection.from_evaluation(scores, "ABC", scope)
+    CoordinateSelection.from_evaluation(scores, "ABC", scope, context=selection.context)
+    next_core = evaluator.evaluate_core(EvaluationRequest({"ABC": fold}, request_id="9tp-second-assessment"))
+    try:
+        CoordinateSelection.from_evaluation(next_core.scores, "ABC", scope, context=selection.context)
+    except ValueError as error:
+        if "another evaluation request" not in str(error):
+            raise
+        coordinate_conflict = str(error)
+    else:
+        raise RuntimeError("Reused coordinate context across requests for the same file")
+
     # These are actual coordinate measurements. No distance is called PAE/PDE,
     # and stored B factors are not republished as prediction confidence.
     ca = np.asarray(coordinates, dtype=float)
@@ -1082,6 +1105,7 @@ def main():
     receipt = {
         "status": "PASS", "input": str(source), "input_chains": {chain.id: len(chain.sequence) if isinstance(chain, ProteinChain) else chain.ccd_ids for chain in chains},
         "command": sys.argv, "cwd": str(Path.cwd()), "python": sys.executable, "host": platform.node(),
+        "coordinate_requests": {"selected": len(selection.residues["A"]), "conflict": coordinate_conflict},
         "commit": subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip(),
         "dependencies": {name: importlib.metadata.version(name) for name in ("numpy", "biopython", "omegaconf")},
         "evaluator": type(evaluator).__name__, "request_id": core.request_id,

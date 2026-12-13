@@ -243,13 +243,18 @@ def mean_sample_scores(eval_result, metric, *, protomers, measure):
                     evidence.ligand_atom_ids.get(sample.key, {}),
                 )
                 records = tuple(records_by_sample.get(sample.key, ()))
+                if len({(record.producer, record.candidate_id, record.proposal_id)
+                        for record in records}) > 1:
+                    raise ValueError("ambiguous sample producer or candidate")
                 sample_path = Path(sample.structure).resolve()
                 for record in records:
                     artifact = record.artifact
                     if (artifact is None or artifact.assembly != state or artifact.sample != sample.key
                             or artifact.path.resolve() != sample_path):
                         raise ValueError("score confidence is not bound to these original sample coordinates")
-                metrics = tuple(record.metric for record in records)
+                # The raw Metric has no availability field. Never let a
+                # finite partial array masquerade as a complete observation.
+                metrics = tuple(record.metric for record in records if record.status == "present")
                 # The score contract is the numerical owner. Sample evidence
                 # supplies coordinates/mapping, not another metric fallback.
                 return measure(replace(sample, metrics=metrics), context, evidence)

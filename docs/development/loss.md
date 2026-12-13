@@ -4,6 +4,20 @@
 
 源码基线为本地 `main@15ae92f`。用户指定的 [Codex 走读](codex://threads/01a23020-195f-7073-99a3-ad047c9a4021)使用另一个带本地改动的工作树；其组件清单用于定位，迁移以下面标注的主线源码为准。上层职责见[仓库架构](../repository_mental_model.md#scoring-architecture)。
 
+### 分项、总分与历史使用同一次测量（2026-12-13）
+
+[`LossEngine`](../../astrolabe/losses/base.py) 在每个分项返回时记录结果。
+可用的实数标量才进入 `project_loss_context` 的 `mean` 和 `by_assembly`；
+长度为一的数组不等于标量。没有匹配对象、测量失败、覆盖不全与真实零分别处理。
+对象、系统、原始样本以及计算目标的请求不能相互替代。新 Beam 收据保留
+`loss.binding`、`loss.measurements` 与 `loss.publication.weighted_score`。
+加权与 Pareto 的排序规则不同，读取候选记录时核对同一组已完成分项。
+
+阶段改变不自动使历史失效。若两次测量同名而定义不同（如
+`bfactor_mean` → `bfactor_mean_norm`），不提供旧定义的 previous、delta 或 best。
+已有快照没有定义时按历史格式兼容读取，不能据此证明方法一致。
+见[逐模块检查和证据边界](../architecture_convergence.md#score-consumers-20261213)。
+
 ### 已绑定 Loss 的当前请求与不完整汇总（2026-12-13）
 
 `compute_loss`、`eval_score` 和阶段上下文共用当前流程或从快照恢复的输入绑定。
@@ -65,7 +79,7 @@ Scores 中的一条记录：
 
 **Loss 分项回写的执行顺序：**冻结本候选和所引用输入 → 各 producer 发布实际观测 → `LossEngine` 按依赖顺序计算、发布每个实际分项 → 解析表达式并发布目标 → Search/Decision 消费。Predocker 可在 Mutator 之前执行，所以这是**依赖图**而非固定模块调用顺序。计算与发布需绑定同一请求快照：不能让回写改变正在读取的输入、反复触发自身，也不能把上一次候选的分项留在当前候选；已完成值可按实际依赖安全复用。配置阶段检查循环、未知 alias、类型/单位/作用域及必需能力，运行时检查样本映射与真实可用性。
 
-**与当前实现的明确迁移差距：**`CoreEvaluation` 返回 `Scores` 及原生样本；现有 [`ScoreContribution`](../../astrolabe/score_contributions.py) 走另一表达式快照；[`LossEngine._extract_scores_from_specs`](../../astrolabe/losses/base.py) 将函数结果收集到 `LossTerms` 而不是按生产者发布到 `Scores`；[`RefinementMemberRecord`](../../astrolabe/design/native_refinement.py) 又持有快照和结果视图。迁移时扩展这些**现有 owner 的交接**，把调用方逐条切换到同一结构；过渡投影只能服务迁移，旧公共入口依用户决定直接报错并提示新写法，不能长期维护两个各自可写的分数来源。typed `Measurement`/`Evidence`、native codec 和必要的 CSV/posthoc 导出需逐生产者核对，格式是投影/交接，不把数值存储变成逐步 JSON。
+**与当前实现的明确迁移差距：**`CoreEvaluation` 返回 `Scores` 及原生样本；现有 [`ScoreContribution`](../../astrolabe/evaluators/score_contributions.py) 走另一表达式快照；[`LossEngine._extract_scores_from_specs`](../../astrolabe/losses/base.py) 将函数结果收集到 `LossTerms` 而不是按生产者发布到 `Scores`；[`RefinementMemberRecord`](../../astrolabe/design/native_refinement.py) 又持有快照和结果视图。迁移时扩展这些**现有 owner 的交接**，把调用方逐条切换到同一结构；过渡投影只能服务迁移，旧公共入口依用户决定直接报错并提示新写法，不能长期维护两个各自可写的分数来源。typed `Measurement`/`Evidence`、native codec 和必要的 CSV/posthoc 导出需逐生产者核对，格式是投影/交接，不把数值存储变成逐步 JSON。
 
 **必要的失败和状态适配：**`d7487ffe` 的 `LossEngine` 空分项可变 `0.0`，但 `0b9d4f02` 的相关路径已改为 `None` 和状态记录，见下文；Proton 兼容编辑元组仍可把缺失能量写 `0.0`；[`autodock_penalty`](../../astrolabe/losses/predocker.py) 找不到对应 sidecar 时也返回零。上述是不同路径，迁移需分别追溯真实值和状态：真实 0 保留；缺失、未运行、不可用和执行失败不得用相同 0 表示；已显式配置的罚分若作为目标变换使用，也要保留其定义，不能伪装成 Vina 原生能量。它们能否在实际配置出现及旧阈值怎样等价迁移，须沿真实调用方核对，本轮未做运行复现。
 
@@ -77,7 +91,7 @@ Scores 中的一条记录：
 | --- | --- | --- |
 | [`Metric` / `Axis` / `SamplePrediction` / `CoreEvaluation`](../../astrolabe/evaluators/contract.py) | 后端原生样本的数值、单位、轴、`SampleKey` 和原始结构。 | `Metric` 本身不携带完整 producer/candidate/方法定义；须结合真实请求和样本，不把同序号数组猜成同一条样本。非 Evaluator 的原生分数也应能投影到同一数值合同，但不伪造一次 Evaluator 预测。 |
 | [`Scores` / `ScoreScope` / `ScoreObservation`](../../astrolabe/evaluators/scores.py) | 数值按 `overall`、`per_residue`、`residue_pair` 保存，原生观测可携带 producer/request/sample；结构放 `artifacts`。 | 现有 evaluation view 主要按 `(metric, subject)` 存放，列表不代表样本身份；同名多生产者的 view 合并会被后发布覆盖。`ScoreOrigin` 有 producer/request/publication，但不是完整候选、语义或样本合同。须让各来源独立可寻址，并按用户决定计算独立的多 Evaluator 平均视图，不覆盖原值。 |
-| [`ScoreContribution`](../../astrolabe/score_contributions.py) | 当前可将组件数值以 global/oligo/protomer 加入评分上下文，支持若干归约。 | 投影按指标名展开，碰撞时报错；它缺少独立的样本/结构身份，不能按列表顺序补齐。应迁移实际生产者到同一 `Scores` 数值 owner，现有 contribution 作为迁移入口而不是永久平行存储；缺失单位/轴/来源保留未知，不能虚构。 |
+| [`ScoreContribution`](../../astrolabe/evaluators/score_contributions.py) | 当前可将组件数值以 global/oligo/protomer 加入评分上下文，支持若干归约。 | 投影按指标名展开，碰撞时报错；它缺少独立的样本/结构身份，不能按列表顺序补齐。应迁移实际生产者到同一 `Scores` 数值 owner，现有 contribution 作为迁移入口而不是永久平行存储；缺失单位/轴/来源保留未知，不能虚构。 |
 | [`EvaluationRecord` / `ScopedScalar`](../../astrolabe/evaluators/evidence.py) | 当前限定 Evaluator scalar 引用可以在绑定 evaluation 里定位 alias、对象、调用和部分 state/replicate/reduction。 | 不能覆盖任意生产者、残基数组和所有对象；统一解析要接真实数值 owner 和声明能力，不能仅将更多名字加入现有三段语法。 |
 | [`LossTerms` / `LossEngine`](../../astrolabe/losses/base.py) | 从已配置 Loss 函数读取或计算指标，组装对象分项、表达式和加权目标，供 gate/搜索消费。 | 当前同一 registry 混合原生观测读取、结构测量和目标变换；`LossTerms` 是计算用字典视图，不是有完整来源/样本身份的权威记录。迁移时将真实测量发布到同一数值合同，再由 Loss 显式组合，不复制公式或强制每个表达式都变成文件。 |
 | [`Measurement` / `Subject` / `Evidence` / `Assessment`](../../astrolabe/design/types.py) 与 [`native_scores`](../../astrolabe/design/native_scores.py) | typed Search/恢复可表达候选、对象、样本、轴、来源、缺失、输入依赖及目标判断；native codec 保存/恢复真实 `Scores`。 | 这些已有交接类型不是另开一个数据 owner 的许可；[`scores_to_evidence`](../../astrolabe/design/legacy.py) 当前对缺失样本或结构身份的旧数据保留未知。逐生产者验证 `Scores` 到 typed 消费的投影及 `Scores` 自身恢复的语义、缺失和轴，不能先默认两者已完整等价或必须双向还原。 |
@@ -91,7 +105,7 @@ Scores 中的一条记录：
 **适配顺序与真实入口：**
 
 1. **生产者发布：**Evaluator 将原生样本/数值接到 `Scores`；Mutator 将真实方案分数接到同一 owner；Predocker 的真实数值和独立结构测量按其实际作用域发布。保留来源、单位和缺失，不把 Vina 失败状态、Proton 缺值或外部文件路径当成数值。
-2. **引用与验证：**扩展 [`evaluation_metric_reference`](../../astrolabe/evaluators/evaluation_metric_reference.py)、[`startup_validation`](../../astrolabe/startup_validation.py) 及实际消费者，解析生产者 alias、对象、样本和需要的归约；唯一时允许简写，多义列出完整引用。用户确认的多 Evaluator 可比同名平均是明确定义的聚合视图，不是任意生产者同名自动合并。
+2. **引用与验证：**扩展 [`evaluation_metric_reference`](../../astrolabe/evaluators/evaluation_metric_reference.py)、[`startup_validation`](../../astrolabe/config/startup_validation.py) 及实际消费者，解析生产者 alias、对象、样本和需要的归约；唯一时允许简写，多义列出完整引用。用户确认的多 Evaluator 可比同名平均是明确定义的聚合视图，不是任意生产者同名自动合并。
 3. **测量和目标：**将 `confidence.py`、结构/序列测量等 registry 方法按真实输入输出逐项适配；保留原生 PAE 的 Å 单位及已配置 Loss 的 `normalize_factor` 等变换，不将同名但不同定义强行平均。Loss 和 gate 读取同一绑定值，数组先明确选区与轴/归约，统一表达式语义，不让取值隐式启动另一个模型。
 4. **搜索和恢复：**普通 `Decisions`、Beam/Pareto、阶段入口、Predocker 条件与 Selector 使用同一候选/阶段绑定；保留加权表达式、Pareto 方向、tie、gate、样本和 RNG 的原科学定义。缓存按原始证据、结构/序列、选区、方法和阶段依赖失效；typed Evidence、native codec、CSV/posthoc 消费逐一迁移与核对，旧入口按已决定规则明确报错并提示新写法，不删除历史科学资产。
 
@@ -197,8 +211,8 @@ Rosetta Crystal 可进一步从现有注册表逐键定位：replicate 指标为
 
 | 消费入口 | 静态现状及迁移动作 |
 | --- | --- |
-| [`LossEngine`](../../astrolabe/losses/base.py)、[`ScoreContribution`](../../astrolabe/score_contributions.py) | 前者收集 LossTerms、表达式和 weighted score，后者提供组件数值投影；逐项追溯读取并改为同一候选 `Scores` 记录，保留原表达式、 `_for` 和归约语义。旧基线的空 dict 零值处理已改变；global 值复制到多个 oligomer 的兼容投影仍需迁移，见上文。 |
-| [`evaluation_metric_reference`](../../astrolabe/evaluators/evaluation_metric_reference.py)、[`startup_validation`](../../astrolabe/startup_validation.py) | 不只扩展语法，还要读取实际 producer 能力及拓展后的存储键；不存在、不支持、歧义、缺失分别报告，歧义列出完整引用。 |
+| [`LossEngine`](../../astrolabe/losses/base.py)、[`ScoreContribution`](../../astrolabe/evaluators/score_contributions.py) | 前者收集 LossTerms、表达式和 weighted score，后者提供组件数值投影；逐项追溯读取并改为同一候选 `Scores` 记录，保留原表达式、 `_for` 和归约语义。旧基线的空 dict 零值处理已改变；global 值复制到多个 oligomer 的兼容投影仍需迁移，见上文。 |
+| [`evaluation_metric_reference`](../../astrolabe/evaluators/evaluation_metric_reference.py)、[`startup_validation`](../../astrolabe/config/startup_validation.py) | 不只扩展语法，还要读取实际 producer 能力及拓展后的存储键；不存在、不支持、歧义、缺失分别报告，歧义列出完整引用。 |
 | [`design/native_scores.py`](../../astrolabe/design/native_scores.py)、[`design/legacy.py`](../../astrolabe/design/legacy.py)、[`design/types.py`](../../astrolabe/design/types.py) | 逐类核对 snapshot/restore 和 typed Evidence/Measurement 投影保留来源、缺失、单位和轴；未知来源维持未知，Assessment 只是决策快照。 |
 | [`design/configured_refinement.py`](../../astrolabe/design/configured_refinement.py)、[`design/native_refinement.py`](../../astrolabe/design/native_refinement.py)、搜索/决策入口 | Loss 上下文、候选记录、beam/Pareto、普通接受与 stage 重评估须绑定同一候选及阶段；不能因为新调度或缓存改变 RNG、样本选择或接受规则。各入口逐条验收，不假设一处改动覆盖全部搜索。 |
 | [`selectors`](../../astrolabe/selectors)、[`structure_processors`](../../astrolabe/structure_processors)、[`evaluators/per_residue_scores.py`](../../astrolabe/evaluators/per_residue_scores.py) | 检查数值引用、选区和结构来源；默认 Selector 跟随 Mutator 输入结构。下游配置看见前面修改时先同步派生结构，再对其选择，不能把原结构当已同步。 |
@@ -209,9 +223,9 @@ Rosetta Crystal 可进一步从现有注册表逐键定位：replicate 指标为
 <a id="score-search-review-20261205"></a>
 ### Score / Loss 如何统一引用并参与搜索（2026-12-05，分析及目标，待实施）
 
-**现状。** 这不是从零开始：[`Scores`](../../astrolabe/evaluators/scores.py) 已分 overall、per-residue、residue-pair 和结构 artifacts；[`LossEngine`](../../astrolabe/losses/base.py) 把已配置 Loss、表达式和部分运行时 contribution 组装成分数上下文。`<oligomer>.<evaluator_alias>.<metric>` 当前可读取 `plddt`、`ptm`、`iptm` 报表标量，**也支持 Rosetta 声明的 scoped scalar**：例如 reference state 与 replicate/reduction 限定。此前路线页误称只有前三者；已按 [`resolve_evaluation_scalar`](../../astrolabe/evaluators/evidence.py) 和 [`startup_validation`](../../astrolabe/startup_validation.py) 更正。该解析器仍面向 Evaluator 标量，不能据此声称任意 Mutator 数值、残基数组及其他 producer 已统一引用。
+**现状。** 这不是从零开始：[`Scores`](../../astrolabe/evaluators/scores.py) 已分 overall、per-residue、residue-pair 和结构 artifacts；[`LossEngine`](../../astrolabe/losses/base.py) 把已配置 Loss、表达式和部分运行时 contribution 组装成分数上下文。`<oligomer>.<evaluator_alias>.<metric>` 当前可读取 `plddt`、`ptm`、`iptm` 报表标量，**也支持 Rosetta 声明的 scoped scalar**：例如 reference state 与 replicate/reduction 限定。此前路线页误称只有前三者；已按 [`resolve_evaluation_scalar`](../../astrolabe/evaluators/evidence.py) 和 [`startup_validation`](../../astrolabe/config/startup_validation.py) 更正。该解析器仍面向 Evaluator 标量，不能据此声称任意 Mutator 数值、残基数组及其他 producer 已统一引用。
 
-[`ScoreContribution`](../../astrolabe/score_contributions.py) 已能携带来源名、global/oligo/protomer、值和归约，也可进入运行时表达式，但快照以 metric 或 `flatten_as` 展开，并对重复键报错；`source` 没有自动形成唯一的生产者引用，且该结构本身没有样本/结构槽（见 [`legacy.py`](../../astrolabe/design/legacy.py) 的显式限制）。它可作为迁移线索，不等于用户要求的候选、alias、对象和样本绑定已实现。不能仅凭相同序列或数组位置补出缺失身份。
+[`ScoreContribution`](../../astrolabe/evaluators/score_contributions.py) 已能携带来源名、global/oligo/protomer、值和归约，也可进入运行时表达式，但快照以 metric 或 `flatten_as` 展开，并对重复键报错；`source` 没有自动形成唯一的生产者引用，且该结构本身没有样本/结构槽（见 [`legacy.py`](../../astrolabe/design/legacy.py) 的显式限制）。它可作为迁移线索，不等于用户要求的候选、alias、对象和样本绑定已实现。不能仅凭相同序列或数组位置补出缺失身份。
 
 | 分数来源 | 当前或目标中的作用 | 必须保留的区别 |
 | --- | --- | --- |
@@ -615,7 +629,7 @@ loss:
 - Vina 显式交付协议 v2 在发布回执时绑定所选坐标的内容，并在交回 Mutator 前核对。同一路径的成功坐标被非空原输入覆盖时，受控 CPU 回放拒绝提案，序列 runner 调用为零，最后接受者仍为 step 0。证据 `/tmp/astrolabe-audit-predocker-coordinate.ERdwhucU`。
 
 <a id="rosetta-scalar-reference"></a>
-**Rosetta 观测通过通用限定引用进入 Loss。** 原有 `rosetta_crystal_metric` 继续读 `rosetta_metrics`。新表达式使用一个具体复合物、配置中的 Evaluator alias 和下表中的取值范围。每个值在附加 dispatch 记录时绑定本次评估。Loss 读取发布单位下的数值，单位与分母保留在 dispatch 记录中。[引用合同](module_handoffs.md#references)
+**Rosetta 观测通过通用限定引用进入 Loss。** `rosetta_crystal_metric` 优先读取唯一的 dispatch 汇总；直接调用使用同一次 scoped 发布，旧记录没有发布时才读 `rosetta_metrics`，两者冲突时拒绝。新表达式使用一个具体复合物、配置中的 Evaluator alias 和下表中的取值范围。每个值在附加 dispatch 记录时绑定本次评估。Loss 读取发布单位下的数值，单位与分母保留在 dispatch 记录中。[引用合同](module_handoffs.md#references)
 
 | 要读取的 Rosetta 观测 | Loss 表达式和口径 |
 | --- | --- |
@@ -625,7 +639,7 @@ loss:
 | 一个 reference state 的配对统计 | `AB.Rx.paired_interaction_dde(reference_state="minus2")` 或 `AB.Rx.paired_total_de(reference_state="minus2")`。分别用候选和原参考的中位数相减，单位 REU，分别记录两组 replicate 数。 |
 | 全复合物跨状态统计 | `AB.Rx.robust_interaction_dde` 等原包装支持的 12 个数值键均可直接限定引用。保留原定义的状态最差值方向（各键对应的 min 或 max）和参与的 reference states。可把旧 `loss.loss_terms` 分项改为同名 `loss.expression_terms` 分项，值写为 `AB.Rx.<metric>`，`<metric>` 沿用旧分项的 `metric`。外层权重和目标式可原样保留。 |
 
-限定符必须是字面量。Rosetta 预检核对指标、reference state、replicate 范围和可用归约。未发布的归约、缺失观测和带残基轴的 `per_residue_interface_dg` 均无法作为标量输入。旧回执中兼容包装和旧限定标量仍按原字段读取，新增 Rosetta 引用需要该次调用实际发布的观测。旧包装带 `_for` 时，基线和当前实现均报 `rosetta_crystal_metric requires RosettaCrystalEvaluator output`。
+限定符必须是字面量。Rosetta 预检核对指标、reference state、replicate 范围和可用归约。未发布的归约、缺失观测和带残基轴的 `per_residue_interface_dg` 均无法作为标量输入。旧回执中兼容包装和旧限定标量仍按原字段读取，新增 Rosetta 引用需要该次调用实际发布的观测。按 `_for` 过滤时只保留对应对象的发布；旧记录如果没有保留该对象的汇总，则不能恢复。
 
 f102 CPU 合成回放使用两份 alias，每份两种状态，每个状态各有四次候选和四次参考 replicate。`First` 的 `neutral` 中位数为 −8 REU，代表构象的同一指标为 −6 REU。两个 alias 的全部 12 项跨状态统计与 `8abe4dd` 对照一致。回放还覆盖缺失及歧义拒绝和 score envelope 回读，PyRosetta 数值由合成观测替代。
 

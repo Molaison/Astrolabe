@@ -1,5 +1,82 @@
 # Architecture convergence implementation ledger
 
+<a id="score-consumers-20261213"></a>
+## Astrolabe-4o9.6 · Score / Loss 的消费与恢复（2026-12-13）
+
+基线 `0bcac188`。5 个隔离分支分别检查发布与快照、分项与预检、决策与历史、
+选择器与结构、离线与候选，集成者核对跨模块投影和验收。仅本地 main，不切换运行入口。
+[逐文件定位表](../verification/evaluator_unification/01_score_loss_consumers.tsv)
+覆盖 `git ls-files 'astrolabe/*.py'` 的 541 个文件（38 个修改）。表中是静态定位，
+不是 541 个运行结果：按 Score、Loss、metric、objective、置信度字段等直接符号，
+再按 evaluation、context、artifact、snapshot 等关联符号归类，排除整行注释，
+保留至多三个非 import 行供定位。无命中不证明没有动态依赖。
+范围不含第三方库、实验目录或所有配置组合；根目录 run.py 仍委托正式入口。
+
+| 模块 | 文件数 | 审查对象与结论（未在下表列为 PASS 的行为仅静态检查） |
+|---|---:|---|
+| 包入口 | 2 | 导入与 CLI 转发，不拥有数值。 |
+| analysis | 8 | constraint_compliance 保留行号，拒绝非法 step；重复 step 不配结构。论文报表的统计定义独立。 |
+| cli | 16 | main、交互提示和导出选项调用配置或 posthoc，不新增第二套引用解析。 |
+| conditioning | 2 | 提供输入条件，不把约束当作已测值。 |
+| config | 28 | 表达式类型、启动能力、来源别名、目标对象与限定符在模型前核对。 |
+| core | 29 | 引用结构的未测 TM 值不作实测报告，运行状态仍由原 store 持有。 |
+| design | 91 | 决策快照保留定义；核对阶段、前缀、恢复、配置式测量、收集及两类 Beam。新记录验证绑定、数值、比较上下文；旧扁平记录无来源证明。 |
+| evaluators | 93 | 分 scope 读取、缺失掩码、分组、报告、缓存、原始样本与派生结构分离；原生包装与显式旧报表仍有兼容投影。 |
+| experimental | 4 | 父进程和子进程均保留候选来源行；多文件、坏列和非有限候选值不能静默取首条或补零。 |
+| initializers | 14 | 生成初始状态，未引入评分或历史持有者。 |
+| losses | 30 | 核对注册、公共执行与各方法返回作用域。统一有限标量、对象覆盖、链摘要、样本、Rosetta 发布和外部收据；未运行全部方法。 |
+| mutators | 80 | 检查提案批次、显式结构来源、链到 protomer 歧义；不改原提案算法、位点默认值或预算。 |
+| post_eval_hooks | 3 | 结构/Pose 派生与清理，不把派生文件重新标成原始样本。 |
+| posthoc | 25 | 收集、派生、refold 和 CSV 校验作用域、来源行、重复键及缺值；schema 4 需显式开启。 |
+| pre_eval_hooks | 2 | 调度前处理输入，不发布本轮评价分数。 |
+| profiling | 9 | 耗时与运行遥测，不能作科学分项。 |
+| runtime | 31 | 无 journal 时每次调度生成独立身份；核对 pipeline 的输入、结果和输出转发。 |
+| selectors | 32 | 准备、坐标测量、显式 PAE 发布及选择上下文检查来源，路径相同不足以复用。 |
+| structure_processors | 24 | 检查坐标、Pose、报表流转；不从文件名推断原始预测身份。 |
+| utils | 18 | 日志给定快照时不混入实时字段；保留兼容输出。 |
+
+**环境与复现。** f102，CPU、单线程、CUDA 不可见。下列 T 是实际日志根，重跑用新输出路径。
+A13 与下节共用同一镜像和只读挂载。旧归档只读，E1/E2 不代表两个独立实验。
+
+```bash
+T=/tmp/zpzeng/astrolabe-consumers-1213.ZI8VrLzv
+S=/tmp/zpzeng/evaluator-1210-evidence
+GH=/xcf26/zpzeng/.gh_container
+PY=(rtk proxy "$GH/envs/_gh_apptainer/bin/apptainer" exec --cleanenv
+    --bind /tmp/zpzeng:/tmp/zpzeng --bind "$PWD:$PWD:ro"
+    --bind "$GH/envs/astrolabe-startup-deps-20261106:/deps:ro"
+    --env "PYTHONPATH=$PWD:/deps" --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1
+    --env PYTHONDONTWRITEBYTECODE=1 --env CUDA_VISIBLE_DEVICES=
+    "$GH/images/Astrolabe_a13_schema_runtime_20261118.sif" /alphafold3_venv/bin/python -B)
+"${PY[@]}" "$PWD/scripts/validation/scoped_scores_cpu.py" --output "$T/final"
+"${PY[@]}" "$T/final-group/04_read.py"
+"${PY[@]}" "$T/final-group/05_measure.py"
+CLI=(rtk proxy env PYTHONDONTWRITEBYTECODE=1 CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+     PYTHONPATH="$GH/envs/astrolabe-startup-deps-20261106" ASTROLABE_RUNTIME_CONFIG="$S/cpu-runtime.json" ./scripts/astrolabe)
+"${CLI[@]}" run --standalone "$S/02_control.yaml" --no-chdir out_dir="$T/joint-run" raw_model_results_dir="$T/joint-raw"
+"${CLI[@]}" run --standalone "$T/bad.yaml" --no-chdir --dry-run out_dir="$T/joint-bad" raw_model_results_dir="$T/joint-bad-raw"
+for d in joint-run duplicate; do
+  "${PY[@]}" -m astrolabe posthoc collect --out-root "$T/$d" --db "$T/$d-final.sqlite" --assessment-rows --export-csv "$T/$d-final.csv" --workers 1 --format json
+done
+"${PY[@]}" "$PWD/scripts/validation/scoped_scores_cpu.py" --output "$T/archive" --review-archive /tmp/astrolabe-scores-independent.ZeR9mC/refold
+rtk proxy /usr/bin/python3.11 -B scripts/validation/architecture_ratchet.py
+rtk proxy git diff --check 0bcac188 -- astrolabe docs scripts/validation/scoped_scores_cpu.py verification/evaluator_unification
+```
+
+| Gate | 状态 | 实际行为及证据（相对 T） |
+|---|---|---|
+| A2, A5, D6 | PASS | final/receipt.json：原 9TP ABC，seed 17。A 链 85 个位置同请求复用，换请求同文件拒绝；不变输入缓存复用，数值改变不复用；两次评分各发布 3 行，快照重开保留。 |
+| A6, E2, E3 | PASS | history-before.log 里跨定义 delta = −83.01364567901219；final/receipt.json 中同定义 83.85216735253756 → 同值差 0，切换归一化后 previous/delta 不可用，best 和重开后均 0.8385216735253757。仅覆盖 1/2 时保留对象，不提供完整均值。 |
+| A2, B5, C6 | PASS | final-group/{04_read,05_measure}.log：既有 ESMFold1 快照，A/ACDE，seed 71，request 122d1a39-db35-40d5-b09b-a9202b81b25c。完整 pLDDT 0.5831782913208008、pTM 0.01603771559894085；去除 E2 后二者汇总 missing，E1 可读、E2 拒绝。复用 S 下同名脚本、配置和 cold-input，不是重新推理。 |
+| B4, C6, D1, D7 | PASS | joint-run.log：内置 Dummy E1/E2 的单条 CPU 控制，P=0.75，总分 0.55；joint-bad.log：同配置仅 A.E1 改 A.E9，预检退出 2。默认容器未绑定 T 时收集失败，显式绑定后从同一 CLI 读取，未换数据。 |
+| D6, E2, F1 | PASS | joint-run-final.csv、duplicate-final.csv：单行与复制末行的控制，分别 1、2 条；后者为原行 2、3，结构和派生量均不可用。A13 ProcessCandidateOutputReader.read_best_score 在 cli/ 读第 2 行，留空 weighted_score 的 missing/ 拒绝；evaluate_run 对 duplicate/ 返回 ambiguous_step_structure。见 reader.log、reader-missing.log、analysis.log。 |
+| A6, C6 | PASS | select_beam 与 pareto_select 各读同一 cli.csv 首行的数值映射，缺少所需分项均拒绝。见 select_beam.log、pareto_select.log。只证明缺项拒绝。 |
+| A3, C7 | BLOCKED | 本轮没有执行真实 Mutator 或任务中断恢复。没有可复用的五项原生 Beam 完整收据，不能验证原生正例、两种排序或恢复一致性；不以旧 CSV 或 Dummy 替代。 |
+| F5 | FAIL | 可选旧审查回放：review.log 暴露字面量样例缺 Segment。只给该样例显式声明 A 段，archive.log 随后在 172×172 旧矩阵处拒绝：3932cbb7 后坐标要求 A85+B87+C1。未改输入、补值或放松检查，后续案例未跑到。单独 read_refold_sample_scores(step=0, oligo=ABC, backend=af3) 成功读取 independent-refold-storage-repro / initial，见 archive-read.log，不能代替整套回放。 |
+| B1, B3, F2, F3, F4, G1, G2, G3, G4 | PASS | 检查工作树、分支、Astrolabe-4o9.1/.6、现有注册与调用。五个分支已集成。git diff --check；ratchet.log 23/23，当前值均等于上限，无需收紧。未新增调度器、排序方法或模型。 |
+| E5, E8, F6, G6 | PASS | 只交付上述代码、CPU 和已存档记录证据；保留失败和未验证项，Astrolabe-4o9.6 不关闭。Rosetta、外部程序、其余原生后端、GPU、集群及科学等价未验收。 |
+| A1, A4, B2, C1–C5, D2–D5, E1, E4, E6, E7, E9, G5 | N/A | 未改联合生成、模型输入格式、安装、设备、批次、基准、结构交付或重投策略。 |
+
 <a id="loss-request-20261213"></a>
 ## Astrolabe-4o9.6 · Loss 请求归属与不完整汇总（2026-12-13）
 

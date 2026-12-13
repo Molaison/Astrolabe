@@ -379,7 +379,9 @@ def _measure_native_scores(
     from astrolabe.analysis.rna_geometry import measure_bivalent_model
     from astrolabe.design.native_refinement import NativeMeasurement
 
-    all_plddt = np.asarray(scores.plddt[oligo], dtype=float)
+    all_plddt = np.asarray(scores.confidence.values("plddt", oligo), dtype=float)
+    if not all_plddt.size or not np.isfinite(all_plddt).all():
+        raise ValueError(f"{oligo}: expected finite, nonempty pLDDT observations")
     metrics = {
         "mean_plddt": float(all_plddt.mean()),
         "rna_sequence": candidate_label,

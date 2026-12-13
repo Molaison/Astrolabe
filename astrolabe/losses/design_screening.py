@@ -1162,8 +1162,9 @@ def _chain_pair_row_mean(
     key: str,
     row: int = 0,
 ) -> float:
-    chain_pair_scores = eval_result.overall.chain_pair_metrics or {}
-    mats = (chain_pair_scores.get(oligo_name) or {}).get(key)
+    from astrolabe.losses.confidence import _chain_pair_values
+
+    mats = _chain_pair_values(eval_result, oligo_name, key)
     if not mats:
         raise ValueError(f"No {key} observations for {oligo_name!r}")
     averaged = np.mean(np.stack(mats), axis=0)

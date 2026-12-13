@@ -177,11 +177,8 @@ def _prediction_pae(scores, oligo, path, *, context=None):
     record = records[0]
     where += f" (invocation {record.invocation_id})"
     order = (getattr(scores, "residue_order", None) or {}).get(oligo)
-    matrices = (scores.pae or {}).get(oligo, ())
     publication = getattr(record, "pae_publication", None)
     try:
-        if order is not None and len(matrices) != 1:
-            raise ValueError(f"Expected one PAE matrix for the explicit axis, found {len(matrices)}")
         if not isinstance(publication, (PublishedResiduePAE, PublishedAF3PAE)):
             raise ValueError("Missing verifiable PAE axis bound to the original prediction coordinates")
         if publication.scope != (record.invocation_id, oligo):
@@ -210,13 +207,17 @@ def _prediction_pae(scores, oligo, path, *, context=None):
         if isinstance(publication, PublishedResiduePAE):
             if order is None:
                 raise ValueError("Missing published residue order for PAE")
+            records = scores.confidence.read("pae", oligo, scope="residue_pair").require()
+            if len(records) != 1 or records[0].metric.unit != "angstrom":
+                raise ValueError("Expected one published PAE matrix in angstrom for the explicit axis")
+            observed = records[0].metric.values
             keys = tuple(tuple(key) for key in order)
             if any(len(key) != 2 or not isinstance(key[0], str)
                    or not isinstance(key[1], (int, np.integer)) or isinstance(key[1], bool)
                    for key in keys):
                 raise ValueError("Invalid PAE residue labels, expected (chain, residue number)")
-            if (keys != publication.residue_order or matrices[0] is not publication.source_matrix
-                    or not np.array_equal(matrices[0], publication.values, equal_nan=True)):
+            if (keys != publication.residue_order or observed is not publication.source_matrix
+                    or not np.array_equal(observed, publication.values, equal_nan=True)):
                 raise ValueError("Residue axis or matrix differs from this prediction's PAE publication")
             matrix = publication.values
         else:

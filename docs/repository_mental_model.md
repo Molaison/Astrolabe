@@ -34,6 +34,14 @@ Loss 的当前请求由运行中的设计流程确认；脱离在线流程后，
 均值保留在测量记录中，不把子集均值交给历史最优或差值计算。
 见[回放和适用范围](architecture_convergence.md#loss-request-20261213)。
 
+消费者先确定本次测量的对象、来源与状态，再取值。配置式评分和 Beam
+用 `losses.base.project_loss_context` 投影已测分项；新 Beam 记录核对候选、
+系统、请求和总分，旧扁平记录不补造绑定。决策历史随 assessment 保存定义：
+有证据表明分项或目标定义变化时，不跨定义算差值、沿用历史最优或直接比较目标。
+结构选择器不能凭文件路径相同跨请求复用。离线记录用 CSV 原始行区分重复 step，
+只有 step 的结构不能分配给其中任何一行。
+见[逐模块范围与联合验收](architecture_convergence.md#score-consumers-20261213)。
+
 <a id="design-model"></a>
 ## 设计对象、证据和提交
 

@@ -219,6 +219,7 @@ def scoped_score_observations(
     producer: str | None = None,
     request_id: str | None = None,
     sample: SampleKey | None = None,
+    chain_summary: bool = False,
 ) -> tuple[ScoreObservation, ...]:
     """Read a score only through its declared scope and provenance.
 
@@ -231,7 +232,12 @@ def scoped_score_observations(
     if scope not in scores.scopes:
         raise ValueError(f"Unknown score scope {scope!r}")
     chain_metrics = (scores.overall.chain_pair_metrics or {}).get(object_id, {})
-    if scope == "overall" and metric in chain_metrics:
+    if chain_summary and scope != "overall":
+        raise ValueError("Chain summaries belong to the overall scope")
+    if scope == "overall" and (chain_summary or metric in chain_metrics):
+        status = scores.availability.get((metric, object_id))
+        if status not in (None, "present"):
+            raise ValueError(f"{metric}/{object_id}: chain summary is {status}")
         observations = scores.overall.chain_observations(metric, object_id)
         records = tuple(
             item for item in observations
@@ -398,23 +404,13 @@ def _freeze_cache_value(value):
     raise TypeError("Opaque parameters do not have a score cache identity")
 
 
-def _numeric_metric(value: Any) -> float | None:
-    item = getattr(value, "item", None)
-    if callable(item):
-        value = item()
-    if type(value) not in (int, float):
-        return None
-    output = float(value)
-    return output if math.isfinite(output) else None
-
-
 def project_loss_context(loss_computer, terms, assemblies):
     """Project one Loss evaluation for reports and scalar/vector consumers.
 
     The measurement owns availability and the value. Only callers predating
     measurement records can supply a plain mapping as their sole evidence.
     """
-    names = tuple(loss_computer.loss_names)
+    names = tuple(getattr(loss_computer, "loss_names", ()) or ())
     measurements = getattr(terms, "loss_measurements", None)
 
     def values_for(assembly):
@@ -422,7 +418,7 @@ def project_loss_context(loss_computer, terms, assemblies):
         for name in names:
             if measurements is None:
                 flat = terms if assembly is None else terms.get(assembly, {})
-                value = _numeric_metric(flat.get(name)) if isinstance(flat, Mapping) else None
+                value = _loss_scalar(flat.get(name)) if isinstance(flat, Mapping) else None
             else:
                 record = measurements[name]
                 leaf = record["aggregate"] if assembly is None else record["objects"].get(assembly)
@@ -430,7 +426,7 @@ def project_loss_context(loss_computer, terms, assemblies):
                     continue
                 if leaf["term"] != name or leaf["object_id"] != assembly:
                     raise ValueError(f"Loss {name!r} measurement belongs to another term or object")
-                value = _numeric_metric(leaf["value"])
+                value = _loss_scalar(leaf["value"])
                 if value is None:
                     raise ValueError(f"Loss {name!r} has no finite scalar for {assembly!r}")
             if value is not None:
@@ -900,6 +896,7 @@ class LossEngine:
         terms.loss_publication = {
             "status": "partial" if pending else "present",
             "published": len(records), "pending_terms": pending,
+            "weighted_score": _loss_scalar(weighted_score),
         }
         if pending:
             logger.warning(

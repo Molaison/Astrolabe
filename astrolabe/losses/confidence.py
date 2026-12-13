@@ -25,11 +25,13 @@ from astrolabe.losses.utils import pae_residue_aggregation
 from astrolabe.selectors.spec import SAMPLE
 
 
-def _chain_pair_values(eval_result, assembly, metric):
+def _chain_pair_values(eval_result, assembly, metric, *, raw=False):
     """Read chain summaries through the typed overall-score scope."""
     observations = scoped_score_observations(
-        eval_result, metric, assembly, scope="overall"
+        eval_result, metric, assembly, scope="overall", chain_summary=True
     )
+    if raw:
+        return [observation.metric.values for observation in observations]
     values = []
     for observation in observations:
         value = np.asarray(observation.metric.values)
@@ -496,10 +498,7 @@ cross_chain_keys = [
 
 def _chain_pair_matrices(eval_result, oligo_name, metric, *, cross_chain):
     """Require complete square observations before selecting their diagonals."""
-    summaries = (eval_result.overall.chain_pair_metrics or {}).get(oligo_name) or {}
-    values = summaries.get(metric)
-    if values is None:
-        values = ()
+    values = _chain_pair_values(eval_result, oligo_name, metric, raw=True)
     matrices = [
         np.asarray(value, dtype=float)
         for value in values
@@ -664,6 +663,12 @@ def _resolve_residue_level_pae_matrices(eval_result, *, oligo_name: str) -> list
             # score and structure must belong to the same publication/request.
             return _current_pae_sidecar(eval_result, oligo_name, publication.scope)
         structure_path = eval_result.artifacts.structures.get(oligo_name)
+        matrix_origin = eval_result.metric_origin(publication.scope, "pae", oligo_name)
+        coordinate_origin = eval_result.artifacts.origins.get(oligo_name, ScoreOrigin())
+        for field in ("producer", "request_id", "publication_id"):
+            left, right = getattr(matrix_origin, field), getattr(coordinate_origin, field)
+            if left is not None and right is not None and left != right:
+                raise ValueError(f"{oligo_name}: matrix and coordinates have conflicting {field}")
         matrices = []
         for record in records:
             observation = record.metric
@@ -1110,11 +1115,10 @@ def pae_min(eval_result, chain_a: str, chain_b: str):
 
 
 def _pae_min_for_oligo(eval_result, oligo_name: str, chain_a: str, chain_b: str) -> float:
-    chain_pair_scores = eval_result.overall.chain_pair_metrics or {}
     complex_paths = eval_result.artifacts.structures or {}
 
     # Preferred: chain-level summary matrix from evaluator outputs.
-    mats = (chain_pair_scores.get(oligo_name) or {}).get("chain_pair_pae_min")
+    mats = _chain_pair_values(eval_result, oligo_name, "chain_pair_pae_min")
     if mats:
         averaged = _mean_chain_pair_matrix(
             mats,

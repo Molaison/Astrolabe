@@ -4118,19 +4118,15 @@ def ligand_protein_iptm(
     eval_result,
     ligand_targets: str | Sequence[str] | None = None,
 ):
-    chain_pair_scores = eval_result.overall.chain_pair_metrics
-    if not chain_pair_scores:
-        raise ValueError("ligand_protein_iptm requires published chain_pair_iptm observations")
+    from astrolabe.losses.confidence import _chain_pair_values
 
     scores = {}
     for oligo_name in eval_result.names:
-        if oligo_name not in chain_pair_scores:
-            raise ValueError(f"Missing chain confidence for {oligo_name!r}")
         ligands, _ = _resolve_ligand_chains(oligo_name, ligand_targets)
         if not ligands:
             raise ValueError(f"No ligand chains selected for {oligo_name!r}")
 
-        iptm_mats = chain_pair_scores[oligo_name].get("chain_pair_iptm")
+        iptm_mats = _chain_pair_values(eval_result, oligo_name, "chain_pair_iptm")
         if not iptm_mats:
             raise ValueError(f"Missing chain_pair_iptm observations for {oligo_name!r}")
         averaged_matrix = np.mean(np.stack(iptm_mats), axis=0)

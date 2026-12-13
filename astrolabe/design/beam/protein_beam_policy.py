@@ -20,12 +20,15 @@ def validate_score_record(record, *, require_score=True):
         return  # Historical flat receipts carry no independently checkable binding.
     loss = record["loss"]
     binding = loss.get("binding") if isinstance(loss, dict) else None
-    if not binding or any(
+    if not isinstance(binding, dict) or any(
         not record.get(field) or binding.get(key) != record[field]
         for key, field in (("candidate_id", "candidate_identity"), ("system_id", "system_identity"),
                            ("request_id", "prediction_request_id"))
     ):
         raise ValueError("Beam Loss receipt belongs to a different candidate, system or request")
+    publication = loss.get("publication")
+    if not isinstance(publication, dict) or publication.get("weighted_score") != record.get("score"):
+        raise ValueError("Beam objective differs from its published weighted score")
     for name in DIRECTIONS:
         aggregate = loss["measurements"][name]["aggregate"]
         if (aggregate["term"] != name or aggregate["scope"] != "aggregate"

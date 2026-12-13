@@ -17,14 +17,8 @@ def _autodock_penalty_metadata_path(*, out_dir: Path, step: int, oligo_name: str
 )
 def autodock_penalty(eval_result, penalty_value: float = 100.0):
     runtime_context = resolve_loss_runtime_context()
-    try:
-        out_dir = Path(runtime_context.runtime_resources.out_dir)
-    except Exception:
-        out_dir = Path(".")
-    try:
-        step_value = int(runtime_context.current_run_state.step or 0)
-    except Exception:
-        step_value = 0
+    out_dir = Path(runtime_context.runtime_resources.out_dir)
+    step_value = int(runtime_context.current_run_state.step or 0)
 
     result = {}
     for oligo_name in eval_result.names:
@@ -34,11 +28,11 @@ def autodock_penalty(eval_result, penalty_value: float = 100.0):
         if not metadata_path.exists():
             result[oligo_name] = 0.0
             continue
-        try:
-            payload = json.loads(metadata_path.read_text(encoding="utf-8"))
-        except Exception:
-            result[oligo_name] = float(penalty_value)
-            continue
+        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if (not isinstance(payload, dict) or type(payload.get("penalty_active")) is not bool
+                or payload.get("step", step_value) != step_value
+                or payload.get("oligo_name", oligo_name) != oligo_name):
+            raise ValueError(f"Invalid or mismatched penalty receipt: {metadata_path}")
         result[oligo_name] = (
             float(penalty_value) if bool(payload.get("penalty_active")) else 0.0
         )
