@@ -128,8 +128,7 @@ execution:
 缺失成员仅可从仍在内存中的已验证字节重新持久化；自定义 codec 完整重验。
 SQLite 对象存储保持原事务路径，不使用目录成员复用证明。
 这些检查没有执行 GPU 推理，不证明当前版本的 GPU 数值等价或任何提速；
-历史 GPU 测量仍仅适用于下文对应版本、模型和输入。详见
-[Astrolabe-uav 实施台账](architecture_convergence.md#astrolabe-uav-persistence-reuse)。
+历史 GPU 测量仍仅适用于下文对应版本、模型和输入。原验收记录见 `bd show Astrolabe-uav`。
 
 启用独立 Score 队列后，`in_flight` 限制预测及等待进入 Score 的原始结果。
 原始结果可靠落盘后可移交 Score；Score 满时保留在有界的原始结果槽中。

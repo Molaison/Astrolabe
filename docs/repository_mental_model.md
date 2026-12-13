@@ -498,7 +498,8 @@ parser share `profiling.cli.register_commands` and `run_command`.
 It uses the existing CSV reader. The pair of run ID and source row identifies
 one assessment, including repeated steps. A matching step alone cannot
 associate a structure with more than one row. File metadata changes invalidate
-the cached view. `utils.report_io` pins directories and verifies file identity
+the cached view. A transient read error has a distinct revision so the next
+listing rereads unchanged files. `utils.report_io` pins directories and verifies file identity
 while reading. The browser accepts a comparison only when both detail
 versions match the listing. A failed refresh must not relabel old data.
 
