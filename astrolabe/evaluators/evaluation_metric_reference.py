@@ -143,7 +143,7 @@ def bind_producer_scores(scores, source, *, candidate_id):
 def resolve_score_scalar(scores, oligomer, alias, metric, reference_state=None,
                          replicate=None, reduction=None, *, producer_kind=None,
                          sample=None, seed=None, request_id=None, definition=None,
-                         loss_definitions=None):
+                         loss_definitions=None, loss_binding=None):
     """Resolve the caller's bound Scores; never manufacture producer identity.
 
     Historical three-part Evaluator report references retain their declared
@@ -160,10 +160,33 @@ def resolve_score_scalar(scores, oligomer, alias, metric, reference_state=None,
     )
     if not isinstance(scores, Scores):
         raise EvaluatorMetricReferenceError(f"{reference}: no canonical Scores bound to this consumer")
+    if loss_binding is None:
+        loss_binding = getattr(scores, "loss_input_binding", None)
+
+    def matches_active_loss(record):
+        if record.producer_kind != "loss":
+            return True
+        if loss_binding is not None:
+            if (record.candidate_id != loss_binding["candidate_id"]
+                    or record.proposal_id != loss_binding.get("proposal_id")
+                    or record.subject_kind == "system" and record.subject != loss_binding["system_id"]):
+                return False
+            if record.request_id != loss_binding["request_id"]:
+                # Explicit history is still checked against all supplied
+                # qualifiers below, not the active round's definition.
+                return request_id is not None and record.request_id == request_id
+        # A pending term has no current definition. It cannot borrow an
+        # earlier publication, even if the alias and request were reused.
+        if loss_definitions and alias in loss_definitions:
+            active = loss_definitions[alias]
+            return active is not None and (definition is not None or record.metric.definition == active)
+        return True
+
     matches = [(scope, record) for scope, owner in scores.scopes.items() for record in owner.native
                if (record.subject == oligomer or oligomer == "system" and record.subject_kind == "system")
                and record.producer == alias and record.metric.name == metric
-               and (producer_kind is None or record.producer_kind == producer_kind)]
+               and (producer_kind is None or record.producer_kind == producer_kind)
+               and matches_active_loss(record)]
     # An invocation is not a publication of every metric. Keep every matching
     # publication so the existing report resolver still rejects duplicate calls.
     legacy = [record for record in scores.evaluation_records or ()
@@ -192,13 +215,6 @@ def resolve_score_scalar(scores, oligomer, alias, metric, reference_state=None,
         raise EvaluatorMetricReferenceError(
             f"{reference}: state/replicate publication has no canonical identity binding; "
             "use a verified scoped publication, or the existing Evaluator report shorthand")
-    if definition is None and loss_definitions and alias in loss_definitions:
-        # The active Loss computation declares its exact stage definition.
-        # Preserve older evidence, but do not let it masquerade as this round's
-        # Loss. Other producers still compete and must remain unambiguous.
-        matches = [(scope, record) for scope, record in matches
-                   if record.producer_kind != "loss"
-                   or record.metric.definition == loss_definitions[alias]]
     if producer_kind == "evaluator" and sample is None and reduction is None:
         from astrolabe.evaluators.aggregation import SCALAR_CONTRACTS
 

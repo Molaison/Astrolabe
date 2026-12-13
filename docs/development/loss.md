@@ -4,6 +4,20 @@
 
 源码基线为本地 `main@15ae92f`。用户指定的 [Codex 走读](codex://threads/01a23020-195f-7073-99a3-ad047c9a4021)使用另一个带本地改动的工作树；其组件清单用于定位，迁移以下面标注的主线源码为准。上层职责见[仓库架构](../repository_mental_model.md#scoring-architecture)。
 
+### 已绑定 Loss 的当前请求与不完整汇总（2026-12-13）
+
+`compute_loss`、`eval_score` 和阶段上下文共用当前流程或从快照恢复的输入绑定。
+同一候选有两次测量时，`loss.stored_bfactor.system.value` 默认取当前请求；
+在表达式求值器中，`loss.stored_bfactor.system.value(request_id='measurement-1')`
+显式查询历史。该筛选只约束 Loss，不把原始 Evaluator 的请求改写成评分请求。
+不能用新请求 ID 重新发布已绑定的旧结果。尚无绑定时，不拿同名历史记录
+冒充本次刚计算但尚未发布的分项。
+
+逐对象分项只有在所有预期对象均有值时才向普通数值字典提供均值。
+缺一部分时，`loss_measurements[alias]["aggregate"]` 保留 `partial` 及已观测均值，
+普通汇总值为 `None`；可读取实际有值的对象。真实零不受影响。
+见[验收记录](../architecture_convergence.md#loss-request-20261213)。
+
 <a id="producer-metric-references"></a>
 ### 统一生产者数值引用与 Proton 能量（2026-12-05，待实施）
 

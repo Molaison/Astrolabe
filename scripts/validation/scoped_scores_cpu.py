@@ -769,6 +769,106 @@ def binding_review_counterexamples(output, source, positions, fold):
     return receipt
 
 
+def replay_coverage(scores):
+    """Ask for two objects but supply only the real ABC input."""
+    from astrolabe.design.decision_maker import Decisions
+    from astrolabe.losses.base import LossMeasurementUnavailable
+
+    engine = LossEngine({"loss_terms": {
+        "stored_bfactor": {"_type": "bfactor_mean", "_for": ["ABC", "D"]},
+    }})
+    engine.setup("ABC.stored_bfactor", None, None)
+    decision = build_decision_score_context(
+        eval_result=scores, loss_computer=engine, runtime_config={}, include_self_delta=True,
+    )
+    details = decision.scores_detail
+    history = Decisions(sequences={}, scores={0: decision.weighted_score},
+                        evaluation_results={0: scores}, scores_detail={0: details},
+                        accepted_steps=[0], last_accepted=0, stage_history={})
+    best = history._build_prefix_best_score_context(through_step=0)
+    record = details.loss_measurements["stored_bfactor"]
+    followup = build_decision_score_context(
+        eval_result=scores, loss_computer=engine, runtime_config={},
+        previous_scores=details, previous_weighted=decision.weighted_score, include_previous_delta=True,
+    )
+    report = {
+        "status": record["aggregate"]["status"], "observed_mean": record["aggregate"]["value"],
+        "object": decision.weighted_score, "best": best.get("stored_bfactor"),
+        "previous": details.get("previous_stored_bfactor"), "delta": details.get("delta_stored_bfactor"),
+        "next_previous": followup.scores_detail.get("previous_stored_bfactor"),
+        "next_delta": followup.scores_detail.get("delta_stored_bfactor"),
+    }
+    if (report["status"] != "partial" or report["observed_mean"] != report["object"]
+            or best["ABC"]["stored_bfactor"] != report["object"]
+            or any(report[key] is not None for key in ("best", "previous", "delta", "next_previous", "next_delta"))):
+        raise RuntimeError(f"Partial coverage changed the decision projection: {report}")
+    for expression in ("stored_bfactor", "D.stored_bfactor"):
+        try:
+            engine.weighted_score(details, expression)
+        except LossMeasurementUnavailable as error:
+            report[expression] = error.measurement.status
+        else:
+            raise RuntimeError(f"Incomplete {expression} supplied a decision value")
+    return report
+
+
+def replay_loss_publications(scores, system, candidate, data, output):
+    """Read two real measurements of the same input across a cold store reopen."""
+    from astrolabe.design.native_scores import UnsupportedLegacyState
+
+    history = scores.clone()
+    engine = LossEngine({"loss_terms": {"stored_bfactor": {"_type": "bfactor_mean"}}})
+    reference = "loss.stored_bfactor.system.value"
+    engine.setup(reference, None, None)
+    identity = dict(candidate_id=candidate.identity.digest, system_id=system.identity.digest)
+    other = make_system(system.variables, system.occurrences,
+                        data.put({"assembly": "ABC", "revision": "other"}, JSONCodec()))
+    admitted = scores.clone()
+    admitted.bind_loss_input(**identity, request_id="measurement-1")
+    try:
+        admitted.to_evidence(other, make_candidate(other, candidate.assignments), data, state="cpu")
+    except UnsupportedLegacyState as error:
+        mismatch_evidence = str(error)
+    else:
+        raise RuntimeError("The admitted input was projected onto a different Candidate/System")
+    first, original = engine.compute_loss(history, {}, **identity, request_id="measurement-1")
+    try:
+        engine.publish_results(history, original, first, **identity, request_id="measurement-2")
+    except ValueError as error:
+        conflict = str(error)
+    else:
+        raise RuntimeError("A previous Loss result was relabeled as a new measurement")
+    history.bind_loss_input(**identity, request_id="measurement-2")
+    store = DataStore(output / "publication-store")
+    blob = snapshot_scores(history, store)
+    store.persist((blob,))
+    current = restore_scores(blob, DataStore(output / "publication-store"), output / "publication-input")
+    value, context = engine.compute_loss(current, {})
+    stage = engine.eval_score(current, "loss.stored_bfactor.ABC.value")
+    short = engine.eval_score(current, "system.stored_bfactor.value")
+    previous = engine.weighted_score(context, reference + "(request_id='measurement-1')")
+    try:
+        engine.compute_loss(current, {}, **identity, request_id="measurement-1")
+    except ValueError as error:
+        mismatch = str(error)
+    else:
+        raise RuntimeError("A conflicting request overrode the restored admission")
+    requests = [row.request_id for row in current.overall.native
+                if row.producer == "stored_bfactor" and row.subject_kind == "system"]
+    evidence = current.to_evidence(system, candidate, data, state="cpu")
+    provenance = [json.loads(row.provenance) for row in evidence.measurements if row.provenance]
+    projected = [row["request_id"] for row in provenance if row["producer_kind"] == "loss"]
+    if projected != ["measurement-1"] * 3 + ["measurement-2"] * 3:
+        raise RuntimeError(f"Lost request attribution projecting Loss evidence: {projected}")
+    if (requests != ["measurement-1", "measurement-2"] or context.loss_publication["published"] != 3
+            or not first == value == stage == short == previous):
+        raise RuntimeError(f"Loss history or stage result changed: {requests}, {first}, {value}, {stage}, {previous}")
+    return {"system_requests": requests, "first": first, "reopened": value, "stage": stage,
+            "short": short, "explicit_history": previous, "publication": context.loss_publication,
+            "projected_requests": projected, "projection_error": mismatch_evidence,
+            "republication_error": conflict, "request_error": mismatch}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -880,6 +980,8 @@ def main():
         assignments.append(Assignment(chain.id, value))
     system = make_system(tuple(chain.id for chain in chains), tuple(occurrences), data.put({"assembly": "ABC"}, json_codec))
     candidate = make_candidate(system, tuple(assignments))
+    coverage = replay_coverage(restored)
+    loss_history = replay_loss_publications(restored, system, candidate, data, output)
     evidence = scores_to_evidence(restored, system, candidate, data, state="cpu", producer_label="9tp-cpu")
     measured = [record for record in evidence.measurements if ".ca_distance." in record.quantity]
     if not measured or any(record.subjects[0].sample is not None for record in measured):
@@ -927,6 +1029,8 @@ def main():
         "native_sample": {"native_id": original.sample.native_id, "seed": original.sample.seed},
         "loss": {"type": "bfactor_mean", "value": first.weighted_score, "roundtrip_value": restored_value, "cache": cache_reuse},
         "stages": {"gt_80": first.hard_gate_passed, "gt_90_rejected": rejected, "snapshot_value": stage_value},
+        "loss_history": loss_history,
+        "coverage": coverage,
         "scopes": {"overall": "ca_distance_mean", "per_residue": list(nearest_partner.shape), "residue_pair": list(distances.shape)},
         "measured_zero_self_distance": float(distances[0, 0]), "zero_confidence_literal": zero, "missing_iptm_error": missing_error,
         "changed_confidence_literal": changed, "changed_metric_cache": changed_cache, "wrong_scope_error": scope_error,

@@ -694,6 +694,26 @@ class Scores:
                 mapping_origins = self.per_residue.protomer_metric_origins.setdefault(proto, {})
                 mapping_origins[metric] = retain_declared(mapping_origins.get(metric), origin)
 
+    def validate_loss_input(self, *, candidate_id: str | None, system_id: str, request_id: str,
+                            proposal_id: str | None = None) -> None:
+        """Check a scoring request without retagging its input or prior publications."""
+        binding = dict(candidate_id=candidate_id, system_id=system_id, request_id=request_id)
+        owners = [value for value in (candidate_id, proposal_id) if value is not None]
+        if not owners or any(not isinstance(value, str) or not value.strip()
+                             for value in (system_id, request_id, *owners)):
+            raise ValueError("Loss publication requires candidate/proposal, system and request identities")
+        admitted = getattr(self, "loss_input_binding", None)
+        if admitted is not None and (admitted != binding or proposal_id is not None):
+            raise ValueError("Loss identities differ from the admitted Candidate/System/request")
+        if getattr(self, "score_reference_candidate_id", candidate_id) != candidate_id:
+            raise ValueError("Loss input belongs to another Candidate")
+        for owner in self.scopes.values():
+            for record in owner.native:
+                if record.candidate_id not in (None, candidate_id):
+                    raise ValueError("Loss input observations belong to another Candidate")
+                if record.subject_kind == "system" and record.subject != system_id:
+                    raise ValueError("Loss input observations belong to another System")
+
     def bind_loss_input(self, *, candidate_id: str, system_id: str, request_id: str) -> None:
         """Admit a scoring input using identities supplied by its scientific owner.
 
@@ -701,16 +721,7 @@ class Scores:
         Original evaluator requests, samples and artifacts are never retagged.
         """
         binding = dict(candidate_id=candidate_id, system_id=system_id, request_id=request_id)
-        if any(not isinstance(value, str) or not value for value in binding.values()):
-            raise ValueError("Loss input requires explicit Candidate/System/request identities")
-        previous = getattr(self, "loss_input_binding", None)
-        if previous is not None and previous != binding:
-            raise ValueError("Loss input is already bound to another Candidate/System/request")
-        if getattr(self, "score_reference_candidate_id", candidate_id) != candidate_id:
-            raise ValueError("Loss input belongs to another Candidate")
-        if any(record.candidate_id not in (None, candidate_id)
-               for owner in self.scopes.values() for record in owner.native):
-            raise ValueError("Loss input observations belong to another Candidate")
+        self.validate_loss_input(**binding)
         self.loss_input_binding = binding
         self.score_reference_candidate_id = candidate_id
 

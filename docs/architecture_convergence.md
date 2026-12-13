@@ -1,5 +1,39 @@
 # Architecture convergence implementation ledger
 
+<a id="loss-request-20261213"></a>
+## Astrolabe-4o9.6 · Loss 请求归属与不完整汇总（2026-12-13）
+
+基线 `1beef3dc`，本地分支 `codex/4o9-loss-request-scope-1213` → main。
+f102，既有 A13 CPU 环境，固定 `examples/input/9TP_cid.cif`、ABC、seed 17。
+读取文件中实际 B 因子，不做模型预测。保留证据根目录
+`T=/tmp/zpzeng/astrolabe-4o9.6.23ATffaw`。从仓库根执行，OUT 每次使用新的目录：
+
+```bash
+OUT=$(rtk proxy mktemp -d /tmp/zpzeng/astrolabe-4o9.6.XXXXXXXX)
+GH=/xcf26/zpzeng/.gh_container
+rtk proxy "$GH/envs/_gh_apptainer/bin/apptainer" exec --cleanenv \
+  --bind /tmp/zpzeng:/tmp/zpzeng --bind "$PWD:$PWD:ro" \
+  --bind "$GH/envs/astrolabe-startup-deps-20261106:/deps:ro" \
+  --env "PYTHONPATH=$PWD:/deps" --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 \
+  --env PYTHONDONTWRITEBYTECODE=1 --env CUDA_VISIBLE_DEVICES= \
+  "$GH/images/Astrolabe_a13_schema_runtime_20261118.sif" /alphafold3_venv/bin/python \
+  -B "$PWD/scripts/validation/scoped_scores_cpu.py" --output "$OUT/projection"
+rtk proxy /usr/bin/python3.11 -B scripts/validation/architecture_ratchet.py
+```
+
+下表 CPU 结果均来自 `T/projection/receipt.json`，完整输出 `T/projection.log`。
+基线使用同一工作流加入相应回放后、修改对应生产代码前的失败日志。
+
+| Gate | 状态 | 实际入口、输入和结论 |
+| --- | --- | --- |
+| A2, A5, D6 | PASS | GeneratedStructureEvaluator → Scores → LossEngine → Evidence。两次独立评分请求各保留对象、系统、目标三条记录，六条投影均保留请求。原始轴、样本及快照不变；原工作流相同输入一次复用，改变显式数值不复用。 |
+| A6, E2, E3 | PASS | build_decision_score_context → Decisions 前缀历史。预期 ABC、D，实际 1/2。ABC 和部分均值仍为 83.85216735253756，D unavailable；汇总、best、前后两次 previous/delta 均不提供部分均值。完整门槛 >80 通过、>90 拒绝；独立字面量零仍为零。 |
+| B1, B3, B5, F1, F2, G4 | PASS | git branch/worktree、bd show Astrolabe-4o9.1/.6、现有 bfactor_mean 注册及表达式调用盘点。单一集成者复用原 Scores、Loss 和标量解析器；只读代理核查决策消费者。未增加评估器、任务或搜索循环。 |
+| C6, C7 | PASS | snapshot_scores → 新 DataStore → restore_scores；未指定请求时计算和阶段均读取 measurement-2，显式历史仍可读取 measurement-1。冲突请求、换请求重发及首条发布前跨候选投影均拒绝。仅验证评分入口和快照重开，不代表任务恢复。 |
+| F3, F4, F5, G1, G2, G3 | PASS | git diff --check；同步架构和 Loss 合同。T/coverage-before.log 记录旧均值泄漏、冷读回 pending 和阶段歧义，T/projection-before.log 记录错误投影。修正后同一回放退出 0。T/ratchet.log：23/23，无回退。 |
+| E5, F6, G6 | PASS | 仅上述 CPU 数据交接。完整多来源、跨阶段同名不同定义比较、Pareto、各原生后端和派生结构仍由 Astrolabe-4o9.1/.6 追踪，不据此关闭。 |
+| A1, A3, A4, B2, B4, C1–C5, D1–D5, D7, E1, E4, E6–E9, G5 | N/A | 未改输入适配、生成、模型能力、资源与性能、安装或 CLI；无生产批次、结构交付、重投或科学比较。 |
+
 <a id="prune-20261213"></a>
 ## Astrolabe-1b8: CLI and Explorer cleanup (2026-12-13)
 

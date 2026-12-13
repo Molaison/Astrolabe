@@ -221,6 +221,7 @@ class _ScoreContext(dict):
         records = tuple(getattr(evaluation, "evaluation_records", None) or ())
         result = cls(values, evaluation_records=records, bound_scores=evaluation)
         result.loss_measurements = dict(loss_measurements or {})
+        result.loss_reference_definitions = dict.fromkeys(result.loss_measurements)
         return result
 
 
@@ -242,6 +243,7 @@ def _evaluate_score_expression(expression, env, context, globals_):
     resolver = functools.partial(
         resolve_score_scalar, getattr(env, "bound_scores", None),
         loss_definitions=getattr(env, "loss_reference_definitions", None),
+        loss_binding=getattr(env, "publication_binding", None),
     )
     return parsed.evaluate(globals_, context, resolver)
 
@@ -573,14 +575,21 @@ class LossEngine:
         )
         return stage_name, self.runtime_context.current_run_state.step
 
+    @staticmethod
+    def _input_binding(scores):
+        from astrolabe.design.native_flow import native_loss_binding
+
+        # The active owner validates its live candidate. Outside that scope a
+        # restored admission is authoritative; a historical row alone is not.
+        binding = native_loss_binding(scores)
+        return binding if binding is not None else getattr(scores, "loss_input_binding", None)
+
     def compute_loss(self, eval_result: Scores, runtime_config, *, candidate_id=None,
                      proposal_id=None, system_id=None, request_id=None):
         """Compute loss and record one aggregate execution unit."""
         if not isinstance(eval_result, Scores):
             raise TypeError("LossEngine requires the canonical scoped Scores contract")
-        from astrolabe.design.native_flow import native_loss_binding
-
-        owned_binding = native_loss_binding(eval_result)
+        owned_binding = self._input_binding(eval_result)
         if owned_binding is not None:
             supplied = dict(candidate_id=candidate_id, system_id=system_id, request_id=request_id)
             if proposal_id is not None or any(
@@ -602,15 +611,9 @@ class LossEngine:
         ) as span:
             binding = None
             if any(value is not None for value in (candidate_id, proposal_id, system_id, request_id)):
-                if not (candidate_id or proposal_id) or not system_id or not request_id:
-                    raise ValueError("Loss publication requires candidate/proposal, system and request identities")
                 binding = dict(candidate_id=candidate_id, proposal_id=proposal_id,
                                system_id=system_id, request_id=request_id)
-                admitted = getattr(eval_result, "loss_input_binding", None)
-                if admitted is not None and any(binding[name] != value for name, value in admitted.items()):
-                    raise ValueError("Loss identities differ from the admitted Candidate/System/request")
-                if getattr(eval_result, "score_reference_candidate_id", candidate_id) != candidate_id:
-                    raise ValueError("Loss input belongs to another Candidate")
+                eval_result.validate_loss_input(**binding)
                 eval_result.score_reference_candidate_id = candidate_id
             weighted_score, total_env = self._compute_loss(eval_result, runtime_config, binding=binding)
             if binding is not None:
@@ -674,11 +677,7 @@ class LossEngine:
 
     def _bind_context_publication(self, scores, context):
         """Publish measured terms before Stage consumes qualified Loss references."""
-        from astrolabe.design.native_flow import native_loss_binding
-
-        binding = native_loss_binding(scores)
-        if binding is None:
-            binding = getattr(scores, "loss_input_binding", None)
+        binding = self._input_binding(scores)
         if binding is not None:
             context.publication_binding = dict(binding)
             self.publish_results(scores, context, None, **binding)
@@ -693,16 +692,15 @@ class LossEngine:
         outputs remain pending rather than acquiring guessed scope or units.
         No evaluation view, native sample or artifact is rewritten.
         """
-        if not (candidate_id or proposal_id) or not system_id or not request_id:
-            raise ValueError("Loss publication requires candidate/proposal, system and request identities")
         source = scores if source_scores is None else source_scores
-        binding = dict(candidate_id=candidate_id, system_id=system_id, request_id=request_id)
-        for view in (scores, source):
-            admitted = getattr(view, "loss_input_binding", None)
-            if admitted is not None and admitted != binding:
-                raise ValueError("Loss publication differs from the admitted Candidate/System/request")
-            if getattr(view, "score_reference_candidate_id", candidate_id) != candidate_id:
-                raise ValueError("Loss publication belongs to another Candidate")
+        binding = dict(candidate_id=candidate_id, proposal_id=proposal_id,
+                       system_id=system_id, request_id=request_id)
+        measured = terms.publication_binding
+        if measured is not None and any(measured.get(key) != value for key, value in binding.items()):
+            raise ValueError("Loss results belong to a different scoring request or owner")
+        scores.validate_loss_input(**binding)
+        if source is not scores:
+            source.validate_loss_input(**binding)
         origins = list(source.origins.values())
         for owner in source.scopes.values():
             for mapping in owner.origins.values():
@@ -785,6 +783,8 @@ class LossEngine:
         for record in records:
             publication.publish_observation("overall", record, replace=True)
         scores.overall.native = publication.overall.native
+        terms.publication_binding = binding
+        terms.loss_reference_definitions.update(dict.fromkeys(pending))
         terms.loss_reference_definitions.update(
             (record.producer, record.metric.definition) for record in records
         )
@@ -1652,14 +1652,12 @@ class LossEngine:
         self._last_loss_measurements = measurement_values
         self._last_loss_measurement_records = measurement_records
 
-        mean_scores = {}
-        for loss in loss_specs.keys():
-            scores = loss_per_term_per_oligo[loss]
-            if isinstance(scores, dict):
-                values = [value for value in scores.values() if value is not None]
-                mean_scores[loss] = float(np.mean(values)) if values else None
-            else:
-                mean_scores[loss] = scores
+        # Keep the observed subset mean in the measurement receipt only.
+        # History, deltas and prefix best also consume the plain scalar view.
+        mean_scores = {
+            name: measurement.value if measurement.status == "present" else None
+            for name, measurement in measurement_values.items()
+        }
 
         loss_per_oligo_per_term = {name: {} for name in eval_result.names}
         for loss_name, scores in loss_per_term_per_oligo.items():
@@ -1808,10 +1806,17 @@ _VALID_LOSSES = (
 
 
 class LossTerms(dict):
-    def __init__(self, values=(), *, measurements=None, aggregate_terms=(), object_id=None):
+    def __init__(self, values=(), *, measurements=None, aggregate_terms=None, object_id=None):
         super().__init__(values)
+        if isinstance(values, LossTerms):
+            if measurements is None:
+                measurements = dict(values._measurements)
+            if aggregate_terms is None:
+                aggregate_terms = values._aggregate_terms
+            if object_id is None:
+                object_id = values._object_id
         object.__setattr__(self, "_measurements", measurements or {})
-        object.__setattr__(self, "_aggregate_terms", frozenset(aggregate_terms))
+        object.__setattr__(self, "_aggregate_terms", frozenset(aggregate_terms or ()))
         object.__setattr__(self, "_object_id", object_id)
 
     def __getitem__(self, item):

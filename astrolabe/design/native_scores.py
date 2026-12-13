@@ -1694,6 +1694,16 @@ def scores_to_evidence(
 
     if not isinstance(scores, Scores):
         raise TypeError("scores must be a Scores instance")
+    # Admission precedes the first Loss publication. In that interval no
+    # per-observation candidate ID necessarily exists to catch a wrong owner.
+    binding = getattr(scores, "loss_input_binding", None)
+    if binding is not None and (
+        binding["candidate_id"] != candidate.identity.digest
+        or binding["system_id"] != system.identity.digest
+    ):
+        raise UnsupportedLegacyState("Admitted Loss input belongs to another Candidate/System")
+    if getattr(scores, "score_reference_candidate_id", None) not in (None, candidate.identity.digest):
+        raise UnsupportedLegacyState("Score reference input belongs to another Candidate")
     if process_resource is not None:
         from .process_resources import ProcessResourceCodec
         codec = data._codecs.get(process_resource.codec)
