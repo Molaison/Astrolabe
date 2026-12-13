@@ -21,17 +21,15 @@ def safe_metric_mean(values: Any) -> float | None:
     for item in wrapped:
         try:
             arr = np.asarray(item, dtype=float)
-        except Exception:
-            continue
-        if arr.size == 0:
-            continue
-        try:
-            per_item_means.append(float(np.mean(arr)))
-        except Exception:
-            continue
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not arr.size or not np.all(np.isfinite(arr)):
+            return None
+        per_item_means.append(float(np.mean(arr)))
     if not per_item_means:
         return None
-    return float(np.mean(per_item_means))
+    mean = float(np.mean(per_item_means))
+    return mean if np.isfinite(mean) else None
 
 
 def _copy_mapping_like(value: dict | None) -> dict:
@@ -76,7 +74,7 @@ def _add_metric_value(
     per_oligo_snapshot: dict[str, dict[str, float]],
     aggregate_values: dict[str, list[float]],
 ) -> None:
-    if value is None:
+    if value is None or not np.isfinite(value):
         return
     val = float(value)
     per_oligo_snapshot.setdefault(str(oligo_name), {})[metric_name] = val
@@ -89,13 +87,13 @@ def _mean_square_matrix_metric(values: Any, *, mask_kind: str | None) -> float |
     for matrix_like in mats:
         try:
             matrix = np.asarray(matrix_like, dtype=float)
-        except Exception:
-            continue
+        except (TypeError, ValueError, OverflowError):
+            return None
         if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1] or matrix.shape[0] < 1:
-            continue
+            return None
         if mask_kind == "cross":
             if matrix.shape[0] < 2:
-                continue
+                return None
             mask = ~np.eye(int(matrix.shape[0]), dtype=bool)
             values_arr = matrix[mask]
         elif mask_kind == "intra":
@@ -103,8 +101,8 @@ def _mean_square_matrix_metric(values: Any, *, mask_kind: str | None) -> float |
             values_arr = matrix[mask]
         else:
             values_arr = matrix.reshape(-1)
-        if values_arr.size == 0:
-            continue
+        if not values_arr.size or not np.all(np.isfinite(values_arr)):
+            return None
         per_matrix_values.append(float(np.mean(values_arr)))
     if not per_matrix_values:
         return None

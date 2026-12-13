@@ -69,6 +69,7 @@ class DerivedStructure:
         if (self.status not in {"success", "skipped", "fallback"}
                 or self.assembly != assembly or self.input_role != input_role
                 or self.input_coordinate is None or self.output_coordinate is None
+                or self.input_coordinate.path != Path(self.source_path).absolute()
                 or self.output_path is None or Path(self.output_path).absolute() != Path(path).absolute()):
             raise ValueError(f"{self.operation}/{assembly}: no derived coordinate bound to {input_role!r}")
         self.output_coordinate.verify(path)
@@ -173,6 +174,12 @@ def bind_sample_loss_evidence(
         state = prediction.state
         if state not in by_state or state in evidence:
             raise ValueError(f"Unexpected or duplicate sample evidence for {state!r}")
+        origin = core.scores.origins.get(state)
+        if prediction.samples and origin is not None and origin.request_id not in (None, core.request_id):
+            raise ValueError(f"{state!r}: sample evidence belongs to another score request")
+        selected = core.scores.artifacts.selected_predictions.get(state)
+        if selected is not None and selected[1:] != (core.request_id, prediction.selected):
+            raise ValueError(f"{state!r}: sample evidence conflicts with the published selection")
         samples = []
         for sample_index, sample in enumerate(prediction.samples):
             if (not isinstance(sample.key, SampleKey)
@@ -195,7 +202,7 @@ def bind_sample_loss_evidence(
         evidence[state] = SampleLossEvidence(
             core.request_id, by_state[state], replace(prediction, samples=tuple(samples)), coordinates,
         )
-    producers = {origin.producer for origin in core.scores.origins.values() if origin.producer is not None}
+    producers = {origin.producer for origin in core.scores.origins.values()}
     core.scores.bind_predictions(
         tuple(item.prediction for item in evidence.values()),
         producer=next(iter(producers)) if len(producers) == 1 else None,
@@ -297,7 +304,17 @@ class EvaluationRecord:
     scoped_scalars: tuple[ScopedScalar, ...] = field(default=(), kw_only=True)
 
 
-def _published_scalars(result: Scores, oligomer: str) -> tuple[tuple[str, float], ...]:
+def _dispatch_source(result: Scores, oligomer: str, alias: str, origin) -> bool:
+    """Invocation IDs are observational; compare against the actual score publication."""
+    from astrolabe.evaluators.scores import ScoreOrigin, same_score_publication
+
+    current = result.origins.get(oligomer, ScoreOrigin())
+    return (current.producer in (None, alias) and origin is not None
+            and origin.producer in (None, alias)
+            and (origin == current or same_score_publication(origin, current)))
+
+
+def _published_scalars(result: Scores, oligomer: str, alias: str) -> tuple[tuple[str, float], ...]:
     from astrolabe.evaluators.score_snapshot import safe_metric_mean
 
     if oligomer not in result.names:
@@ -305,6 +322,8 @@ def _published_scalars(result: Scores, oligomer: str) -> tuple[tuple[str, float]
     scores = []
     for metric in SCALAR_METRICS:
         observation = result.confidence.read(metric, oligomer)
+        if not _dispatch_source(result, oligomer, alias, result.metric_origin(observation.scope, metric, oligomer)):
+            continue
         value = (safe_metric_mean(result.confidence.values(metric, oligomer))
                  if observation.status == "present" else None)
         if value is not None and math.isfinite(value):
@@ -312,8 +331,8 @@ def _published_scalars(result: Scores, oligomer: str) -> tuple[tuple[str, float]
     return tuple(scores)
 
 
-def _published_scoped_scalars(result: Scores, oligomer: str) -> tuple[ScopedScalar, ...]:
-    if oligomer not in result.names:
+def _published_scoped_scalars(result: Scores, oligomer: str, alias: str) -> tuple[ScopedScalar, ...]:
+    if oligomer not in result.names or not _dispatch_source(result, oligomer, alias, result.origins.get(oligomer)):
         return ()
     return getattr(result, "scoped_scalar_publications", {}).get(oligomer, ())
 
@@ -325,24 +344,41 @@ def _published_pae(
     """Capture the result's own axis before any merge or coordinate change."""
     if path is None:
         return None
+    from astrolabe.evaluators.scores import same_score_publication
+
+    publication = result.confidence.read("pae", oligomer)
+    if publication.observations or ("pae", oligomer) in result.availability:
+        if publication.status != "present" or not same_score_publication(
+            result.metric_origin(publication.scope, "pae", oligomer), result.artifacts.origins[oligomer]
+        ):
+            return None
     scope = (invocation_id, oligomer)
     try:
         order = (getattr(result, "residue_order", None) or {}).get(oligomer)
         if order is not None:
-            matrices = result.residue_pair.values("pae", oligomer)
-            if matrices is None:
-                matrices = result.overall.values("pae", oligomer)
+            if publication.scope != "residue_pair" or len(publication.observations) != 1:
+                return None
+            matrix = publication.observations[0].metric
+            if matrix.unit != "angstrom":
+                return None
+            # This receipt has only one order. Do not relabel a matrix whose
+            # two declared axes cannot both be represented by that order.
+            from astrolabe.evaluators.contract import CoordinateLabel
+
+            labels = tuple(CoordinateLabel(chain, position) for chain, position in order)
+            if any(axis.labels != labels for axis in matrix.axes):
+                return None
             plddt = result.per_residue.values("plddt", oligomer)
             if plddt is None:
                 plddt = result.overall.values("plddt", oligomer)
-            if matrices is None or len(matrices) != 1 or len(plddt or ()) > 1:
+            if len(plddt or ()) > 1:
                 return None
             import numpy as np
 
-            values = np.array(matrices[0], dtype=float, copy=True)
+            values = np.array(matrix.values, dtype=float, copy=True)
             values.setflags(write=False)
             return PublishedResiduePAE(
-                scope, PublishedPAEFile.read(path), tuple(tuple(key) for key in order), matrices[0], values,
+                scope, PublishedPAEFile.read(path), tuple(tuple(key) for key in order), matrix.values, values,
             )
         if path.name.endswith("_model.cif"):
             from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
@@ -394,9 +430,13 @@ def resolve_evaluation_scalar(
         )
     record = matches[0]
     if metric in SCALAR_METRICS:
-        for name, value in record.scalar_scores:
-            if name == metric and type(value) is float and math.isfinite(value):
-                return value
+        values = [value for name, value in record.scalar_scores if name == metric]
+        if len(values) > 1:
+            raise EvaluatorMetricReferenceError(
+                f"{reference}: invocation {record.invocation_id}: ambiguous scalar publications"
+            )
+        if values and type(values[0]) is float and math.isfinite(values[0]):
+            return values[0]
         raise EvaluatorMetricReferenceError(
             f"{reference}: invocation {record.invocation_id} did not publish a finite {metric} score"
         )
@@ -460,6 +500,8 @@ def attach_evaluation_records(
     for observation in observations:
         oligo = observation.oligomer
         source_path = paths.get(oligo)
+        if not _dispatch_source(result, oligo, evaluator_alias or backend_alias, result.artifacts.origins.get(oligo)):
+            source_path = None
         path = Path(source_path) if source_path is not None else None
         records.append(EvaluationRecord(
             invocation_id=invocation_id, step=step,
@@ -467,8 +509,8 @@ def attach_evaluation_records(
             backend_alias=backend_alias, input=observation,
             original_complex_path=path,
             evaluator_alias=evaluator_alias,
-            scalar_scores=_published_scalars(result, oligo) if evaluator_alias else (),
-            scoped_scalars=_published_scoped_scalars(result, oligo) if evaluator_alias else (),
+            scalar_scores=_published_scalars(result, oligo, evaluator_alias) if evaluator_alias else (),
+            scoped_scalars=_published_scoped_scalars(result, oligo, evaluator_alias) if evaluator_alias else (),
             pae_publication=(
                 _published_pae(result, invocation_id, oligo, path, af3_output_dir=af3_output_dir)
                 if publish_hipae_pae else None
@@ -502,8 +544,8 @@ def attach_evaluation_records(
         context = tuple(
             replace(
                 record, pae_publication=None,
-                scalar_scores=_published_scalars(candidate, record.input.oligomer) if evaluator_alias else (),
-                scoped_scalars=_published_scoped_scalars(candidate, record.input.oligomer) if evaluator_alias else (),
+                scalar_scores=_published_scalars(candidate, record.input.oligomer, evaluator_alias) if evaluator_alias else (),
+                scoped_scalars=_published_scoped_scalars(candidate, record.input.oligomer, evaluator_alias) if evaluator_alias else (),
             )
             if evaluator_alias or record.pae_publication is not None else record
             for record in records if record.input.oligomer in allowed
