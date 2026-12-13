@@ -624,11 +624,14 @@ def aggregate_proto_aa_probs(
 
 def _derive_chain2proto_from_oligomers(
     oligomer_names: Iterable[str] | None,
+    unresolved: set[str],
 ) -> dict[str, str]:
     chain2proto: dict[str, str] = {}
     for oligo_name in oligomer_names or ():
         for idx, proto_name in enumerate(str(oligo_name)):
             chain_id = int_id_to_str_id(idx + 1)
+            if chain_id not in unresolved:
+                continue
             existing = chain2proto.get(chain_id)
             if existing is not None and existing != proto_name:
                 raise ValueError(
@@ -657,12 +660,12 @@ def aggregate_per_proto_scores(
     protomer_names = set(resolve_runtime_context().design_state.protomers.keys())
     raw_scores = getattr(evaluation_scores, "per_proto_scores", None) or {}
     explicit_chain2proto = dict((runtime_config or {}).get("chain2proto") or {})
-    try:
-        derived_chain2proto = _derive_chain2proto_from_oligomers(
-            getattr(evaluation_scores, "names", None)
-        )
-    except ValueError:
-        derived_chain2proto = {}
+    # Explicit mappings take precedence. Never reinterpret an ambiguous
+    # physical chain as a protomer simply because their labels coincide.
+    unresolved = {name for name in raw_scores if explicit_chain2proto.get(name) is None}
+    derived_chain2proto = _derive_chain2proto_from_oligomers(
+        getattr(evaluation_scores, "names", None), unresolved
+    )
     resolved_scores: dict[str, list[np.ndarray]] = defaultdict(list)
 
     for source_name, score_list in raw_scores.items():

@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from astrolabe.selectors.selection import AtomName, SelectionContext
+from astrolabe.selectors.preparation import coordinate_request_identity
 from astrolabe.config.expression_typecheck import parse_expression
 from astrolabe.selectors.spec import EVALUATION, resolve_selector_spec
 from astrolabe.selectors.utils import (
@@ -83,14 +84,16 @@ class CoordinateSelection:
     @classmethod
     def from_evaluation(cls, evaluation, assembly, spec, *, context=None, runtime_context=None):
         parsed = evaluation_metric_selector(spec)
+        path = (getattr(evaluation, "complex_paths", None) or {}).get(assembly)
+        if path is None:
+            raise ValueError(f"No published evaluation coordinates for {assembly!r}")
         if context is None:
-            if not getattr(evaluation, "complex_paths", None) or assembly not in evaluation.complex_paths:
-                raise ValueError(f"No published evaluation coordinates for {assembly!r}")
             if parsed.identity == "complex":
                 context = SelectionContext.from_structures(
-                    {assembly: evaluation.complex_paths[assembly]},
+                    {assembly: path},
                     runtime_context=runtime_context,
                 )
+                context._coordinate_requests[assembly] = coordinate_request_identity(evaluation, assembly)
             else:
                 runtime = resolve_selector_runtime(runtime_context)
                 context = SelectionContext.from_evaluation(
@@ -98,6 +101,12 @@ class CoordinateSelection:
                     runtime.protomers,
                     runtime_context=runtime_context,
                 )
+        else:
+            bound_path = context.structures.get(assembly)
+            if context.source != EVALUATION or bound_path is None or Path(bound_path) != Path(path):
+                raise ValueError(f"{assembly!r}: measurement context belongs to another coordinate source")
+            if context._coordinate_requests.get(assembly) != coordinate_request_identity(evaluation, assembly):
+                raise ValueError(f"{assembly!r}: measurement context belongs to another evaluation request")
         validate_selector_occurrences(spec, context)
         _validate_named_ligand_atoms(parsed, context)
         residues, atoms = defaultdict(dict), defaultdict(set)

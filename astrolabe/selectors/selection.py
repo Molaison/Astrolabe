@@ -94,11 +94,18 @@ class SelectionContext:
     )
     _preparation: CoordinatePreparation | None = field(default=None, init=False, repr=False, compare=False)
     _coordinate_slots: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    _coordinate_requests: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _snapshots: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         self.chains = tuple(self.chains)
         self.structures = dict(self.structures)
+        if self.evaluation_result is not None:
+            from astrolabe.selectors.preparation import coordinate_request_identity
+
+            self._coordinate_requests = {
+                name: coordinate_request_identity(self.evaluation_result, name) for name in self.structures
+            }
         self.ligand_atom_ids = dict(self.ligand_atom_ids)
         if len({chain.key for chain in self.chains}) != len(self.chains):
             raise ValueError("Selector input contains duplicate chain occurrences")

@@ -40,6 +40,32 @@ class _RecentPreparation:
         return value
 
 
+def coordinate_request_identity(evaluation, assembly):
+    """Snapshot comparable metadata, not arrays or live Scores containers.
+
+    Filtered views retain these identities. A Loss request, an evaluator
+    invocation and a selected native sample are separate namespaces.
+    """
+    artifacts = getattr(evaluation, "artifacts", None)
+    binding = getattr(evaluation, "loss_input_binding", None)
+    evidence = (getattr(evaluation, "sample_loss_evidence", None) or {}).get(assembly)
+    return {
+        "candidate": getattr(evaluation, "score_reference_candidate_id", None),
+        "loss_input": None if binding is None else dict(binding),
+        "score_origin": (getattr(evaluation, "origins", None) or {}).get(assembly),
+        "structure_origin": (getattr(artifacts, "origins", None) or {}).get(assembly),
+        "prediction": (getattr(artifacts, "selected_predictions", None) or {}).get(assembly),
+        "sample_request": getattr(evidence, "request_id", None),
+        "sources": tuple(source.artifact for source in getattr(artifacts, "sources", ())
+                         if source.artifact.assembly == assembly),
+        "invocations": tuple(
+            (getattr(record, "evaluator_alias", None), getattr(record, "invocation_id", None))
+            for record in getattr(evaluation, "evaluation_records", None) or ()
+            if record.input.oligomer == assembly
+        ),
+    }
+
+
 def canonical_coordinate_slots(evaluation, paths, chains):
     """Use the producer's canonical slots, not paths as cross-request identity."""
     input_types = {"p": "ProteinChain", "r": "RnaChain", "d": "DnaChain", "c": "Ligand", "s": "Ligand"}

@@ -522,17 +522,16 @@ def _prefetch_compatible(mutator, *, allow_all=None):
 def _structure_scores(scores, reference):
     if reference is None:
         return scores
+    from astrolabe.config.structure_references import resolve_structure_paths
+
     alias = structure_source_alias(reference)
-    selected = {}
+    # This branch only admits evaluator deliveries. The shared resolver also
+    # checks for collisions with other sources and missing coordinate files.
     for assembly in scores.names:
-        records = [
-            record for record in scores.evaluation_records or ()
-            if record.backend_alias == alias and record.input.oligomer == assembly
-            and record.original_complex_path is not None
-        ]
-        if len(records) != 1:
-            raise ValueError(f"{reference} requires exactly one evaluated structure for {assembly!r}; got {len(records)}")
-        selected[assembly] = records[0].original_complex_path
+        if not any(getattr(record, "evaluator_alias", None) == alias and record.input.oligomer == assembly
+                   for record in scores.evaluation_records or ()):
+            raise ValueError(f"{reference} requires a configured evaluator source for {assembly!r}")
+    selected = resolve_structure_paths(scores, reference)
     result = copy.copy(scores)
     result.complex_paths = selected
     # A cached pose belongs to the old coordinate selection.
