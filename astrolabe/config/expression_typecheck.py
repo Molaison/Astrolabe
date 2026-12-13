@@ -180,7 +180,12 @@ class ExpressionChecker:
             return result
         if isinstance(node, ast.Call):
             name = dotted_name(node.func)
-            function = self.contract.function(name) if name and self.contract.function else None
+            try:
+                function = self.contract.function(name) if name and self.contract.function else None
+            except ExpressionTypeError:
+                raise
+            except ValueError as exc:
+                fail("E_PARAMETER", str(exc))
             if function is None:
                 fail("E_FUNCTION", f"unknown or unsupported function {name or ast.unparse(node.func)!r}")
             if len(node.args) < function.minimum_args:
@@ -412,7 +417,10 @@ def validate_score_expressions(*, stages, expression_terms, loss_names, oligomer
             if scope == "aggregate" and ref.oligomer != "system":
                 raise ValueError(f"Loss term {ref.alias!r} is aggregate-only; use loss.{ref.alias}.system.value")
             if ref.alias in expression_terms:
-                return reference(ref.alias)
+                result = reference(ref.alias)
+                if result not in (INTEGER, NUMBER, ANY):
+                    raise ValueError(f"Loss expression {ref.alias!r} returns {result}, not a published numeric scalar")
+                return result
             if ref.alias in (required_loss_parameters or {}):
                 required = ", ".join(sorted(required_loss_parameters[ref.alias]))
                 raise ValueError(f"Loss {ref.alias!r} requires configured parameters ({required}); define loss.loss_terms.{ref.alias}")

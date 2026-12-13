@@ -114,6 +114,8 @@ def bind_producer_scores(scores, source, *, candidate_id):
         raise TypeError("Producer handoff requires canonical Scores")
     if not isinstance(candidate_id, str) or not candidate_id:
         raise ValueError("Producer handoff requires the caller-owned Candidate identity")
+    if getattr(scores, "score_reference_candidate_id", candidate_id) != candidate_id:
+        raise ValueError("Producer handoff cannot rebind another Candidate's Scores")
     publication = scores.clone()
     unavailable = dict(getattr(scores, "score_reference_unavailable", {}))
     for scope, owner in source.scopes.items():
@@ -160,8 +162,11 @@ def resolve_score_scalar(scores, oligomer, alias, metric, reference_state=None,
     )
     if not isinstance(scores, Scores):
         raise EvaluatorMetricReferenceError(f"{reference}: no canonical Scores bound to this consumer")
+    admitted = getattr(scores, "loss_input_binding", None)
     if loss_binding is None:
-        loss_binding = getattr(scores, "loss_input_binding", None)
+        loss_binding = admitted
+    elif admitted is not None and any(loss_binding.get(k) != v for k, v in admitted.items()):
+        raise EvaluatorMetricReferenceError(f"{reference}: stale Loss scoring request")
 
     def matches_active_loss(record):
         if record.producer_kind != "loss":
@@ -177,21 +182,23 @@ def resolve_score_scalar(scores, oligomer, alias, metric, reference_state=None,
                 return request_id is not None and record.request_id == request_id
         # A pending term has no current definition. It cannot borrow an
         # earlier publication, even if the alias and request were reused.
-        if loss_definitions and alias in loss_definitions:
-            active = loss_definitions[alias]
+        if loss_definitions is not None:
+            active = loss_definitions.get(alias)
             return active is not None and (definition is not None or record.metric.definition == active)
         return True
 
     matches = [(scope, record) for scope, owner in scores.scopes.items() for record in owner.native
-               if (record.subject == oligomer or oligomer == "system" and record.subject_kind == "system")
+               if (record.subject_kind == "system" if oligomer == "system" else
+                   record.subject_kind in {"assembly", "complex"} and record.subject == oligomer)
                and record.producer == alias and record.metric.name == metric
                and (producer_kind is None or record.producer_kind == producer_kind)
                and matches_active_loss(record)]
     # An invocation is not a publication of every metric. Keep every matching
     # publication so the existing report resolver still rejects duplicate calls.
-    legacy = [record for record in scores.evaluation_records or ()
-              if record.evaluator_alias == alias and record.input.oligomer == oligomer
-              and (metric in SCALAR_METRICS and reference.scope == (None, None, None)
+    dispatches = [record for record in scores.evaluation_records or ()
+                  if record.evaluator_alias == alias and record.input.oligomer == oligomer]
+    legacy = [record for record in dispatches
+              if (metric in SCALAR_METRICS and reference.scope == (None, None, None)
                    and any(name == metric for name, _value in record.scalar_scores)
                    or metric not in SCALAR_METRICS
                    and any(row.matches(reference) for row in record.scoped_scalars))]
@@ -208,13 +215,30 @@ def resolve_score_scalar(scores, oligomer, alias, metric, reference_state=None,
             available.extend(observation_reference(record) for record in non_evaluators)
             raise EvaluatorMetricReferenceError(
                 f"{reference}: ambiguous producer; available full references: {', '.join(available)}")
-        if legacy and not non_evaluators:
-            return resolve_evaluation_scalar(legacy, oligomer, alias, metric,
-                                             reference_state, replicate, reduction)
+        if legacy:
+            if metric in SCALAR_METRICS and any(
+                sum(name == metric for name, _ in record.scalar_scores) > 1 for record in legacy
+            ):
+                raise EvaluatorMetricReferenceError(f"{reference}: ambiguous report scalar publications")
+            value = resolve_evaluation_scalar(legacy, oligomer, alias, metric,
+                                              reference_state, replicate, reduction)
+            if type(value) not in (float, int) or not math.isfinite(value):
+                raise EvaluatorMetricReferenceError(f"{reference}: expected a finite report scalar")
+            return value
+        if dispatches and metric in SCALAR_METRICS and reference.scope == (None, None, None):
+            # Do not replace an absent report with an arbitrary native sample.
+            matches = [(scope, record) for scope, record in matches
+                       if record.producer_kind not in (None, "evaluator") or record.sample is None]
     if reference_state is not None or replicate is not None:
         raise EvaluatorMetricReferenceError(
             f"{reference}: state/replicate publication has no canonical identity binding; "
             "use a verified scoped publication, or the existing Evaluator report shorthand")
+    matches = [(scope, record) for scope, record in matches
+               if (reduction is None or record.reduction == reduction)
+               and (request_id is None or record.request_id == request_id)
+               and (definition is None or record.metric.definition == definition)
+               and (sample is None or record.sample is not None and record.sample.native_id == sample)
+               and (seed is None or record.sample is not None and record.sample.seed == seed)]
     if producer_kind == "evaluator" and sample is None and reduction is None:
         from astrolabe.evaluators.aggregation import SCALAR_CONTRACTS
 
@@ -226,14 +250,8 @@ def resolve_score_scalar(scores, oligomer, alias, metric, reference_state=None,
                         and any((record.metric.name, record.metric.unit, record.metric.definition)
                                 == (name, unit, method) for name, _native, unit, method in contract.metrics)
                         for contract in SCALAR_CONTRACTS.values())]
-        if defaults:
+        if defaults and len({record.request_id for _, record in matches}) == 1:
             matches = defaults
-    matches = [(scope, record) for scope, record in matches
-               if (reduction is None or record.reduction == reduction)
-               and (request_id is None or record.request_id == request_id)
-               and (definition is None or record.metric.definition == definition)
-               and (sample is None or record.sample is not None and record.sample.native_id == sample)
-               and (seed is None or record.sample is not None and record.sample.seed == seed)]
     if len(matches) != 1:
         if not matches:
             path = f"{producer_kind}.{alias}.{oligomer}.{metric}"
@@ -260,7 +278,8 @@ def resolve_score_scalar(scores, oligomer, alias, metric, reference_state=None,
     if record.status != "present":
         raise EvaluatorMetricReferenceError(f"{reference}: published score is {record.status}")
     value = np.asarray(record.metric.values)
-    if record.metric.axes or value.ndim or not np.issubdtype(value.dtype, np.number) or not np.isfinite(value):
+    if (record.metric.axes or value.ndim or value.dtype.kind not in "iuf"
+            or not math.isfinite(float(value))):
         raise EvaluatorMetricReferenceError(
             f"{reference}: scalar consumer requires a finite scalar with a declared reduction; "
             f"native axes={record.metric.axes!r}")

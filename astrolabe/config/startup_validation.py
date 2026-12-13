@@ -21,7 +21,7 @@ from astrolabe.config.scoring_startup import validate_scoring_settings
 from astrolabe.config.component_config import merge_component_config
 from astrolabe.evaluators.evaluation_metric_reference import SCALAR_METRICS, inspect_score_expression, parse_score_expression
 from astrolabe.config.expression_typecheck import BOOLEAN, SCALAR, validate_score_expressions
-from astrolabe.config.loss_config import loss_needs_sample_evidence, loss_parameter_errors
+from astrolabe.config.loss_config import loss_needs_sample_evidence, loss_oligomers, loss_parameter_errors
 from astrolabe.config.loss_metadata import loss_index
 from astrolabe.config.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation, normalize_membrane_label_selectors, validate_mutator_entropy_cutoff
 from astrolabe.config.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
@@ -241,6 +241,10 @@ def _check_stage_metric_references(stages, expression_dependencies, qualified, e
                         if contract and (ref.metric not in {row[0] for row in contract.metrics}
                                          or ref.sample is not None or ref.seed is not None):
                             errors.append(f"{path}: {ref}: group consumer requires a qualified whole-object scalar, not sample evidence")
+                        elif contract:
+                            definition = next(row[3] for row in contract.metrics if row[0] == ref.metric)
+                            if ref.reduction not in (None, contract.reduction) or ref.definition not in (None, definition):
+                                errors.append(f"{path}: {ref}: group does not publish this reduction or definition")
                 if not scopes or any(
                     ref.alias in (alias if isinstance(alias, (list, tuple)) else (alias,))
                     and ref.oligomer in oligomers
@@ -970,6 +974,8 @@ def validate_startup_config(
     if isinstance(expression_terms, dict):
         parsed_terms = {}
         for name in expression_terms:
+            if name in active_losses:
+                errors.append(f"loss.expression_terms.{name}: ambiguous alias also defined by loss.loss_terms")
             try:
                 expression = resolve(cfg["loss"]["expression_terms"][name], f"loss.expression_terms.{name}")
                 expression_values[name] = expression
@@ -1199,6 +1205,23 @@ def validate_startup_config(
                 if (family == "loss" and loss_result_scopes.get(ref.alias) == "aggregate"
                         and ref.oligomer != "system"):
                     errors.append(f"{path}: {ref}: aggregate-only Loss has no per-complex publication")
+                if family == "loss":
+                    if ref.sample is not None:
+                        errors.append(f"{path}: {ref}: Loss results do not publish native samples")
+                    reduction = "loss_result"
+                    if ref.alias in expression_values:
+                        reduction = "expression"
+                    elif loss_result_scopes.get(ref.alias) == "object" and ref.oligomer == "system":
+                        reduction = "mean_over_objects"
+                    if ref.reduction not in (None, reduction) and ref.request_id is None:
+                        errors.append(f"{path}: {ref}: expected Loss reduction {reduction!r}")
+                    if ref.oligomer != "system" and ref.alias in active_losses and ref.request_id is None:
+                        try:
+                            targets = loss_oligomers(active_losses[ref.alias])
+                        except ValueError:
+                            continue  # Already reported by validate_loss_references.
+                        if targets is not None and ref.oligomer not in targets:
+                            errors.append(f"{path}: {ref}: Loss publishes only for {targets}")
                 continue
             if evaluator_terms.get(ref.alias) is None:
                 errors.append(f"{path}: {ref}: undefined evaluator alias {ref.alias!r}")
@@ -1211,14 +1234,22 @@ def validate_startup_config(
                     or kind == "esmfold" and ref.metric == "iptm"
                 ):
                     errors.append(f"{path}: {ref}: {kind} does not publish this native confidence metric")
-                if ref.producer_kind is None and ref.scope != (None, None, None):
+                if ref.producer_kind is None and (
+                    ref.scope != (None, None, None) or ref.sample is not None
+                    or ref.request_id is not None or ref.definition is not None
+                ):
                     errors.append(f"{path}: {ref}: legacy report scalar takes no qualifiers")
+                elif ref.reference_state is not None or ref.replicate is not None:
+                    errors.append(f"{path}: {ref}: no state/replicate publication for this scalar")
                 continue
             kind, options = evaluator_options.get(ref.alias, (None, {}))
             if kind == "rosetta_crystal":
                 from astrolabe.evaluators.rosetta_crystal_metrics import reference_error
 
-                if reason := reference_error(ref, options):
+                if (ref.producer_kind is not None or ref.sample is not None
+                        or ref.request_id is not None or ref.definition is not None):
+                    errors.append(f"{path}: {ref}: only the scoped Evaluator report is published")
+                elif reason := reference_error(ref, options):
                     errors.append(f"{path}: {ref}: {reason}")
             else:
                 errors.append(
