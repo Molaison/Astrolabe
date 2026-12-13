@@ -92,24 +92,16 @@ No model or additional web package is required.
    shows up to 12,000 points of the first model. Download the original for
    the other models or any omitted points.
 
-Use `--profile SESSION` to add a stored performance report. Repeat the option for
-another session. Open **运行诊断** to read the saved reports. Use **刷新** to reread
-them. Add `--gpu` to sample host devices or `--daemon-directory DIR` to show
-the queue of a verified daemon. The viewer never assigns a host sample to
-an individual run. Host spans do not measure GPU active time.
-
-To inspect **only** the saved report, omit the run directories:
+Add `--profile SESSION_DIR` once per saved report and open **运行诊断**.
+To open diagnostics without loading runs or their artifacts, omit the run
+directories:
 
 ```bash
 astrolabe explore --profile SESSION_DIR
 ```
 
-This opens diagnostics directly. It does not look for runs or attach their
-artifacts. Select **刷新** to reread the report. If the read fails, the
-warning stays visible until a report read succeeds. A fresh device sample
-does not clear it. A series number refers to its position in this report,
-not a GPU index. Coverage tells you how much of the session was sampled,
-not how long a task was active.
+Select **刷新** to reread the [saved reports](profiling.md). Add `--gpu` for
+host-wide samples or `--daemon-directory DIR` for a verified daemon's queue.
 
 ```bash
 astrolabe explore outputs/cpu-demo --json > runs.json
@@ -169,8 +161,9 @@ broker's measured free VRAM, declared memory budgets and resource leases.
 `execution.max_concurrency`, or backend concurrency certification. A worker
 without capacity waits under the existing admission policy, or receives an
 explicit rejection with `ASTROLABE_GPU_ADMISSION_WAIT=no-wait`. Unknown
-memory requirements retain exclusive admission. The detailed plan names each
-worker. The execution log also records its PID and CUDA visibility.
+memory requirements retain exclusive admission. With `--gpus`, `--explain` lists
+each repeat's seed and GPU. The CLI writes worker IDs to stderr. Each worker
+also logs its PID and CUDA visibility at startup.
 The parent consumes this resource setting before the child saves its scientific
 run config, so it does not introduce a repeat plan into single-run recovery.
 Shared workers require distinct repeat seeds. GPU assignments, repeat seed
@@ -180,11 +173,11 @@ process instead of following another repeat in a reused process. Changing
 worker assignment does not establish numerical equivalence.
 
 `--seed auto` samples a distinct seed per repeat for this invocation.
-`--seed 17` uses 17, 18 and so on in repeat order. Omit `--seed` to keep the
-configured seed policy. To specify seeds individually for two repeats, use
-`repeat_plan: {seeds: [17, 18]}` in YAML. The planner requires a list, not a
-scalar or a string such as `"17"`. Add `--explain` to see all assignments
-before launching. An automatic seed preview draws its own sample.
+`--seed 17` uses 17, 18 and so on in repeat order. Omit `--seed` to use the
+configured seed policy. For two explicit seeds in YAML, set `repeats: 2`
+and `repeat_plan: {seeds: [17, 18]}`. The planner requires a list, not a
+number or string. The list does not set the repeat count. An automatic seed
+preview draws its own sample.
 The command prints the seeds used for execution. Standard runs keep their
 own `config.yaml` and `provenance.json` with the effective seed and repeat
 index. Parallel runs receive directory numbers in startup order. Put CLI
