@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import re
 import shutil
@@ -1334,31 +1335,55 @@ def _append_refold_backend(row: Dict[str, Any], backend: str, *, action: str) ->
     _append_refold_note(row, f"{action}:{backend_name}")
 
 
+def _refold_scalar_columns(scores, oligo: str) -> dict[str, Any]:
+    """Preserve scalar compatibility columns without inventing a sample or reduction."""
+    columns = {}
+    for name in ("iptm", "ptm", "plddt"):
+        result = scores.confidence.read(name, oligo)
+        if result.status != "present":
+            columns[f"{oligo}.{name}_invalid_reason"] = result.status
+            continue
+        if len(result.observations) != 1:
+            columns[f"{oligo}.{name}_invalid_reason"] = "ambiguous_observations"
+            continue
+        value, = scores.confidence.values(name, oligo)
+        if value.size != 1:
+            columns[f"{oligo}.{name}_invalid_reason"] = "not_scalar"
+            continue
+        scalar = float(value.item())
+        if not math.isfinite(scalar):
+            columns[f"{oligo}.{name}_invalid_reason"] = "nonfinite"
+            continue
+        columns[f"{oligo}.{name}"] = columns[name] = columns[f"af3_{name}"] = scalar
+    return columns
+
+
 def _merge_backend_metrics_into_rows(
     *,
     rows_by_step: Dict[int, Dict[str, Any]],
+    oligos_by_step: dict[int, str],
     run_dir: Path,
     binder_chain: str,
     target_chain: str,
 ) -> None:
-    from astrolabe.posthoc.derive import derive_af3, derive_protenix
+    from astrolabe.posthoc.derive import derive_af3, derive_protenix, merge_derived_metrics
 
-    for (_step, _oligo), metrics in derive_af3(
-        run_dir,
-        binder_chain=binder_chain,
-        target_chain=target_chain,
-    ).items():
-        row = rows_by_step.setdefault(int(_step), {})
-        for key, value in metrics.items():
-            row.setdefault(key, value)
-    for (_step, _oligo), metrics in derive_protenix(
-        run_dir,
-        binder_chain=binder_chain,
-        target_chain=target_chain,
-    ).items():
-        row = rows_by_step.setdefault(int(_step), {})
-        for key, value in metrics.items():
-            row.setdefault(key, value)
+    sources = {}
+    for backend, derive in (("af3", derive_af3), ("protenix", derive_protenix)):
+        requested = {
+            (step, oligo) for step, oligo in oligos_by_step.items()
+            if backend in rows_by_step[step].get("refold_backends", "").split(",")
+        }
+        if not requested:
+            continue
+        derived = derive(run_dir, binder_chain=binder_chain, target_chain=target_chain)
+        for key in requested & derived.keys():
+            sources.setdefault(key[0], {})[backend] = derived[key]
+    for step, values in sources.items():
+        row = rows_by_step[step]
+        merge_derived_metrics(row, values)
+        for error in row.pop("__parse_errors__", []):
+            _append_refold_note(row, error)
 
 
 def _repo_root_for_refold() -> Path:
@@ -1893,9 +1918,11 @@ def run_refold(
         for it in sorted(items, key=lambda x: (int(x["step"]), str(x["oligo"]))):
             step = int(it["step"])
             oligo = str(it["oligo"])
-            if step in core_steps and steps[step] != 1:
+            if steps[step] != 1:
                 # The compatibility CSV publishes one row and one structure per step.
-                _record_failure(it, reason="multiple_records_for_core_refold_step")
+                reason = ("multiple_records_for_core_refold_step" if step in core_steps
+                          else "multiple_records_for_refold_step")
+                _record_failure(it, reason=reason)
                 continue
             if not oligo or any(char in oligo for char in ("/", "\\", "\0")):
                 _record_failure(it, reason="invalid_oligo")
@@ -2358,30 +2385,7 @@ def run_refold(
                     metrics: Dict[str, Any] = {
                         "src_run_dir": str(payload.item.get("src_run_dir", "")),
                     }
-                    try:
-                        iptm = None
-                        ptm = None
-                        plddt = None
-                        if getattr(std_scores, "iptm", None) and payload.oligo in std_scores.iptm:
-                            iptm = std_scores.iptm[payload.oligo][0]
-                        if getattr(std_scores, "ptm", None) and payload.oligo in std_scores.ptm:
-                            ptm = std_scores.ptm[payload.oligo][0]
-                        if getattr(std_scores, "plddt", None) and payload.oligo in std_scores.plddt:
-                            plddt = std_scores.plddt[payload.oligo][0]
-                        if iptm is not None:
-                            metrics["AB.iptm"] = float(iptm)
-                            metrics["iptm"] = float(iptm)
-                            metrics["af3_iptm"] = float(iptm)
-                        if ptm is not None:
-                            metrics["AB.ptm"] = float(ptm)
-                            metrics["ptm"] = float(ptm)
-                            metrics["af3_ptm"] = float(ptm)
-                        if plddt is not None:
-                            metrics["AB.plddt"] = float(plddt)
-                            metrics["plddt"] = float(plddt)
-                            metrics["af3_plddt"] = float(plddt)
-                    except Exception:
-                        pass
+                    metrics.update(_refold_scalar_columns(std_scores, payload.oligo))
                     outcome = _RefoldSlotOutcome(
                         item_index=payload.item_index,
                         backend="af3",
@@ -2559,6 +2563,8 @@ def run_refold(
                         row.update(outcome.metrics)
                 elif outcome.outcome == "cached":
                     counts[backend]["receipt_cache_hits"] += 1
+                    if backend in refold_backends.DEFAULT_REFOLD_BACKENDS:
+                        _append_refold_backend(row, backend, action="cached")
                 elif outcome.outcome == "reused-source":
                     counts[backend]["reused"] += 1
                     group_plan.write_scores = True
@@ -2596,6 +2602,7 @@ def run_refold(
         if not dry_run and group_plan.rows_by_step and group_plan.write_scores:
             _merge_backend_metrics_into_rows(
                 rows_by_step=group_plan.rows_by_step,
+                oligos_by_step={record.step: str(record.item["oligo"]) for record in group_plan.records},
                 run_dir=group_plan.dst_run_dir,
                 binder_chain=binder_chain,
                 target_chain=target_chain,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import glob
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,49 @@ _AF3_DIR_RE = re.compile(r"^step_(\d{3})_(.+)$")
 _AF3_SUMMARY_RE = re.compile(r"^step_(\d{3})_(.+)_summary_confidences\.json$")
 _AF3_CONF_RE = re.compile(r"^step_(\d{3})_(.+)_confidences\.json$")
 _CHANNEL_HOLE_DIR_RE = re.compile(r"^step_(\d{3})_(.+)$")
+
+
+def _summary_number(value: Any, key: str, path: Path) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Invalid {key} in {path}") from exc
+    if not math.isfinite(number) or (isinstance(value, bool) and key != "has_clash"):
+        raise ValueError(f"Invalid {key} in {path}: {value!r}")
+    return number
+
+
+def merge_derived_metrics(
+    row: dict[str, Any], sources: dict[str, dict[str, Any]],
+) -> dict[str, str]:
+    """Only project a derived key from one source. Never replace a recorded value."""
+    owners: dict[str, list[str]] = {}
+    for source, values in sources.items():
+        for key in values:
+            if key == "__parse_errors__":
+                row.setdefault(key, []).extend(values[key])
+            else:
+                owners.setdefault(key, []).append(source)
+    origins = {}
+    for key, names in owners.items():
+        if len(names) != 1:
+            row.setdefault("__parse_errors__", []).append(f"ambiguous:{key}:{','.join(names)}")
+            continue
+        source = names[0]
+        value = sources[source][key]
+        if f"{key}_invalid_reason" in row:
+            continue
+        if key in row:
+            # DictWriter emits the list as text. Restore only an identical wire value.
+            if isinstance(value, list) and row[key] == str(value):
+                row[key] = value
+            if row[key] != value:
+                row.setdefault("__parse_errors__", []).append(f"conflict:{key}:csv,{source}")
+                origins[key] = "conflict"
+            continue
+        row[key] = value
+        origins[key] = source
+    return origins
 
 
 def _chain_order_from_token_chain_ids(token_chain_ids: Iterable[str]) -> list[str]:
@@ -396,11 +440,8 @@ def derive_af3(
                 metrics: Dict[str, Any] = {}
                 # Scalars we commonly want.
                 for k in ["ptm", "iptm", "ranking_score", "fraction_disordered", "has_clash"]:
-                    if k in summary:
-                        try:
-                            metrics[f"af3_{k}"] = float(summary[k])
-                        except Exception:
-                            pass
+                    if summary.get(k) is not None:
+                        metrics[f"af3_{k}"] = _summary_number(summary[k], k, summary_path)
                 # HalluDesign-aligned derived metrics from summary arrays.
                 chain_ptm = summary.get("chain_ptm")
                 chain_iptm = summary.get("chain_iptm")
@@ -554,40 +595,36 @@ def derive_protenix(
             if not oligo_dir.is_dir():
                 continue
             oligo = oligo_dir.name
-            best: tuple[float, Path] | None = None
+            best: tuple[float, Path, dict[str, Any]] | None = None
             for p in oligo_dir.glob("seed_*/predictions/*_summary_confidence_sample_*.json"):
                 try:
                     d = json.loads(p.read_text(encoding="utf-8"))
                 except Exception as exc:
                     raise ValueError(f"Cannot derive Protenix summary: {p}") from exc
-                rs = d.get("ranking_score")
-                try:
-                    score = float(rs)
-                except Exception:
-                    score = 0.0
+                if not isinstance(d, dict):
+                    raise ValueError(f"Protenix summary must be an object: {p}")
+                score = _summary_number(d.get("ranking_score"), "ranking_score", p)
                 if best is None or score > best[0]:
-                    best = (score, p)
+                    best = (score, p, d)
             if best is None:
                 continue
-            try:
-                summary = json.loads(best[1].read_text(encoding="utf-8"))
-            except Exception as exc:
-                raise ValueError(f"Cannot derive Protenix summary: {best[1]}") from exc
-            if not isinstance(summary, dict):
-                raise ValueError(f"Protenix summary must be an object: {best[1]}")
-            metrics: Dict[str, Any] = {}
+            _, summary_path, summary = best
+            metrics: Dict[str, Any] = {
+                "protenix_summary_provenance": str(summary_path.relative_to(run_dir)),
+            }
             for k in ["plddt", "gpde", "ptm", "iptm", "ranking_score", "disorder"]:
-                if k in summary:
-                    try:
-                        metrics[f"protenix_{k}"] = float(summary[k])
-                    except Exception:
-                        pass
+                if summary.get(k) is not None:
+                    metrics[f"protenix_{k}"] = _summary_number(summary[k], k, summary_path)
 
             # Keep raw vectors for downstream mapping.
             if isinstance(summary.get("chain_ptm"), list):
-                metrics["protenix_chain_ptm"] = summary.get("chain_ptm")
+                metrics["protenix_chain_ptm"] = [
+                    _summary_number(value, "chain_ptm", summary_path) for value in summary["chain_ptm"]
+                ]
             if isinstance(summary.get("chain_iptm"), list):
-                metrics["protenix_chain_iptm"] = summary.get("chain_iptm")
+                metrics["protenix_chain_iptm"] = [
+                    _summary_number(value, "chain_iptm", summary_path) for value in summary["chain_iptm"]
+                ]
 
             # binder metrics may be refined later using structure chain order; provide a conservative fallback.
             chain_ptm = summary.get("chain_ptm")
@@ -641,6 +678,8 @@ def derive_boltz(
             candidates = sorted(step_dir.glob("predictions/*/*_model_*.json"))
         if not candidates:
             continue
+        if len(candidates) != 1:
+            raise ValueError(f"Ambiguous Boltz summary in {step_dir}")
         p = candidates[0]
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
@@ -648,13 +687,10 @@ def derive_boltz(
             raise ValueError(f"Cannot derive Boltz summary: {p}") from exc
         if not isinstance(d, dict):
             raise ValueError(f"Boltz summary must be an object: {p}")
-        metrics: Dict[str, Any] = {}
+        metrics: Dict[str, Any] = {"boltz_summary_provenance": str(p.relative_to(run_dir))}
         for k in ["complex_plddt", "ptm", "iptm", "complex_pde"]:
-            if k in d:
-                try:
-                    metrics[f"boltz_{k}"] = float(d[k])
-                except Exception:
-                    pass
+            if d.get(k) is not None:
+                metrics[f"boltz_{k}"] = _summary_number(d[k], k, p)
 
         # Optional pair-wise iptm by chain IDs.
         pci = d.get("pair_chains_iptm")
