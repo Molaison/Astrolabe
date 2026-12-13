@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -91,6 +92,8 @@ class ProcessCandidatePayload:
 class ProcessCandidateScore:
     weighted_score: float
     sequences: dict[str, str]
+    source_csv: str | None = field(default=None, compare=False)
+    source_row: int | None = field(default=None, compare=False)
 
 
 CHILD_RECEIPT_SCHEMA = "astrolabe.process-candidate-receipt/v1"
@@ -382,24 +385,38 @@ def _find_scores_csv(out_dir: Path, task_name: str) -> Path:
     candidates = sorted(task_root.rglob("scores.csv"))
     if not candidates:
         raise FileNotFoundError(f"No scores.csv found under {task_root}")
-    return candidates[-1]
+    if len(candidates) != 1:
+        raise ValueError(f"Ambiguous candidate scores.csv under {task_root}: {candidates}")
+    return candidates[0]
 
 
-def _best_score_row(scores_csv: Path) -> dict[str, str]:
+def _best_score_row(scores_csv: Path) -> tuple[int, dict[str, str]]:
     with scores_csv.open("r", encoding="utf-8", newline="") as handle:
-        rows = list(csv.DictReader(handle))
+        reader = csv.DictReader(handle, strict=True)
+        names = [name.strip() for name in reader.fieldnames or ()]
+        if not all(names) or len(names) != len(set(names)) or "weighted_score" not in names:
+            raise ValueError(f"Invalid candidate score columns in {scores_csv}: {names}")
+        reader.fieldnames = names
+        rows = list(enumerate(reader, start=2))
+        for ordinal, row in rows:
+            if None in row or None in row.values():
+                raise ValueError(f"Malformed candidate record {ordinal} in {scores_csv}")
     if not rows:
         raise ValueError(f"No rows in scores.csv: {scores_csv}")
 
-    def _score(row: dict[str, str]) -> float:
-        value = row.get("weighted_score")
-        if value in (None, ""):
-            return float("-inf")
-        return float(value)
+    def _score(item: tuple[int, dict[str, str]]) -> float:
+        ordinal, row = item
+        try:
+            value = float(row["weighted_score"])
+        except ValueError as exc:
+            raise ValueError(f"Invalid weighted_score at {scores_csv} record {ordinal}") from exc
+        if not math.isfinite(value):
+            raise ValueError(f"Non-finite weighted_score at {scores_csv} record {ordinal}")
+        return value
 
     accepted = [
-        row
-        for row in rows
+        (ordinal, row)
+        for ordinal, row in rows
         if str(row.get("accepted", "")).strip().lower() in {"true", "1", "yes"}
     ]
     return max(accepted or rows, key=_score)
@@ -413,6 +430,8 @@ def _extract_sequences(row: dict[str, str]) -> dict[str, str]:
         chain_key = key[: -len("_sequence")]
         chain = chain_key[1:] if chain_key[:1] in {"p", "r", "d", "s", "c"} else chain_key
         if chain:
+            if chain in sequences and sequences[chain] != value:
+                raise ValueError(f"Conflicting candidate sequence columns for {chain!r}")
             sequences[chain] = value
     return sequences
 
@@ -514,10 +533,13 @@ class ProcessCandidateOutputReader:
         self.out_root = Path(out_root)
 
     def read_best_score(self, task_name: str) -> ProcessCandidateScore:
-        row = _best_score_row(_find_scores_csv(self.out_root, task_name))
+        path = _find_scores_csv(self.out_root, task_name)
+        ordinal, row = _best_score_row(path)
         return ProcessCandidateScore(
             weighted_score=float(row["weighted_score"]),
             sequences=_extract_sequences(row),
+            source_csv=str(path.relative_to(self.out_root / task_name)),
+            source_row=ordinal,
         )
 
 

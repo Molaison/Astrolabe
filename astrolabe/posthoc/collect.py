@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import tarfile
@@ -27,6 +28,7 @@ from astrolabe.posthoc.derive import (
     derive_chai1,
     derive_channel_hole,
     derive_protenix,
+    merge_derived_metrics,
 )
 from astrolabe.posthoc.io_utils import (
     chain_order_from_structure,
@@ -46,7 +48,7 @@ class MissingRequiredMetricsError(RuntimeError):
     pass
 
 
-_COLLECTION_DERIVATION_VERSION = 6
+_COLLECTION_DERIVATION_VERSION = 7
 _ALIAS_METRIC_EXACT_EXCLUDES = {
     "task",
     "run",
@@ -101,9 +103,9 @@ def _is_valid_required_metric(value: Any) -> bool:
         return False
     try:
         parsed = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
-    return parsed == parsed and parsed not in {float("inf"), float("-inf")}
+    return math.isfinite(parsed)
 
 
 def _resolve_required_metrics(
@@ -172,7 +174,8 @@ def _normalize_out_roots(
 
 def _collection_context(*, binder_chain: str, target_chain: str, assessment_rows: bool = False) -> Dict[str, Any]:
     return {
-        "derivation_version": _COLLECTION_DERIVATION_VERSION if assessment_rows else 6,
+        "derivation_version": _COLLECTION_DERIVATION_VERSION,
+        "assessment_rows": assessment_rows,
         "binder_chain": str(binder_chain),
         "target_chain": str(target_chain),
     }
@@ -262,7 +265,10 @@ def _load_run_evaluator_context(run_dir: Path) -> Dict[str, Any]:
         for stage_name, stage_conf in raw_stages.items():
             if not isinstance(stage_conf, dict):
                 continue
-            alias = str(stage_conf.get("evaluator") or "").strip()
+            configured = stage_conf.get("evaluator")
+            if isinstance(configured, list) and len(configured) == 1:
+                configured = configured[0]
+            alias = configured.strip() if isinstance(configured, str) else ""
             if not alias:
                 continue
             metadata["stage_evaluator_aliases"][str(stage_name)] = alias
@@ -320,6 +326,8 @@ def _merge_evaluator_contexts(*contexts: Dict[str, Any]) -> Dict[str, Any]:
             for stage_name, alias in stage_aliases.items():
                 alias_str = str(alias or "").strip()
                 if alias_str:
+                    if stage_name in merged_stage_aliases and merged_stage_aliases[stage_name] != alias_str:
+                        raise ValueError(f"Conflicting evaluator aliases for stage {stage_name!r}")
                     merged_stage_aliases[str(stage_name)] = alias_str
         alias_map = context.get("evaluator_alias_map") or {}
         if isinstance(alias_map, dict):
@@ -327,7 +335,11 @@ def _merge_evaluator_contexts(*contexts: Dict[str, Any]) -> Dict[str, Any]:
             for alias, entry in alias_map.items():
                 if not isinstance(entry, dict):
                     continue
-                merged_alias_map[str(alias)] = dict(entry)
+                existing = merged_alias_map.get(str(alias))
+                if existing and entry and existing != entry:
+                    raise ValueError(f"Conflicting evaluator definitions for alias {alias!r}")
+                if entry or not existing:
+                    merged_alias_map[str(alias)] = dict(entry)
     return merged
 
 
@@ -361,39 +373,52 @@ def _apply_evaluator_alias_metrics(
     *,
     metrics: Dict[str, Any],
     evaluator_context: Dict[str, Any],
+    origins: dict[str, str],
 ) -> None:
-    aliases: list[str] = []
     stage_name = str(metrics.get("stage") or "").strip()
-    if stage_name:
-        stage_aliases = evaluator_context.get("stage_evaluator_aliases") or {}
-        alias = str(stage_aliases.get(stage_name) or "").strip()
-        if alias:
-            aliases.append(alias)
-    refold_aliases = _aliases_for_refold_backends(metrics=metrics, evaluator_context=evaluator_context)
-    aliases.extend(refold_aliases)
+    stage_alias = evaluator_context["stage_evaluator_aliases"].get(stage_name)
+    aliases = _aliases_for_refold_backends(metrics=metrics, evaluator_context=evaluator_context)
+    refold = bool(metrics.get("refold_backends"))
+    if not refold and stage_alias:
+        entry = evaluator_context["evaluator_alias_map"].get(stage_alias, {})
+        aliases[stage_alias] = _canonical_refold_backend_name(entry.get("type"))
     if not aliases:
         return
 
-    source_items = [
-        (key, value)
-        for key, value in list(metrics.items())
-        if isinstance(key, str) and _is_alias_metric_candidate(key)
-    ]
-    seen_aliases: set[str] = set()
-    for alias in aliases:
-        alias_str = str(alias or "").strip()
-        if not alias_str or alias_str in seen_aliases:
-            continue
-        seen_aliases.add(alias_str)
-        backend = refold_aliases.get(alias_str)
-        if backend is not None and backend not in DEFAULT_REFOLD_BACKENDS:
-            prefix = f"{backend}."
-            for key, value in list(metrics.items()):
-                if key.startswith(prefix):
-                    metrics.setdefault(f"{alias_str}.{key.removeprefix(prefix)}", value)
+    errors = metrics.setdefault("__parse_errors__", [])
+    source_items = list(metrics.items())
+    for alias, backend in aliases.items():
+        if refold and list(aliases.values()).count(backend) > 1:
+            errors.append(f"ambiguous_refold_alias:{backend}:{alias}")
             continue
         for key, value in source_items:
-            metrics.setdefault(f"{alias_str}.{key}", value)
+            if refold and backend not in DEFAULT_REFOLD_BACKENDS:
+                prefix = f"{backend}."
+                if not key.startswith(prefix):
+                    continue
+                name = key.removeprefix(prefix)
+            else:
+                if not _is_alias_metric_candidate(key):
+                    continue
+                source = origins.get(key)
+                if source == "conflict":
+                    continue
+                if key.startswith(("af3_", "halludesign_af3_")):
+                    source = "af3"
+                elif key.startswith(("protenix_", "boltz_")):
+                    source = key.partition("_")[0]
+                if source and source != backend:
+                    continue
+                if not source and refold and "," in str(metrics["refold_backends"]):
+                    continue
+                name = key
+            qualified = f"{alias}.{name}"
+            if f"{qualified}_invalid_reason" in metrics:
+                continue
+            if qualified in metrics and metrics[qualified] != value:
+                errors.append(f"conflict:{qualified}:{key}")
+                continue
+            metrics[qualified] = value
 
 
 def _augment_with_scalar_defaults(*, metrics: Dict[str, Any], oligo: str) -> None:
@@ -410,17 +435,75 @@ def _augment_with_scalar_defaults(*, metrics: Dict[str, Any], oligo: str) -> Non
         metrics["__parse_errors__"] = parse_errors
 
     for metric_name in ("binder_iptm", "binder_ptm"):
-        if metric_name in metrics:
+        if metric_name in metrics or f"{metric_name}_invalid_reason" in metrics:
             continue
         source_key = f"{oligo}.{metric_name}"
         if source_key not in metrics:
             continue
         try:
+            if not _is_valid_required_metric(metrics[source_key]):
+                raise ValueError("expected a finite scalar")
             metrics[metric_name] = float(metrics[source_key])
             metrics[f"{metric_name}_provenance"] = f"scores:{source_key}"
         except (TypeError, ValueError) as exc:
             metrics[f"{metric_name}_invalid_reason"] = f"non_numeric:{source_key}"
             parse_errors.append(f"{metric_name}<-{source_key}: {exc}")
+
+
+def _summary_structure(run_dir: Path, sources: dict, backend: str) -> Path | None:
+    """Resolve only the coordinate file paired with the actual derived summary."""
+    relative = sources.get(backend, {}).get(f"{backend}_summary_provenance")
+    if not relative:
+        return None
+    summary = run_dir / relative
+    if backend == "protenix":
+        prefix, _, sample = summary.stem.rpartition("_summary_confidence_sample_")
+        model = summary.with_name(f"{prefix}_sample_{sample}.cif")
+    else:
+        model = summary.with_name(summary.stem.removeprefix("confidence_") + ".cif")
+    return model if model.is_file() else None
+
+
+def _project_chain_values(metrics, origins, sources, model: Path, chain: str) -> None:
+    """Do not map one producer's vector through another producer's coordinates."""
+    vectors = {}
+    for name in ("ptm", "iptm"):
+        key = f"binder_{name}"
+        vector_key = f"protenix_chain_{name}"
+        if key in metrics or f"{key}_invalid_reason" in metrics or any(key in fields for fields in sources.values()):
+            continue
+        vector = sources["protenix"].get(vector_key)
+        if isinstance(vector, list):
+            vectors[key] = (vector_key, vector)
+    if not vectors:
+        return
+    chains = chain_order_from_structure(model)
+    if chain not in chains:
+        return
+    index = chains.index(chain)
+    for key, (vector_key, values) in vectors.items():
+        if index < len(values):
+            metrics[key] = float(values[index])
+            origins[key] = "protenix"
+            metrics[f"{key}_provenance"] = f"{vector_key}[{index}]"
+
+
+def _quarantine_invalid_scalars(metrics: dict[str, Any]) -> set[str]:
+    invalid = set()
+    scalars = {"weighted_score", "ranking_score", "iptm", "ptm", "plddt", "binder_iptm", "binder_ptm"}
+    for key, value in list(metrics.items()):
+        scalar = key.rsplit(".", 1)[-1]
+        for prefix in ("af3_", "protenix_", "boltz_"):
+            scalar = scalar.removeprefix(prefix)
+        if isinstance(value, float) and not math.isfinite(value):
+            invalid.add(key)
+        elif scalar in scalars and (isinstance(value, bool) or not _is_valid_required_metric(value)):
+            invalid.add(key)
+    for key in sorted(invalid):
+        del metrics[key]
+        metrics[f"{key}_invalid_reason"] = "expected_finite_number"
+        metrics.setdefault("__parse_errors__", []).append(f"invalid:{key}")
+    return invalid
 
 
 def collect_scores(
@@ -553,9 +636,14 @@ def _collect_runs(
         run_invalid_required_counts: Dict[str, int] = {}
         run_required_failed_records = 0
 
-        original_score_rows = list(iter_scores_csv_rows(scores_path))
-        score_rows = (original_score_rows if assessment_rows else
-                      [(0, metrics) for metrics in parse_scores_csv(scores_path).values()])
+        original_score_rows = list(iter_scores_csv_rows(
+            scores_path, snapshot=scores_path.read_text(encoding="utf-8"),
+        ))
+        score_rows = original_score_rows
+        if not assessment_rows:
+            # Keep the legacy last-row projection, using the same snapshot as the ambiguity check.
+            last_by_step = {row["step"]: row for _, row in original_score_rows}
+            score_rows = [(0, row) for row in last_by_step.values()]
         step_counts: Dict[int, int] = {}
         for _, metrics in original_score_rows:
             step = int(metrics["step"])
@@ -569,7 +657,7 @@ def _collect_runs(
 
         # Successful independent derivations are durable; retry only failures
         # with this same content/config identity. No inference is invoked here.
-        derived: Dict[tuple[int, str], Dict[str, Any]] = {}
+        derived: dict[tuple[int, str], dict[str, dict[str, Any]]] = {}
         outcomes: Dict[str, Any] = {}
         prior = prior_receipts[run_dir].get("derivations", {})
         for name, derive_fn in (
@@ -599,13 +687,8 @@ def _collect_runs(
                 d = {}
                 outcomes[name] = {"status": "FAILED", "outcome": {
                     "metrics": [], "error": f"{type(exc).__name__}: {exc}"}}
-                if not score_rows:
-                    key = (0, "__step__")
-                    derived.setdefault(key, {}).setdefault("__parse_errors__", []).append(
-                        f"derive_failed:{type(exc).__name__}:{exc}"
-                    )
             for k, v in d.items():
-                derived.setdefault(k, {}).update(v)
+                derived.setdefault(k, {})[name] = v
 
         # Prefer structure path in structures/, but fall back to raw_model_results if present.
         records: List[Dict[str, Any]] = []
@@ -642,9 +725,11 @@ def _collect_runs(
                 can_bind_assets = not ambiguous_assets and (not assessment_rows or oligo != "__step__")
                 if assessment_rows:
                     metrics["posthoc_record_kind"] = "csv_assessment" if oligo == "__step__" else "oligo_projection"
-                if can_bind_assets:
-                    metrics.update(derived.get((step, oligo), {}))
-                elif ambiguous_assets:
+                if "__parse_errors__" in metrics:
+                    raise ValueError(f"Reserved collection column __parse_errors__ in {scores_path}")
+                sources = derived.get((step, oligo), {}) if can_bind_assets else {}
+                origins = merge_derived_metrics(metrics, sources)
+                if ambiguous_assets:
                     metrics["posthoc_ambiguous_step"] = True
                     metrics["posthoc_structure_availability"] = "unavailable"
                     metrics["posthoc_structure_reason"] = "multiple CSV assessments share this step; step-only assets cannot identify a source row"
@@ -658,64 +743,26 @@ def _collect_runs(
                 if can_bind_assets:
                     _augment_with_scalar_defaults(metrics=metrics, oligo=str(oligo))
 
+                protenix_path = _summary_structure(run_dir, sources, "protenix")
                 structure_path = None
                 if can_bind_assets and (step, oligo) in structures:
                     structure_path = structures[(step, oligo)]
                 elif can_bind_assets:
-                    # AF3 fallback
                     p = run_dir / "raw_model_results" / "alphafold3" / f"step_{step:03d}_{oligo}" / f"step_{step:03d}_{oligo}_model.cif"
-                    if p.exists():
-                        structure_path = p
-                    # Boltz fallback
-                    if structure_path is None:
-                        cands = sorted(
-                            (run_dir / "raw_model_results" / "boltz" / f"step_{step:03d}_{oligo}").glob("predictions/*/*_model_0.cif")
-                        )
-                        if cands:
-                            structure_path = cands[0]
-                    # Protenix fallback (match best sample)
-                    if structure_path is None:
-                        cands = sorted(
-                            (run_dir / "raw_model_results" / "protenix" / f"step_{step:03d}" / str(oligo)).glob("seed_*/predictions/*_sample_*.cif")
-                        )
-                        if cands:
-                            structure_path = cands[0]
+                    candidates = [path for path in (
+                        p if p.is_file() else None,
+                        _summary_structure(run_dir, sources, "boltz"),
+                        protenix_path,
+                    ) if path is not None]
+                    if len(candidates) == 1:
+                        structure_path = candidates[0]
+                    elif candidates:
+                        metrics["posthoc_structure_availability"] = "unavailable"
+                        metrics["posthoc_structure_reason"] = "multiple raw structure sources"
 
-                # Refine binder metrics when raw chain vectors are present.
-                # NOTE: Parsing structures is expensive; only do it when we actually have
-                # per-chain vectors that need mapping.
-                need_chain_map = False
-                if "binder_ptm" not in metrics and isinstance(metrics.get("protenix_chain_ptm"), list):
-                    need_chain_map = True
-                if "binder_iptm" not in metrics and isinstance(metrics.get("protenix_chain_iptm"), list):
-                    need_chain_map = True
-
-                if need_chain_map and structure_path is not None:
-                    chain_order = chain_order_from_structure(Path(structure_path))
-                    if chain_order and str(binder_chain) in chain_order:
-                        b_idx = int(chain_order.index(str(binder_chain)))
-                        parse_errors = metrics.setdefault("__parse_errors__", [])
-                        if not isinstance(parse_errors, list):
-                            parse_errors = []
-                            metrics["__parse_errors__"] = parse_errors
-                        if "binder_ptm" not in metrics:
-                            vec = metrics.get("protenix_chain_ptm")
-                            if isinstance(vec, list) and b_idx < len(vec):
-                                try:
-                                    metrics["binder_ptm"] = float(vec[b_idx])
-                                    metrics["binder_ptm_provenance"] = f"protenix_chain_ptm[{b_idx}]"
-                                except (TypeError, ValueError) as exc:
-                                    metrics["binder_ptm_invalid_reason"] = f"non_numeric:protenix_chain_ptm[{b_idx}]"
-                                    parse_errors.append(f"binder_ptm<-protenix_chain_ptm[{b_idx}]: {exc}")
-                        if "binder_iptm" not in metrics:
-                            vec = metrics.get("protenix_chain_iptm")
-                            if isinstance(vec, list) and b_idx < len(vec):
-                                try:
-                                    metrics["binder_iptm"] = float(vec[b_idx])
-                                    metrics["binder_iptm_provenance"] = f"protenix_chain_iptm[{b_idx}]"
-                                except (TypeError, ValueError) as exc:
-                                    metrics["binder_iptm_invalid_reason"] = f"non_numeric:protenix_chain_iptm[{b_idx}]"
-                                    parse_errors.append(f"binder_iptm<-protenix_chain_iptm[{b_idx}]: {exc}")
+                if protenix_path is not None:
+                    _project_chain_values(metrics, origins, sources, protenix_path, str(binder_chain))
+                invalid_keys = _quarantine_invalid_scalars(metrics)
 
                 row_evaluator_context = evaluator_context
                 source_run_dir_raw = str(metrics.get("src_run_dir") or "").strip()
@@ -741,6 +788,7 @@ def _collect_runs(
                     _apply_evaluator_alias_metrics(
                         metrics=metrics,
                         evaluator_context=row_evaluator_context,
+                        origins=origins,
                     )
 
                 parse_errors = metrics.get("__parse_errors__", [])
@@ -751,7 +799,7 @@ def _collect_runs(
                 missing_required: list[str] = []
                 invalid_required: list[str] = []
                 for key in required_keys:
-                    if key not in metrics:
+                    if key not in metrics and key not in invalid_keys:
                         missing_required.append(key)
                         run_missing_required_counts[key] = (
                             run_missing_required_counts.get(key, 0) + 1
@@ -1033,7 +1081,7 @@ def _export_records_to_csv(*, conn: Any, csv_path: Path, oligo: str | None = Non
             out["run_dir"] = row["run_dir"]
             out["structure_path"] = row["structure_path"] or ""
             for k, v in d.items():
-                if k in out and (k != "source_row" or not assessment_rows):
+                if k in out and k not in fixed:
                     out[k] = v
             w.writerow(out)
     os.replace(str(tmp), str(csv_path))

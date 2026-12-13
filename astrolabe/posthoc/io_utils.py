@@ -126,6 +126,10 @@ def index_structures(structure_dir: Path) -> Dict[tuple[int, str], Path]:
             continue
         step = int(m.group(1))
         oligo = m.group(2)
+        if (step, oligo) in mapping:
+            raise ValueError(
+                f"Ambiguous step-only structures: {mapping[(step, oligo)]} and {p}"
+            )
         mapping[(step, oligo)] = p
     return mapping
 

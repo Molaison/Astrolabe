@@ -351,6 +351,7 @@ def run(*, receipt_path: Path, runner: Path, timeout_s: float | None) -> int:
         score = ProcessCandidateOutputReader(Path(receipt.out_dir)).read_best_score(
             receipt.task_name
         )
+        provenance["score_source"] = {"path": score.source_csv, "source_row": score.source_row}
         manifest = _output_manifest(Path(receipt.out_dir) / receipt.task_name)
         if not manifest:
             raise ValueError("completed candidate CLI produced no output manifest")
