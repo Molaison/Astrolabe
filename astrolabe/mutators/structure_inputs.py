@@ -10,11 +10,38 @@ from typing import Any, Iterable
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.proposal_contract import VisibleSequenceBinding
+from astrolabe.selectors.preparation import coordinate_request_identity
 from astrolabe.structure_processors.base import run_nested_predocker_on_scores
 from astrolabe.structure_processors.delivery import verify_score_structure_inputs
 
 
 _PREPARED_INPUT = ContextVar("mutator_prepared_structure_input", default=None)
+
+
+def _input_bindings(scores, names):
+    return {
+        name: ((scores.complex_paths or {}).get(name), coordinate_request_identity(scores, name))
+        for name in names
+    }
+
+
+@dataclass(frozen=True)
+class _PreparedInput:
+    scores: Scores
+    original_binding: dict
+    prepared_binding: dict
+
+    def require_request(self, offered):
+        selected = set(offered.names)
+        if not selected <= self.prepared_binding.keys() or not selected <= set(self.scores.names):
+            raise ValueError("Mutator requested Predocker coordinates for an unprepared assembly")
+        requested = _input_bindings(offered, selected)
+        if not any(all(binding.get(name) == value for name, value in requested.items())
+                   for binding in (self.original_binding, self.prepared_binding)):
+            raise ValueError("Mutator requested Predocker coordinates for an unprepared input or another request")
+        current = requested if offered is self.scores else _input_bindings(self.scores, selected)
+        if any(self.prepared_binding[name] != value for name, value in current.items()):
+            raise ValueError("Prepared Predocker coordinate source or request changed during consumption")
 
 
 def prepared_predocker_input(aliases, scores, input_role):
@@ -26,14 +53,10 @@ def prepared_predocker_input(aliases, scores, input_role):
     names = (aliases,) if isinstance(aliases, str) else tuple(aliases or ())
     if names != expected or input_role not in inputs:
         raise ValueError("Mutator attempted to bypass its declared Predocker input preparation")
-    original, prepared = inputs[input_role]
+    entry = inputs[input_role]
+    entry.require_request(scores)
+    prepared = entry.scores
     selected = list(scores.names)
-    if not set(selected) <= set(prepared.names):
-        raise ValueError("Mutator requested Predocker coordinates for an unprepared assembly")
-    offered = {name: (scores.complex_paths or {}).get(name) for name in selected}
-    if offered not in ({name: (original.complex_paths or {}).get(name) for name in selected},
-                        {name: (prepared.complex_paths or {}).get(name) for name in selected}):
-        raise ValueError("Mutator requested Predocker coordinates for an unprepared input")
     resolved = prepared if selected == list(prepared.names) else prepared.filter_by_oligomer(selected)
     verify_score_structure_inputs(resolved, input_role=input_role)
     return resolved
@@ -143,7 +166,12 @@ def mutation_structure_input(mutator, scores, runtime=None, *, working_sequences
                 input_role=role, runtime=runtime,
             )
     primary = inputs["primary"][1]
-    token = _PREPARED_INPUT.set((names, inputs))
+    bindings = {
+        role: _PreparedInput(prepared, _input_bindings(original, original.names),
+                             _input_bindings(prepared, prepared.names))
+        for role, (original, prepared) in inputs.items()
+    }
+    token = _PREPARED_INPUT.set((names, bindings))
     try:
         yield primary
     finally:
@@ -240,7 +268,11 @@ def _resolve_supplemental_structure_scores(
 ) -> Scores:
     active = _PREPARED_INPUT.get()
     if active is not None and source in active[1]:
-        return active[1][source][1]
+        inputs = active[1]
+        inputs["primary"].require_request(evaluation_scores)
+        supplemental = inputs[source]
+        supplemental.require_request(supplemental.scores)
+        return supplemental.scores
     references = resolve_runtime_context().initializer_state.structure_references
     reference = references.resolve(source)
     scores = reference.scores()
