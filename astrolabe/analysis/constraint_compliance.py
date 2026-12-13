@@ -39,21 +39,17 @@ def _to_float(value, default=float("nan")) -> float:
     if not text:
         return default
     try:
-        return float(text)
-    except Exception:
+        number = float(text)
+        return number if math.isfinite(number) else default
+    except ValueError:
         return default
 
 
-def _to_int(value, default=0) -> int:
-    if value is None:
-        return default
-    text = str(value).strip()
-    if not text:
-        return default
-    try:
-        return int(float(text))
-    except Exception:
-        return default
+def _score_step(row: dict[str, str]) -> int:
+    number = _to_float(row.get("step"))
+    if not number.is_integer() or number < 0:
+        raise ValueError(f"Invalid scores.csv step: {row.get('step')!r}")
+    return int(number)
 
 
 def _load_structure(path: Path):
@@ -240,18 +236,17 @@ def _load_scores(path: Path) -> list[dict[str, str]]:
 def _pick_final_accepted(rows: list[dict[str, str]]) -> tuple[int, dict[str, str]]:
     if not rows:
         raise ValueError("scores.csv is empty")
-    accepted = [r for r in rows if _to_bool(r.get("accepted"))]
-    source = accepted if accepted else rows
-    final = max(source, key=lambda r: _to_int(r.get("step"), default=0))
-    step = _to_int(final.get("step"), default=0)
-    return step, final
+    accepted = [row for row in rows if _to_bool(row.get("accepted"))]
+    final = max(accepted or rows, key=_score_step)
+    return _score_step(final), final
 
 
 def _extract_metric(row: dict[str, str], names: list[str]) -> float:
-    for name in names:
-        if name in row:
-            return _to_float(row.get(name))
-    return float("nan")
+    values = {name: _to_float(row[name]) for name in names if name in row}
+    present = {key: value for key, value in values.items() if math.isfinite(value)}
+    if len(set(present.values())) > 1:
+        raise ValueError(f"Conflicting scores.csv aliases: {present}")
+    return next(iter(present.values()), float("nan"))
 
 
 def _resolve_structure(run_dir: Path, step: int) -> Path | None:
@@ -260,6 +255,8 @@ def _resolve_structure(run_dir: Path, step: int) -> Path | None:
     if preferred.exists():
         return preferred
     fallback = sorted(structures_dir.glob(f"step_{step:03d}_*_model.cif"))
+    if len(fallback) > 1:
+        raise ValueError(f"Ambiguous structures for step {step}: {fallback}")
     if fallback:
         return fallback[0]
     return None
@@ -326,6 +323,7 @@ def evaluate_run(parsed: ParsedRun) -> dict[str, object]:
     step, final_row = _pick_final_accepted(rows)
     out["status"] = "ok"
     out["final_step"] = step
+    out["source_row"] = next(index for index, row in enumerate(rows, start=2) if row is final_row)
     out["weighted_score"] = _to_float(final_row.get("weighted_score"))
     out["accepted"] = int(_to_bool(final_row.get("accepted")))
     out["stage"] = final_row.get("stage", "")
@@ -343,6 +341,9 @@ def evaluate_run(parsed: ParsedRun) -> dict[str, object]:
         final_row, ["dsasa_paratope", "AB.dsasa_paratope", "hotspot_dsasa_paratope"]
     )
 
+    if sum(_score_step(row) == step for row in rows) > 1:
+        out["status"] = "ambiguous_step_structure"
+        return out
     structure_path = _resolve_structure(parsed.run_dir, step)
     if structure_path is None:
         out["status"] = "missing_structure"

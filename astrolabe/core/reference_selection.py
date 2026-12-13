@@ -39,6 +39,7 @@ class ReferenceGateResult:
     hotspot_passed: bool | None = None
     candidate_count: int = 1
     selected_candidate_index: int = 0
+    tmscore_measured: bool = True
 
 
 def build_reference_selection(raw_value: Any, *, loss_computer=None) -> ReferenceSelectionState | None:
@@ -179,6 +180,7 @@ def evaluate_reference_gate(
         hotspot_passed=hotspot_passed,
         candidate_count=int(candidate_count),
         selected_candidate_index=int(selected_candidate_index),
+        tmscore_measured=state.config.reference_tmscore.enabled,
     )
 
 
@@ -244,12 +246,13 @@ def reference_gate_score_context(result: ReferenceGateResult | None) -> dict[str
     if result is None:
         return {}
     context: dict[str, Any] = {
-        "reference_tmscore": float(result.score),
         "reference_gate_passed": 1.0 if bool(result.passed) else 0.0,
-        "reference_tmscore_threshold": float(result.threshold),
         "reference_soft_select_candidate_count": int(result.candidate_count),
         "reference_soft_select_selected_index": int(result.selected_candidate_index),
     }
+    if result.tmscore_measured:
+        context["reference_tmscore"] = float(result.score)
+        context["reference_tmscore_threshold"] = float(result.threshold)
     if result.hotspot_score is not None:
         context["reference_hotspot_score"] = float(result.hotspot_score)
     if result.hotspot_threshold is not None:

@@ -40,7 +40,9 @@ from astrolabe.config.configuration import (
 )
 from astrolabe.profiling import event as profile_event, profiled, span
 
-METRICS = ("interface_ipae", "interface_ipsae", "interface_sc", "interface_holes", "interface_buns")
+from .protein_beam_policy import DIRECTIONS, comparable_records
+
+METRICS = tuple(DIRECTIONS)
 _RUNTIME = None
 PRESERVE_FIXED_TARGET_HOMOLOGY = True
 PROTEIN_BEAM_SEARCH_ALGORITHM = "protein_beam"
@@ -88,12 +90,8 @@ def event(path, kind, **fields):
 
 def select_beam(candidates, width):
     unique = {}
-    for candidate in candidates:
-        if candidate.get("status") != "done" or not candidate.get("eligible", True):
-            continue
+    for candidate in comparable_records(candidates):
         score = candidate["score"]
-        if not math.isfinite(score) or any(not math.isfinite(candidate["metrics"][m]) for m in METRICS):
-            raise ValueError("Beam selection requires complete finite metrics")
         sequence = candidate["sequence"]
         previous = unique.get(sequence)
         if previous is None or (-score, candidate["id"]) < (-previous["score"], previous["id"]):
@@ -752,6 +750,13 @@ def worker_task(task):
     else:
         pareto_raw = str(cfg.protein_beam.get("selection", "weighted")) == "pareto"
         raw_data = candidate = None
+        if task.get("prediction_request_id") and task.get("comparison_context"):
+            from astrolabe.design.legacy import translate_legacy_state
+            from astrolabe.design.store import DataStore
+
+            if pareto_raw and task["kind"] != "rescore":
+                raw_data = DataStore(output / "candidates" / f"{task['id']:06d}" / "native_samples")
+            candidate = translate_legacy_state(assemblies=("AB",), data=raw_data).candidate
         native_sample_directories = []
         if task['kind']=='rescore':
             with open(task['snapshot'],'rb') as handle:
@@ -762,12 +767,7 @@ def worker_task(task):
                 claim_call(cfg.protein_beam.af3_call_budget,task)
             from astrolabe.evaluators.contract import EvaluationRequest
             inputs = construct_standard_input(["AB"], int(task["seed"]))
-            if pareto_raw and task.get("prediction_request_id") and task.get("comparison_context"):
-                from astrolabe.design.legacy import translate_legacy_state
-                from astrolabe.design.store import DataStore
-
-                raw_data = DataStore(output / "candidates" / f"{task['id']:06d}" / "native_samples")
-                candidate = translate_legacy_state(assemblies=("AB",), data=raw_data).candidate
+            if raw_data is not None:
                 scores, native_sample_directories = capture_pareto_native_samples(evaluator, inputs, task, raw_data)
             else:
                 scores = evaluator.evaluate_core(EvaluationRequest(inputs)).scores
@@ -796,10 +796,19 @@ def worker_task(task):
         verify_prediction_sequences(scores.complex_paths['AB'],task['sequence'],runtime_context.design_state.protomers['B'].sequence)
         scores.complex_poses = ComplexPoses.construct_complex_poses(scores)
         scores.collect_interface_holes_details=str(cfg.protein_beam.get('holes_ranking','raw_sum'))=='per_atom'
-        value, env = loss.compute_loss(scores, {})
-        metrics = {name: float(env[name]) for name in METRICS}
-        if not math.isfinite(float(value)) or not all(math.isfinite(v) for v in metrics.values()):
+        from astrolabe.losses.base import project_loss_context
+
+        # The issued job owns this scoring round, not the selected model sample.
+        # Preserve prior requests in a reused snapshot without retagging them.
+        binding = {} if candidate is None else dict(
+            candidate_id=candidate.identity.digest, system_id=candidate.system.digest,
+            request_id=task["prediction_request_id"],
+        )
+        value, env = loss.compute_loss(scores, {}, **binding)
+        summary = project_loss_context(loss, env, scores.names)
+        if not math.isfinite(float(value)) or not set(METRICS).issubset(summary["mean"]):
             raise ValueError("Incomplete/nonfinite candidate metrics")
+        metrics = {name: summary["mean"][name] for name in METRICS}
         directory = output/"candidates"/f"{task['id']:06d}"
         directory.mkdir(parents=True, exist_ok=True)
         # Never pickle PyRosetta poses across processes. Preserve PAE/confidence and model path.
@@ -814,6 +823,9 @@ def worker_task(task):
                       prediction_s=prediction_end-start, scoring_s=time.time()-prediction_end,
                       wall_s=time.time()-start)
         result['evaluation_origin']='reused_native_cpu_rescored' if task['kind']=='rescore' else 'fresh_af3'
+        if candidate is not None:
+            result.update(candidate_identity=candidate.identity.digest,
+                          system_identity=candidate.system.digest, loss=summary)
         if pareto_raw:
             result["raw_directory"] = str(cfg.raw_model_results_dir)
             result["native_raw_path"] = str(evaluator.output_dir / f"step_{task['id']:03d}_AB")
@@ -821,7 +833,6 @@ def worker_task(task):
             if raw_data is not None:
                 producer = str(cfg.stages.default.evaluator)
                 result.update(
-                    candidate_identity=candidate.identity.digest, system_identity=candidate.system.digest,
                     producer=producer, raw_store_root=str(raw_data.root),
                     raw_evidence=publish_pareto_sample_binding(scores, candidate, task, raw_data, producer=producer),
                 )

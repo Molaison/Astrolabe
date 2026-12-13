@@ -76,6 +76,8 @@ def calibrate_root(cfg, output, state, root):
 
 def validate_native_result(task, result, output, *, require_geometry=True, require_holes=True):
     """Check dispatched identity and local ownership before importing terminal data."""
+    from .protein_beam_policy import validate_score_record
+
     required = {'id', 'kind', 'generation', 'parent_id', 'sequence', 'seed', 'status',
                 'metrics', 'score', 'snapshot', 'structure_path'}
     if require_geometry:
@@ -91,6 +93,10 @@ def validate_native_result(task, result, output, *, require_geometry=True, requi
         raise ValueError("Native terminal result changed dispatched sequence")
     if "inputs" in task and result.get("inputs") != task["inputs"]:
         raise ValueError("Native terminal result changed dispatched inputs")
+    for key in ("comparison_context", "prediction_request_id"):
+        if result.get(key) != task.get("inputs", task).get(key):
+            raise ValueError(f"Native terminal result changed dispatched {key}")
+    validate_score_record(result)
     if result.get('attempt', 1) != task.get('attempt', 1) or result.get('status') != 'done':
         raise ValueError('Native terminal result has an invalid attempt/status')
     root = Path(output).resolve()

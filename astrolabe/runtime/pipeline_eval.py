@@ -633,6 +633,10 @@ def _observe_evaluation(
                     )
                     raise
                 logger.exception("Could not observe evaluator input; evaluation continues")
+        invocation_id = (
+            invocation.invocation_id if invocation is not None
+            else native_request.request_id if native_request is not None else uuid4().hex
+        )
         with event_span(
             logger=logger,
             component="evaluator",
@@ -658,9 +662,7 @@ def _observe_evaluation(
                         evaluator,
                         outgoing,
                         runtime_config,
-                        request_id=(
-                            invocation.invocation_id if invocation is not None else uuid4().hex
-                        ),
+                        request_id=invocation_id,
                         data=confidence_data,
                     )
                 else:
@@ -669,9 +671,7 @@ def _observe_evaluation(
                     request = native_request or EvaluationRequest(
                         outgoing,
                         runtime_config,
-                        request_id=(
-                            invocation.invocation_id if invocation is not None else uuid4().hex
-                        ),
+                        request_id=invocation_id,
                     )
                     if native_request is None:
                         core = evaluate_live_core(evaluator, request, sample_loss=sample_loss)
@@ -753,10 +753,7 @@ def _observe_evaluation(
                     attach_records_fn(
                         evaluation_result,
                         observations,
-                        invocation_id=(
-                            invocation.invocation_id if invocation is not None
-                            else native_request.request_id if native_request is not None else uuid4().hex
-                        ),
+                        invocation_id=invocation_id,
                         step=step,
                         committed_stage=committed_stage,
                         execution_stage=execution_stage,

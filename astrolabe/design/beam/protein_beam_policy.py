@@ -6,6 +6,49 @@ DIRECTIONS = dict(interface_ipae=-1, interface_ipsae=1, interface_sc=1,
                   interface_holes=-1, interface_buns=-1)
 
 
+def validate_score_record(record, *, require_score=True):
+    """Validate a saved numeric projection before gates, deduplication or export."""
+    metrics = record.get("metrics")
+    if not isinstance(metrics, dict):
+        raise ValueError("Beam record has no metric mapping")
+    values = [metrics.get(name) for name in DIRECTIONS]
+    if require_score or "score" in record:
+        values.append(record.get("score"))
+    if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
+        raise ValueError("Beam selection requires complete finite metrics")
+    if "loss" not in record:
+        return  # Historical flat receipts carry no independently checkable binding.
+    loss = record["loss"]
+    binding = loss.get("binding") if isinstance(loss, dict) else None
+    if not binding or any(
+        not record.get(field) or binding.get(key) != record[field]
+        for key, field in (("candidate_id", "candidate_identity"), ("system_id", "system_identity"),
+                           ("request_id", "prediction_request_id"))
+    ):
+        raise ValueError("Beam Loss receipt belongs to a different candidate, system or request")
+    for name in DIRECTIONS:
+        aggregate = loss["measurements"][name]["aggregate"]
+        if (aggregate["term"] != name or aggregate["scope"] != "aggregate"
+                or aggregate["status"] != "present" or aggregate["object_id"] is not None
+                or aggregate["value"] != metrics[name] or loss["mean"][name] != metrics[name]):
+            raise ValueError(f"Beam metric {name!r} differs from its Loss measurement")
+
+
+def comparable_records(candidates, *, require_score=True):
+    """The two selectors consume the same eligible measurements, not the same ordering."""
+    context = None
+    for record in candidates:
+        if record.get("status") != "done" or not record.get("eligible", True):
+            continue
+        validate_score_record(record, require_score=require_score)
+        current = record.get("comparison_context")
+        if current is not None:
+            if context is not None and current != context:
+                raise ValueError("Beam records with different comparison contexts require reassessment")
+            context = current
+        yield record
+
+
 def sequence_rejections(sequence, parent, root, excluded, max_total_mutations=None):
     if len(sequence) != len(parent) or len(sequence) != len(root):
         raise ValueError('Candidate/parent/root sequence lengths differ')
@@ -46,11 +89,7 @@ def pareto_select(candidates, width, holes_ranking='raw_sum', *, preserve_observ
     Holes can use the explicitly requested native per-atom mean; raw sums stay recorded.
     """
     unique = {}
-    for candidate in candidates:
-        if candidate.get('status') != 'done' or not candidate.get('eligible', True):
-            continue
-        if not all(math.isfinite(float(candidate['metrics'][m])) for m in DIRECTIONS):
-            raise ValueError('Pareto selection requires complete finite metrics')
+    for candidate in comparable_records(candidates, require_score=False):
         identity = candidate['id'] if preserve_observations else candidate['sequence']
         if identity not in unique or candidate['id'] < unique[identity]['id']:
             unique[identity] = candidate

@@ -195,6 +195,7 @@ def _find_site_scores_for_log(
                 entry_to = entry.get("to")
                 if entry_to is None or str(entry_to) == str(to_base):
                     return _optional_float(entry.get("entropy")), _optional_float(entry.get("score"))
+        return None, None  # The captured event cannot borrow a later live value.
     return _find_segment_site_scores(proto_name, global_idx, to_base)
 
 
@@ -285,14 +286,14 @@ def log_mutator_sequence_changes(
 
     metrics = _build_telemetry_metrics(telemetry)
     secondary_structure_by_proto = {}
-    site_metrics_snapshot: dict[str, dict[int, dict[str, object]]] = {}
+    site_metrics_snapshot = None
     if isinstance(telemetry, dict):
         ss_map = telemetry.get("secondary_structure_by_proto", {})
         if isinstance(ss_map, dict):
             secondary_structure_by_proto = {
                 str(k): str(v) for k, v in ss_map.items() if isinstance(v, str)
             }
-        metrics_snapshot = telemetry.get("site_metrics_by_proto", {})
+        metrics_snapshot = telemetry.get("site_metrics_by_proto")
         if isinstance(metrics_snapshot, dict):
             site_metrics_snapshot = metrics_snapshot
 

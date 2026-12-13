@@ -340,6 +340,54 @@ def _freeze_cache_value(value):
     raise TypeError("Opaque parameters do not have a score cache identity")
 
 
+def _numeric_metric(value: Any) -> float | None:
+    item = getattr(value, "item", None)
+    if callable(item):
+        value = item()
+    if type(value) not in (int, float):
+        return None
+    output = float(value)
+    return output if math.isfinite(output) else None
+
+
+def project_loss_context(loss_computer, terms, assemblies):
+    """Project one Loss evaluation for reports and scalar/vector consumers.
+
+    The measurement owns availability and the value. Only callers predating
+    measurement records can supply a plain mapping as their sole evidence.
+    """
+    names = tuple(loss_computer.loss_names)
+    measurements = getattr(terms, "loss_measurements", None)
+
+    def values_for(assembly):
+        result = {}
+        for name in names:
+            if measurements is None:
+                flat = terms if assembly is None else terms.get(assembly, {})
+                value = _numeric_metric(flat.get(name)) if isinstance(flat, Mapping) else None
+            else:
+                record = measurements[name]
+                leaf = record["aggregate"] if assembly is None else record["objects"].get(assembly)
+                if leaf is None or leaf["status"] != "present":
+                    continue
+                if leaf["term"] != name or leaf["object_id"] != assembly:
+                    raise ValueError(f"Loss {name!r} measurement belongs to another term or object")
+                value = _numeric_metric(leaf["value"])
+                if value is None:
+                    raise ValueError(f"Loss {name!r} has no finite scalar for {assembly!r}")
+            if value is not None:
+                result[name] = value
+        return result
+
+    return {
+        "mean": values_for(None),
+        "by_assembly": {assembly: row for assembly in assemblies if (row := values_for(assembly))},
+        "measurements": copy.deepcopy(measurements or {}),
+        "publication": copy.deepcopy(getattr(terms, "loss_publication", None)),
+        "binding": copy.copy(getattr(terms, "publication_binding", None)),
+    }
+
+
 class LossEngine:
     """Enhanced loss computer using registry-based loss functions."""
 

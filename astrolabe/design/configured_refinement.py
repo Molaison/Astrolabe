@@ -1531,53 +1531,6 @@ def _structure_paths(scores: Any, assemblies: tuple[str, ...]) -> dict[str, str]
     }
 
 
-def _numeric_metric(value: Any) -> float | None:
-    item = getattr(value, "item", None)
-    if callable(item):
-        value = item()
-    if type(value) not in (int, float):
-        return None
-    output = float(value)
-    return output if math.isfinite(output) else None
-
-
-def _loss_context(
-    loss_computer: Any,
-    terms: Mapping[str, Any],
-    assemblies: tuple[str, ...],
-) -> dict[str, Any]:
-    loss_names = tuple(
-        str(name) for name in getattr(loss_computer, "loss_names", ()) or ()
-    )
-    means: dict[str, float] = {}
-    by_assembly: dict[str, dict[str, float]] = {}
-    measurements = getattr(terms, "loss_measurements", {})
-    for name in loss_names:
-        record = measurements.get(name)
-        if record is not None and record["aggregate"]["status"] != "present":
-            continue
-        numeric = _numeric_metric(terms.get(name))
-        if numeric is not None:
-            means[name] = numeric
-    for assembly in assemblies:
-        values = terms.get(assembly)
-        if not isinstance(values, Mapping):
-            continue
-        row = {}
-        for name in loss_names:
-            numeric = _numeric_metric(values.get(name))
-            if numeric is not None:
-                row[name] = numeric
-        if row:
-            by_assembly[assembly] = row
-    return {
-        "mean": means,
-        "by_assembly": by_assembly,
-        "measurements": copy.deepcopy(measurements),
-        "publication": copy.deepcopy(getattr(terms, "loss_publication", None)),
-    }
-
-
 def measure_configured_scores(
     loss_computer, scores, runtime_config, assemblies, *, data=None, frozen_request_id=None,
     sample_plan=None, sample_request_id=None,
@@ -1589,6 +1542,7 @@ def measure_configured_scores(
     from contextlib import ExitStack
     from .configured_sample_confidence import configured_sample_score_view
     from .native_refinement import NativeMeasurement
+    from astrolabe.losses.base import project_loss_context
 
     if candidate_id is not None and any(
         row.producer_kind == "evaluator_aggregate" for row in scores.overall.native
@@ -1638,7 +1592,7 @@ def measure_configured_scores(
             score_paths[assembly] = str(target)
     metrics = {
         "structure_paths": score_paths,
-        "loss": _loss_context(loss_computer, terms, assemblies),
+        "loss": project_loss_context(loss_computer, terms, assemblies),
     }
     if sample_plan is not None and sample_plan.metrics and comparison_context is not None:
         from .configured_sample_confidence import saved_sample_evidence

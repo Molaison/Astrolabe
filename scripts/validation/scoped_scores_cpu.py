@@ -769,6 +769,61 @@ def binding_review_counterexamples(output, source, positions, fold):
     return receipt
 
 
+def replay_stage_history(scores, system, candidate, sequences, output):
+    """Measure one file under two documented units and replay its decision history."""
+    from astrolabe.design.decision_maker import Decisions
+    from astrolabe.design.portable_native_state import restore_decision_state, snapshot_decision_state
+    from astrolabe.design.stage_manager import StageState
+
+    rows = []
+    for step, method in enumerate(("bfactor_mean", "bfactor_mean", "bfactor_mean_norm")):
+        stage = f"measurement-{step}"
+        state = StageState(
+            stage_name=stage, execution_stage_name=stage, entrance_condition=None,
+            evaluator_alias="archive", oligos=("ABC",), ignored_complexes=(),
+            negative_design_complexes=(), mutators=(), mutator_weights=None,
+            weighted_score_expression="observed", acceptance_gate=None, acceptance_threshold=None,
+            early_stopping=None, prefix_early_stopping=None, active_loss_terms=None,
+            mutation_num=None, transition_consistency_gate=None,
+        )
+        engine = LossEngine({"loss_terms": {"stored": {"_type": method}},
+                             "expression_terms": {"observed": "stored"}})
+        engine.setup("observed", None, None, stage_state=state)
+        current = scores.clone()
+        current.bind_loss_input(candidate_id=candidate.identity.digest, system_id=system.identity.digest,
+                                request_id=stage)
+        decision = build_decision_score_context(
+            eval_result=current, loss_computer=engine, runtime_config={},
+            previous_scores=history.scores_detail[0] if step else None,
+            previous_weighted=history.scores[0] if step else None, include_previous_delta=bool(step),
+        )
+        details = decision.scores_detail
+        if not step:
+            history = Decisions(sequences={step: sequences}, scores={step: decision.weighted_score},
+                                evaluation_results={step: current}, scores_detail={step: details},
+                                accepted_steps=[step], last_accepted=step, stage_history={step: stage})
+        else:
+            history.sequences[step] = sequences
+            history.scores[step] = decision.weighted_score
+            history.evaluation_results[step] = current
+            history.scores_detail[step] = details
+            history.stage_history[step] = stage
+            history._record_assessment("stage_reassessment", step, False)
+        best = history._build_prefix_best_score_context(through_step=step)
+        rows.append({"stage": stage, "method": method, "value": decision.weighted_score,
+                     "previous": details.get("previous_stored"), "delta": details.get("delta_observed"),
+                     "weighted_delta": details.get("delta_weighted_score"), "best": best["observed"]})
+    data = DataStore()
+    restored = restore_decision_state(snapshot_decision_state(history, data), data, output / "history")
+    recovered = restored._build_prefix_best_score_context(through_step=2)
+    if (rows[1]["previous"] != rows[0]["value"] or rows[1]["delta"] != 0
+            or rows[1]["weighted_delta"] != 0 or rows[2]["best"] != rows[2]["value"]
+            or recovered["observed"] != rows[2]["value"]
+            or any(rows[2][key] is not None for key in ("previous", "delta", "weighted_delta"))):
+        raise RuntimeError(f"Incompatible Loss histories were compared: {rows}; restored={recovered['observed']}")
+    return {"stages": rows, "restored_best": recovered["observed"]}
+
+
 def replay_coverage(scores):
     """Ask for two objects but supply only the real ABC input."""
     from astrolabe.design.decision_maker import Decisions
@@ -980,6 +1035,10 @@ def main():
         assignments.append(Assignment(chain.id, value))
     system = make_system(tuple(chain.id for chain in chains), tuple(occurrences), data.put({"assembly": "ABC"}, json_codec))
     candidate = make_candidate(system, tuple(assignments))
+    stage_history = replay_stage_history(
+        restored, system, candidate, {chain.id: chain.sequence for chain in chains if isinstance(chain, ProteinChain)},
+        output,
+    )
     coverage = replay_coverage(restored)
     loss_history = replay_loss_publications(restored, system, candidate, data, output)
     evidence = scores_to_evidence(restored, system, candidate, data, state="cpu", producer_label="9tp-cpu")
@@ -1030,6 +1089,7 @@ def main():
         "loss": {"type": "bfactor_mean", "value": first.weighted_score, "roundtrip_value": restored_value, "cache": cache_reuse},
         "stages": {"gt_80": first.hard_gate_passed, "gt_90_rejected": rejected, "snapshot_value": stage_value},
         "loss_history": loss_history,
+        "stage_history": stage_history,
         "coverage": coverage,
         "scopes": {"overall": "ca_distance_mean", "per_residue": list(nearest_partner.shape), "residue_pair": list(distances.shape)},
         "measured_zero_self_distance": float(distances[0, 0]), "zero_confidence_literal": zero, "missing_iptm_error": missing_error,
