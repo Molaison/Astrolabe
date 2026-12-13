@@ -14,7 +14,7 @@ import os
 import sys
 import time
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Dict, List, Any, Literal
 
@@ -163,6 +163,53 @@ class LossMeasurementUnavailable(ValueError):
         )
 
 
+def _loss_scalar(raw):
+    """Only a finite real scalar is a measurement, never a length-one axis."""
+    if raw is None:
+        return None
+    try:
+        value = np.asarray(raw)
+        if value.ndim or value.dtype.kind not in "iuf":
+            return None
+        scalar = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return scalar if math.isfinite(scalar) else None
+
+
+def _loss_measurements(item, scores):
+    """Build one receipt for the event, expression context and publication."""
+    def measurement(raw, object_id=None):
+        value = _loss_scalar(raw)
+        status, reason = "present", None
+        if raw is None:
+            status = "unavailable"
+            reason = ("no_matching_evaluation_object" if item.no_matching_object
+                      else "no_loss_value_for_object" if object_id is not None
+                      else "no_loss_measurement")
+        elif value is None:
+            status, reason = "failed", "non_scalar_or_non_finite_result"
+        return LossMeasurement(
+            term=item.loss_name, producer=item.spec, object_id=object_id, sample=None,
+            unit=item.metadata.unit, scope="object" if object_id is not None else "aggregate",
+            status=status, value=value, reason=reason,
+        )
+
+    if not isinstance(scores, dict):
+        return measurement(scores), {}
+    objects = {
+        str(key): measurement(scores.get(key), str(key)).record()
+        for key in item.requested_oligomers or scores
+    }
+    observed = [row["value"] for row in objects.values() if row["status"] == "present"]
+    aggregate = measurement(np.mean(observed) if observed else None)
+    if any(row["status"] == "failed" for row in objects.values()):
+        aggregate = replace(aggregate, status="failed", reason="invalid_object_result")
+    elif observed and len(observed) != len(objects) and aggregate.status == "present":
+        aggregate = replace(aggregate, status="partial", reason="incomplete_object_coverage")
+    return aggregate, objects
+
+
 def scoped_score_observations(
     scores: Scores,
     metric: str,
@@ -186,15 +233,22 @@ def scoped_score_observations(
     chain_metrics = (scores.overall.chain_pair_metrics or {}).get(object_id, {})
     if scope == "overall" and metric in chain_metrics:
         observations = scores.overall.chain_observations(metric, object_id)
-        return tuple(
+        records = tuple(
             item for item in observations
             if (producer is None or item.producer == producer)
             and (request_id is None or item.request_id == request_id)
             and (sample is None or item.sample == sample)
         )
-    return scores.observations(
-        scope, metric, object_id, producer=producer, request_id=request_id, sample=sample
-    )
+    else:
+        records = scores.observations(
+            scope, metric, object_id, producer=producer, request_id=request_id, sample=sample
+        )
+    if len({(record.producer, record.request_id) for record in records}) > 1:
+        raise ValueError(f"{metric}/{object_id}: ambiguous producer or request")
+    for record in records:
+        if record.status != "present":
+            raise ValueError(f"{metric}/{object_id}: observation is {record.status}")
+    return records
 
 
 class _ScoreContext(dict):
@@ -207,6 +261,7 @@ class _ScoreContext(dict):
         self.publication_binding = getattr(values, "publication_binding", None)
         self.loss_measurements = getattr(values, "loss_measurements", {})
         self.loss_reference_definitions = dict(getattr(values, "loss_reference_definitions", {}))
+        self.expression_results = dict(getattr(values, "expression_results", {}))
         self.loss_publication = getattr(values, "loss_publication", {
             "status": "pending", "reason": "explicit_candidate_or_proposal_binding_required",
         })
@@ -245,7 +300,10 @@ def _evaluate_score_expression(expression, env, context, globals_):
         loss_definitions=getattr(env, "loss_reference_definitions", None),
         loss_binding=getattr(env, "publication_binding", None),
     )
-    return parsed.evaluate(globals_, context, resolver)
+    value = parsed.evaluate(globals_, context, resolver)
+    if isinstance(value, (float, complex, np.number)) and _loss_scalar(value) is None:
+        raise ValueError(f"Score expression {expression!r} did not produce a finite real value")
+    return value
 
 
 def extract_loss_terms(
@@ -508,6 +566,9 @@ class LossEngine:
                 raise ValueError(f"Unknown active_loss_terms: {sorted(unknown)}")
             self._validate_active_loss_dependencies(included_loss_terms)
             required_loss_terms = self.active_loss_terms
+        overlap = set(self.expression_terms).intersection(required_loss_terms)
+        if overlap:
+            raise ValueError(f"Ambiguous Loss and expression aliases: {sorted(overlap)}")
         # todo for those losses that have no required params, we can use loss name directly
         self.parsed_defined_losses = self._parse_loss_specs({
             name: self.defined_losses[name]
@@ -744,6 +805,8 @@ class LossEngine:
         binding = dict(candidate_id=candidate_id, proposal_id=proposal_id,
                        system_id=system_id, request_id=request_id)
         measured = terms.publication_binding
+        if terms.bound_scores is not source:
+            raise ValueError("Loss results belong to a different scoring input")
         if measured is not None and any(measured.get(key) != value for key, value in binding.items()):
             raise ValueError("Loss results belong to a different scoring request or owner")
         scores.validate_loss_input(**binding)
@@ -782,7 +845,7 @@ class LossEngine:
             if definition is None:
                 pending[alias] = "registry_result_scope_not_reviewed"
                 continue
-            if any(result["status"] == "failed" for result in record["objects"].values()):
+            if record["aggregate"]["status"] == "failed":
                 pending[alias] = "failed_result_requires_canonical_failure_status"
                 continue
             for object_id, result in record["objects"].items():
@@ -800,12 +863,10 @@ class LossEngine:
             self.weighted_score_expression, self.early_stopping, self.acceptance_threshold,
             self.acceptance_gate, self.prefix_early_stopping,
         ]):
-            if alias not in terms:
+            if alias not in terms.expression_results:
                 continue
-            value = terms[alias]
-            if isinstance(value, np.generic):
-                value = value.item()
-            if type(value) not in (int, float) or not math.isfinite(value):
+            value = _loss_scalar(terms.expression_results[alias])
+            if value is None:
                 pending[alias] = "expression_is_not_a_finite_numeric_scalar"
                 continue
             definition = json.dumps({
@@ -911,6 +972,11 @@ class LossEngine:
 
         default_symbols = self._default_expression_symbols()
         augmented_env = _ScoreContext(total_env)
+        admitted = getattr(augmented_env.bound_scores, "loss_input_binding", None)
+        measured = augmented_env.publication_binding
+        if admitted is not None and (measured is None or any(
+                measured.get(key) != value for key, value in admitted.items())):
+            raise EvaluatorMetricReferenceError("Score context belongs to a different Loss request")
         augmented_env.update(default_symbols)
 
         expr_symbols = self._evaluate_expression_terms(
@@ -938,7 +1004,16 @@ class LossEngine:
         }
 
         try:
-            return _evaluate_score_expression(expression, augmented_env, context, {})
+            result = _evaluate_score_expression(expression, augmented_env, context, {})
+            if isinstance(result, (bool, np.bool_)):
+                return result
+            torch = sys.modules.get("torch")
+            if torch is not None and isinstance(result, getattr(torch, "Tensor", ())):
+                if result.numel() == 1 and result.dtype == torch.bool:
+                    return result
+            if _loss_scalar(result) is None:
+                raise ValueError("Expected a finite real scalar or boolean")
+            return result
         except (EvaluatorMetricReferenceError, LossMeasurementUnavailable):
             raise
         except Exception as exc:
@@ -1100,12 +1175,16 @@ class LossEngine:
         if term_names is None:
             term_names = list(self.expression_terms.keys())
 
+        env.loss_reference_definitions.update(dict.fromkeys(term_names))
+        for name in term_names:
+            env.expression_results.pop(name, None)
         for name in term_names:
             expr = self.expression_terms[name]
             try:
                 value = _evaluate_score_expression(expr, env, context, {"__builtins__": {}})
                 results[name] = value
                 context[name] = value
+                env.expression_results[name] = value
                 if env.publication_binding is not None:
                     publication = _ScoreContext(env)
                     publication.update(results)
@@ -1443,7 +1522,7 @@ class LossEngine:
                             item.loss_name, stage, step, item.requested_oligomers,
                         )
                         return _LossOutcome(
-                            scores={str(name): None for name in item.requested_oligomers},
+                            scores=None if item.metadata.result_scope == "aggregate" else {},
                             skipped=True,
                             duration_ns=max(0, time.monotonic_ns() - started_ns),
                         )
@@ -1494,6 +1573,17 @@ class LossEngine:
                     detail=str(outcome.error) or None,
                 )
                 return
+            aggregate, objects = _loss_measurements(item, outcome.scores)
+            measurement_values[item.loss_name] = aggregate
+            measurement_records[item.loss_name] = {
+                "aggregate": aggregate.record(), "objects": objects, "definition": item.definition,
+            }
+            if isinstance(outcome.scores, dict):
+                loss_per_term_per_oligo[item.loss_name] = {
+                    key: row["value"] for key, row in objects.items()
+                }
+            else:
+                loss_per_term_per_oligo[item.loss_name] = aggregate.value
             if item.no_matching_object:
                 span.skip(
                     result="unavailable",
@@ -1502,33 +1592,18 @@ class LossEngine:
                     object_ids=item.requested_oligomers,
                 )
                 return
-            scores = outcome.scores
-            if isinstance(scores, dict):
-                values = [float(value) for value in scores.values() if value is not None]
-                complete = bool(scores) and len(values) == len(scores)
+            if isinstance(outcome.scores, dict):
                 span.finish(
-                    result="per_oligomer",
-                    result_count=len(scores),
-                    result_mean=float(np.mean(values)) if values else None,
-                    measurement_status=(
-                        "present" if complete else "partial" if values else "unavailable"
-                    ),
+                    result="per_oligomer", result_count=len(outcome.scores),
+                    result_mean=aggregate.value, measurement_status=aggregate.status,
                 )
             else:
-                try:
-                    scalar_value = None if scores is None else float(scores)
-                except (TypeError, ValueError, OverflowError):
-                    scalar_value = None
-                if scalar_value is not None and not math.isfinite(scalar_value):
-                    scalar_value = None
                 span.finish(
-                    result="scalar",
-                    result_value=scalar_value,
-                    measurement_status="present" if scalar_value is not None else "unavailable",
+                    result="scalar", result_value=aggregate.value,
+                    measurement_status=aggregate.status,
                 )
 
         outcomes: dict[int, _LossOutcome] = {}
-        ordered_items: list[_PreparedLossSpec] = []
         with stage_span(
             "loss",
             "total",
@@ -1543,7 +1618,6 @@ class LossEngine:
                     item = _prepare_spec(index, loss_name, spec, loss_func, params)
                     outcome = _execute_item(item)
                     outcomes[index] = outcome
-                    ordered_items.append(item)
                     _emit_item_event(item, outcome)
                     if outcome.error is not None:
                         raise outcome.error
@@ -1601,9 +1675,6 @@ class LossEngine:
                                 first_error_index = index
                     _drain()
 
-                for index, item, _prep_error in prepared_entries:
-                    if item is not None:
-                        ordered_items.append(item)
                 # Deliver measurement events strictly in spec/alias order and
                 # never for terms after the first failed term.
                 for index, item, _prep_error in prepared_entries:
@@ -1617,85 +1688,6 @@ class LossEngine:
                     if outcome is not None and outcome.error is not None:
                         raise outcome.error
 
-        # Assemble all outputs and measurement state deterministically on the main thread.
-        for item in ordered_items:
-            scores = outcomes[item.index].scores
-            loss_name = item.loss_name
-            spec = item.spec
-            metadata = item.metadata
-            definition = item.definition
-            requested_oligomers = item.requested_oligomers
-            no_matching_object = item.no_matching_object
-
-            if isinstance(scores, dict):
-                expected_objects = requested_oligomers or list(scores)
-                object_values: dict[str, float | None] = {}
-                object_records: dict[str, dict[str, Any]] = {}
-                for object_id in expected_objects:
-                    raw_value = scores.get(object_id)
-                    try:
-                        value = None if raw_value is None else float(raw_value)
-                        if value is not None and not math.isfinite(value):
-                            value = None
-                    except (TypeError, ValueError, OverflowError):
-                        value = None
-                    status = "present" if value is not None else (
-                        "unavailable" if no_matching_object or object_id not in scores or raw_value is None
-                        else "failed"
-                    )
-                    reason = None if value is not None else (
-                        "no_matching_evaluation_object" if no_matching_object
-                        else "no_loss_value_for_object" if object_id not in scores or raw_value is None
-                        else "non_scalar_or_non_finite_result"
-                    )
-                    object_values[str(object_id)] = value
-                    object_records[str(object_id)] = LossMeasurement(
-                        term=loss_name, producer=spec, object_id=str(object_id), sample=None,
-                        unit=metadata.unit, scope="object", status=status, value=value,
-                        reason=reason,
-                    ).record()
-                observed = [value for value in object_values.values() if value is not None]
-                aggregate_value = float(np.mean(observed)) if observed else None
-                aggregate_status = (
-                    "present" if observed and len(observed) == len(object_values)
-                    else "partial" if observed else "unavailable"
-                )
-                aggregate_reason = None if aggregate_status == "present" else (
-                    "incomplete_object_coverage" if observed
-                    else "no_matching_evaluation_object" if no_matching_object
-                    else "no_loss_measurement"
-                )
-                aggregate = LossMeasurement(
-                    term=loss_name, producer=spec, object_id=None, sample=None,
-                    unit=metadata.unit, scope="aggregate", status=aggregate_status,
-                    value=aggregate_value, reason=aggregate_reason,
-                )
-                measurement_values[loss_name] = aggregate
-                measurement_records[loss_name] = {
-                    "aggregate": aggregate.record(), "objects": object_records,
-                    "definition": definition,
-                }
-                loss_per_term_per_oligo[loss_name] = object_values
-            else:
-                try:
-                    scalar = None if scores is None else float(scores)
-                    if scalar is not None and not math.isfinite(scalar):
-                        scalar = None
-                except (TypeError, ValueError, OverflowError):
-                    scalar = None
-                aggregate = LossMeasurement(
-                    term=loss_name, producer=spec, object_id=None, sample=None,
-                    unit=metadata.unit, scope="aggregate",
-                    status="present" if scalar is not None else "unavailable",
-                    value=scalar,
-                    reason=None if scalar is not None else "no_loss_measurement",
-                )
-                measurement_values[loss_name] = aggregate
-                measurement_records[loss_name] = {
-                    "aggregate": aggregate.record(), "objects": {},
-                    "definition": definition,
-                }
-                loss_per_term_per_oligo[loss_name] = scalar
 
         self._last_loss_measurements = measurement_values
         self._last_loss_measurement_records = measurement_records
