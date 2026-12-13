@@ -63,7 +63,7 @@ def _write_dead_record(
 def test_status_discovery_is_owner_only_and_never_calls_stale_records_ready(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(daemon_cli.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     stopped = _write_dead_record(
         tmp_path,
         "astrolabe-model-daemon-stopped",
@@ -102,7 +102,6 @@ def test_status_discovery_is_owner_only_and_never_calls_stale_records_ready(
 def test_stop_never_signals_a_pid_or_deletes_stale_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(daemon_cli.tempfile, "gettempdir", lambda: str(tmp_path))
     directory = _write_dead_record(
         tmp_path,
         "astrolabe-model-daemon-dead-pid",
