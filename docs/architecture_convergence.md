@@ -34,7 +34,13 @@ A="$T/16_install/venv/bin/astrolabe"
 rtk proxy "$A" explore --profile "$S" --json
 rtk proxy "$A" explore --profile "$S" --export "$T/device-review.html"
 rtk proxy "$A" explore --profile "$S" --gpu
-# In another terminal, from the checkout, set URL to the printed loopback address.
+```
+
+In another terminal at the checkout root, paste the printed loopback address:
+
+```bash
+read -r URL
+S=/tmp/zpzeng/Astrolabe-4o9.16.kyg75dCq/01_host/profile/d599ecaecc6f4152942ae84a76d2a6da
 rtk proxy /xcf26/zpzeng/miniconda/bin/python -B scripts/validation/06_explorer_browser.py \
   "$URL" --device-report "$S" --host-samples --interrupt
 ```
@@ -186,6 +192,7 @@ The second catalog pass had evicted entries before reuse.
   of an independent online install or GPU dependencies.
 
 ```bash
+T=/tmp/zpzeng/Astrolabe-4o9.15.LcJU8KWC
 A="$T/15_clean/venv/bin/astrolabe"
 inputs=("$T/01_cold_demo" "$T/03_two_cpu" "$T/02_cold_cpu" "$T/05_after_trace"
   --profile "$T/03_two_cpu/profile/3d4c403d349a45cba38baf366aa0af3f"
@@ -193,8 +200,14 @@ inputs=("$T/01_cold_demo" "$T/03_two_cpu" "$T/02_cold_cpu" "$T/05_after_trace"
 rtk proxy "$A" explore "${inputs[@]}" --json
 rtk proxy "$A" explore "${inputs[@]}" --export "$T/review-new.html"
 rtk proxy "$A" explore "${inputs[@]}"
-# In another terminal, use the printed loopback URL or the saved HTML path.
-rtk proxy /xcf26/zpzeng/miniconda/bin/python -B "$tree/scripts/validation/06_explorer_browser.py" "$url_or_path"
+```
+
+In another terminal at the checkout root, paste the loopback URL or the
+absolute path of the exported HTML:
+
+```bash
+read -r url_or_path
+rtk proxy /xcf26/zpzeng/miniconda/bin/python -B scripts/validation/06_explorer_browser.py "$url_or_path"
 ```
 
 `26_runs.json` and `26_explorer.html` contain five records, with 1, 3, 3, 0
