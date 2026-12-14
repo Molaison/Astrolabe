@@ -360,3 +360,14 @@ def test_run_apply_initializer_monkeypatch_build_initializer_propagates(
     receipt = json.loads((tmp_path / "initialization.json").read_text(encoding="utf-8"))
     assert receipt["status"] == "completed"
     assert receipt["sequences"] == {"A": "GGGGG"}
+
+@pytest.mark.parametrize(("mutator", "expected"), [
+    ({"mutator_terms": {"disabled": None}}, False),
+    ({"enabled_aliases": [], "mutator_terms": {"vdm": {"_type": "vdm_ligand"}}}, False),
+    ({"enabled_aliases": ["vdm"], "mutator_terms": {"vdm": {"_type": "vdm_ligand"}}}, True),
+])
+def test_native_vdm_params_only_for_enabled_term(mutator, expected):
+    ctx = _isolated_context()
+    ctx.nonstandard_residues.ptm_aliases = {"SEP": {"kind": "ptm", "ccd": "SEP"}}
+    args = SimpleNamespace(enable_pyrosetta=False, mutator=mutator)
+    assert pipeline_init._needs_molfile_to_params(args, runtime_context=ctx) is expected

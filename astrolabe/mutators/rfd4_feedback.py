@@ -325,6 +325,7 @@ def analyze_interface(
 def analyze_pose_interface(
     pose, binder_chains, target_chains, *, hbond_energy_cutoff=0.0,
     interface_distance=5.0, buried_sasa_cutoff=1.0, sasa_probe_radius=1.4, pair_residues=None,
+    qualified_covalent=None, pose_preprocessor=None,
 ) -> InterfaceFeedback:
     """Shared analyzer for scoring adapters. Clone the caller's pose before scoring.
 
@@ -345,6 +346,10 @@ def analyze_pose_interface(
     if interface_distance <= 0 or buried_sasa_cutoff < 0 or sasa_probe_radius <= 0:
         raise ValueError("Invalid distance, SASA cutoff or probe radius")
     pose = pose.clone()
+    # Apply an explicitly supplied processor only to the private audit clone.
+    # Structure readers have already validated source atoms and chemistry.
+    if pose_preprocessor is not None:
+        pose_preprocessor(pose)
     info = pose.pdb_info()
     if info is None or not pose.is_fullatom():
         raise ValueError("Feedback requires a full-atom pose with physical chain identities")
@@ -358,6 +363,15 @@ def analyze_pose_interface(
         chains.append(cid)
         chain_ranges.append((cid, begin, end))
     binder, target = _groups(binder_chains, target_chains, chains)
+    qualified_ligands = frozenset()
+    if qualified_covalent is not None:
+        from astrolabe.utils.qualified_covalent_pose import QualifiedCovalentConnection
+
+        if not isinstance(qualified_covalent, QualifiedCovalentConnection):
+            raise TypeError("Covalent feedback requires a qualified native connection object")
+        qualified_ligands = qualified_covalent.validate_pose(pose)
+        if any(info.chain(index) not in target for index in qualified_ligands):
+            raise ValueError("Qualified covalent ligand must belong to the requested target chains")
     for cid, begin, end in chain_ranges:
         for ordinal, index in enumerate(range(begin, end + 1), 1):
             residue = pose.residue(index)
@@ -366,7 +380,8 @@ def analyze_pose_interface(
             ligand = (cid in target and begin == end and not residue.is_protein() and chemistry.is_ligand()
                       and not chemistry.is_polymer() and not chemistry.is_water()
                       and not chemistry.is_metal() and not chemistry.is_RNA()
-                      and not chemistry.is_DNA() and residue.n_current_residue_connections() == 0)
+                      and not chemistry.is_DNA()
+                      and (residue.n_current_residue_connections() == 0 or index in qualified_ligands))
             if (not (protein or ligand) or info.chain(index) != cid
                     or any(info.alt_loc(index, atom).strip() for atom in range(1, residue.natoms() + 1))):
                 raise ValueError("Feedback requires canonical protein binders and consistently labeled protein or single noncovalent nonpolymeric ligand targets without alternate conformers (no water, metal or nucleic acid)")

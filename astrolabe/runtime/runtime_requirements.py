@@ -368,6 +368,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         }
     if any(t.lower() == "vdm_ligand" for t in mutator_types_used):
         req_repo_files.add("astrolabe/mutators/vdm_ligand.py")
+        req_imports.update({"pyrosetta", "vdm_design"})
     if any(t.lower() == "vdm_pair" for t in mutator_types_used):
         req_repo_files.add("astrolabe/mutators/vdm_geometry.py")
     dynamicmpnn_defaults = (task_cfg.get("mutator") or {}).get("DynamicMPNN") or {}

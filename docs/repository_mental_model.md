@@ -865,3 +865,25 @@ native execution owner when their model, native settings, cache and subprocess
 environment match. Role-level sampling remains separate and owner cleanup is
 transferred once. This does not establish GPU, concurrent inference or
 interrupted-recovery compatibility.
+
+## vdM interaction admission on main
+
+The existing `VDMLigand` registry entry delegates proposal search, deduplication,
+checkpoint state and admission to `vdm-design==0.2.0`. The Astrolabe adapter maps
+the active physical chains, selectors, stage budget and covalent endpoints to
+that one owner. `NativeValidationAdapter` starts the observer with the actual
+runtime interpreter and loaded package roots. The existing interface analyzer
+runs its optional preprocessing callback only on its private Pose clone.
+
+An enabled vdM term requires `vdm_design` and PyRosetta. Nonstandard residue
+parameterization remains with the existing params resource owner. The observer retains fixed heavy coordinates and native
+chemical states, then reports the measured HBondSet, BUN and native pair/SC
+energies. Acceptance policy belongs to the library, not this adapter. Source
+connections use the existing qualified Cys--ligand loader; no posthoc CLI or
+additional search control is introduced by this port.
+
+The same-task CLI canary passed on an owned main checkout with the installed
+0.2.0 wheel; its 545 Astrolabe Python files match the recorded source manifest.
+Production activation remains a separate, recorded step: main must receive this
+commit and the actual runtime package binding must select 0.2.0. Existing 0.1.0
+installations and old runtime profiles do not change from a source diff alone.

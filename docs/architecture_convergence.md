@@ -6748,3 +6748,35 @@ AF3；RFD4 权重 a06e2509、bf16-mixed、60 步。只在 f102 的单张 RTX 309
   补齐只读源码快照的空目录 runs/pretrained/autoencoder/val_stuff 后成功。
   这些都是同一验收样本的技术尝试，不算独立设计。多 GPU、DRD1、TY3、
   大于 2 的实际批宽和长期吞吐：本次未测。
+
+## 2026-12-14 · Minimal main vdM adapter port
+
+Status: validated on an owned detached worktree based on
+`ea2f6b26b8f9153e14d3b52b6d7f9cf77f0b6bf0`; production activation is pending.
+The port reuses the core adapter and native observer wiring from `4f5de2ce` and
+`91b33050`, without merging their other branch changes. Main's runtime context,
+non-vdM initialization, scoring and resource owners remain in place. The two
+missing native loader/audit owners are limited to the worker's dependency
+closure; unrelated posthoc CLI/goal/packing features are excluded.
+
+Applicable acceptance: A3; B1-B5; C1, C6-C7; D1, D6-D7; E5, E8;
+F1-F6; G1-G6. Evidence for this port is retained under
+`vdm-design/.local/candidate-repair-20261214`:
+
+| Check | Status | Retained evidence |
+| --- | --- | --- |
+| Owner/API compatibility and qualified loader closure | PASS | Independent review; only the vdM integration files and existing owners changed. |
+| Architecture ratchet and patch whitespace | PASS | `main-port-ratchet.json`; all 23 metrics at their ceilings; `git diff --check` exit 0. |
+| Non-vdM startup without the optional core installed | PASS | `main-port-sif-checks.json`; an import finder rejected all `vdm_design` imports while shared startup/recovery and no/disabled-vdM requirements passed. |
+| Enabled, disabled and null vdM params selection | PASS | Same SIF receipt; existing pipeline-init tests: 4 passed, 6 deselected. |
+| Actual main CLI with the installed 0.2.0 wheel | PASS | `native-astrolabe-main-v1/run-result.json` and `summary.json`; exit 0 in 307.583 s, unchanged scientific input, 29 native observations and one accepted A:D273S proposal. |
+| Canary source matches this port | PASS | All 545 files in `native-astrolabe-main-v1/astrolabe-sources.json` match; canonical source digest `666cfdf2e89398d4f054ec016e50338ea3093f59102226b687653eada1612e01`. |
+| Production main and historical runtime activation | PENDING | Performed after review by the integration owner; this detached worktree does not alter the main checkout or installed packages. |
+
+The CLI evidence includes the final candidate SHA and native acceptance receipt.
+The accepted structure passed the frozen core's interaction and repulsive-pair
+policy with unchanged heavy coordinates; this check does not establish affinity,
+folding or experimental activity. No new energy threshold, scientific input or
+core/worker implementation was introduced by the main port. Existing main
+recovery and the library's validated checkpoint owner remain in place; this
+canary records a fresh run, not an additional interrupted-resume benchmark.

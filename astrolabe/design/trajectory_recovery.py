@@ -353,7 +353,17 @@ def _scientific_contract(args, pipeline=None):
         if mutator_implementation(term) == "vdm_ligand":
             for name in ("python_bin", "cg_atommap", "database_path"):
                 weight_paths[f"mutator/{alias}/{name}"] = term[name]
-            weight_paths[f"mutator/{alias}/source"] = Path(term.repo_path) / "vdm_core"
+            from astrolabe.mutators.vdm_ligand_assets import configured_index, installation_files
+
+            import vdm_design
+            for source in sorted(Path(vdm_design.__file__).parent.glob("*.py")):
+                weight_paths[f"mutator/{alias}/vdm_design/{source.name}"] = source
+            index, reference = configured_index(term)
+            backend = term.repo_path if index is None else index["backend"]
+            weight_paths[f"mutator/{alias}/source"] = Path(backend) / "vdm_core"
+            if index is not None:
+                for role, selected in installation_files(index, reference).items():
+                    weight_paths[f"mutator/{alias}/{role}"] = selected
         if mutator_implementation(term) == "rfd4":
             options = merge_component_config(args.mutator, ("rfd4",), term)
             weight_paths[f"mutator/{alias}/python_bin"] = options.python_bin
