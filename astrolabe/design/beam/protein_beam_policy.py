@@ -6,20 +6,17 @@ DIRECTIONS = dict(interface_ipae=-1, interface_ipsae=1, interface_sc=1,
                   interface_holes=-1, interface_buns=-1)
 
 
-def validate_score_record(record, *, require_score=True):
-    """Validate a saved numeric projection before gates, deduplication or export."""
-    metrics = record.get("metrics")
-    if not isinstance(metrics, dict):
-        raise ValueError("Beam record has no metric mapping")
-    values = [metrics.get(name) for name in DIRECTIONS]
-    if require_score or "score" in record:
-        values.append(record.get("score"))
-    if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
-        raise ValueError("Beam selection requires complete finite metrics")
-    if "loss" not in record:
-        return  # Historical flat receipts carry no independently checkable binding.
-    loss = record["loss"]
-    binding = loss.get("binding") if isinstance(loss, dict) else None
+def _finite_number(value):
+    # JSON booleans compare equal to 0 and 1 but are not measurements.
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def validate_loss_receipt(record, required_terms):
+    """Check a persisted Loss projection independently of the ranking policy."""
+    loss = record.get("loss")
+    if not isinstance(loss, dict):
+        raise ValueError("Missing required Loss receipt")
+    binding = loss.get("binding")
     if not isinstance(binding, dict) or any(
         not record.get(field) or binding.get(key) != record[field]
         for key, field in (("candidate_id", "candidate_identity"), ("system_id", "system_identity"),
@@ -27,14 +24,44 @@ def validate_score_record(record, *, require_score=True):
     ):
         raise ValueError("Beam Loss receipt belongs to a different candidate, system or request")
     publication = loss.get("publication")
-    if not isinstance(publication, dict) or publication.get("weighted_score") != record.get("score"):
+    if (not isinstance(publication, dict) or publication.get("status") not in ("present", "partial")
+            or not _finite_number(publication.get("weighted_score"))
+            or not _finite_number(record.get("score")) or publication["weighted_score"] != record["score"]):
         raise ValueError("Beam objective differs from its published weighted score")
-    for name in DIRECTIONS:
-        aggregate = loss["measurements"][name]["aggregate"]
-        if (aggregate["term"] != name or aggregate["scope"] != "aggregate"
-                or aggregate["status"] != "present" or aggregate["object_id"] is not None
-                or aggregate["value"] != metrics[name] or loss["mean"][name] != metrics[name]):
+    measurements = loss.get("measurements")
+    means = loss.get("mean")
+    pending = publication.get("pending_terms")
+    metrics = record.get("metrics")
+    if not all(isinstance(row, dict) for row in (measurements, means, pending, metrics)):
+        raise ValueError("Incomplete Loss measurement or publication mapping")
+    for name in required_terms:
+        term = measurements.get(name)
+        aggregate = term.get("aggregate") if isinstance(term, dict) else None
+        if (name in pending or not isinstance(aggregate, dict)
+                or aggregate.get("term") != name or aggregate.get("scope") != "aggregate"
+                or aggregate.get("status") != "present" or aggregate.get("object_id", "") is not None
+                or not all(_finite_number(v) for v in (aggregate.get("value"), means.get(name), metrics.get(name)))
+                or aggregate["value"] != metrics[name] or means[name] != metrics[name]):
             raise ValueError(f"Beam metric {name!r} differs from its Loss measurement")
+
+
+def validate_score_record(record, *, require_score=True):
+    """Validate a saved numeric projection before gates, deduplication or export."""
+    inputs = record.get("inputs", {})
+    if not isinstance(inputs, dict):
+        raise ValueError("Invalid Beam input mapping")
+    if "loss" in record or inputs.get("requires_loss_receipt") or record.get("requires_loss_receipt"):
+        validate_loss_receipt(record, DIRECTIONS)
+        return
+    # Only historical flat records lack a binding and publication entirely.
+    metrics = record.get("metrics")
+    if not isinstance(metrics, dict):
+        raise ValueError("Beam record has no metric mapping")
+    values = [metrics.get(name) for name in DIRECTIONS]
+    if require_score or "score" in record:
+        values.append(record.get("score"))
+    if not all(_finite_number(value) for value in values):
+        raise ValueError("Beam selection requires complete finite metrics")
 
 
 def comparable_records(candidates, *, require_score=True):

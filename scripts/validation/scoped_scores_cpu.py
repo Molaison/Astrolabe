@@ -156,7 +156,7 @@ def mixed_scope_counterexamples():
     return receipt
 
 
-def review_counterexamples(output, archive, source, positions):
+def review_counterexamples(output, archive, source, ca_positions, positions):
     """Execute the reviewer's literal API inputs through real score consumers.
 
     These values are declared counterexamples, never native inference metrics.
@@ -310,19 +310,33 @@ def review_counterexamples(output, archive, source, positions):
         raise RuntimeError("Legacy replacement retained previous canonical axes")
     receipt["legacy_replacement"] = "fraction 0.8; previous axes cleared"
 
-    # Derived PAE metrics operate in structure order. Use literal counterexample
-    # matrix entries with real physical labels, reversing only the column axis.
-    axis = Axis("residue", tuple(positions))
-    matrix = np.arange(len(positions) ** 2, dtype=float).reshape(len(positions), -1)
-    derived = Scores(names=["ABC"], complex_paths={"ABC": source})
-    derived.residue_pair.publish("pae", "ABC", [matrix[:, ::-1]], unit="angstrom",
-                                 axes=(axis, Axis("residue", axis.labels[::-1])))
+    # These are independent literal API examples, not values read from the
+    # archived prediction. Keep the original CA-only case without padding it.
+    def reversed_columns(labels):
+        axis = Axis("residue", tuple(labels))
+        matrix = np.arange(len(labels) ** 2, dtype=float).reshape(len(labels), -1)
+        derived = Scores(names=["ABC"], complex_paths={"ABC": source})
+        derived.residue_pair.publish("pae", "ABC", [matrix[:, ::-1]], unit="angstrom",
+                                     axes=(axis, Axis("residue", axis.labels[::-1])))
+        return derived, matrix
+
+    incomplete, _ = reversed_columns(ca_positions)
+    try:
+        _resolve_residue_level_pae_matrices(incomplete, oligo_name="ABC")
+    except ValueError as error:
+        if "missing 1 of 173 physical labels" not in str(error) or "('C'," not in str(error):
+            raise
+        receipt["ca_only_axis"] = {"positions": len(ca_positions), "rejected": str(error)}
+    else:
+        raise RuntimeError("Accepted a CA-only axis for the entire ABC structure")
+
+    derived, matrix = reversed_columns(positions)
     aligned = _resolve_residue_level_pae_matrices(derived, oligo_name="ABC")[0]
     require_equal("derived PAE column axis", aligned, matrix)
     receipt["derived_pae_min"] = require_equal("derived PAE minimum", pae_min(
         derived, chain_a="A", chain_b="B",
     )["ABC"], 85.0)
-    receipt["derived_pae_axis"] = "172x172; independent column reversal restored by labels"
+    receipt["derived_pae_axis"] = f"{len(positions)}x{len(positions)}; independent column reversal restored by labels"
     receipt["second_review"] = second_review_counterexamples(output, source, positions)
 
     if archive is not None:
@@ -443,15 +457,17 @@ def second_review_counterexamples(output, source, positions):
     structure = sidecar_dir / "step_000_ABC_model.cif"
     structure.write_bytes(source.read_bytes())
     confidence = sidecar_dir / "step_000_ABC_confidences.json"
+    size = len(positions)
+    shape = (size, size)
     payload = {"token_res_ids": [label.residue_index for label in positions],
                "token_chain_ids": [label.chain_id for label in positions],
-               "pae": np.full((len(positions), len(positions)), 2.).tolist()}
+               "pae": np.full(shape, 2.).tolist()}
     confidence.write_text(json.dumps(payload))
     current = Scores(names=["ABC"], pae={"ABC": [2.]}, complex_paths={"ABC": structure})
     matrices = _resolve_residue_level_pae_matrices(current, oligo_name="ABC")
-    if len(matrices) != 1 or matrices[0].shape != (172, 172):
-        raise RuntimeError("Current matching sidecar did not supply one 172x172 matrix")
-    measured("current sidecar matrix", matrices[0], np.full((172, 172), 2.))
+    if len(matrices) != 1 or matrices[0].shape != shape:
+        raise RuntimeError(f"Current matching sidecar did not supply one {shape} matrix")
+    measured("current sidecar matrix", matrices[0], np.full(shape, 2.))
     sidecar = {
         "matrices": len(matrices), "shape": list(matrices[0].shape),
         "pae_min": measured("current sidecar PAE minimum", pae_min(current, chain_a="A", chain_b="B")["ABC"], 2.),
@@ -484,14 +500,14 @@ def second_review_counterexamples(output, source, positions):
         sidecar["rejected"].append(label)
     for label, changed in (
         ("incomplete_matrix", {**payload, "pae": [[2.]]}),
-        ("wrong_residue_labels", {**payload, "token_chain_ids": ["Z"] * 172}),
+        ("wrong_residue_labels", {**payload, "token_chain_ids": ["Z"] * size}),
     ):
         confidence.write_text(json.dumps(changed))
         if _resolve_residue_level_pae_matrices(current, oligo_name="ABC"):
             raise RuntimeError(f"Invalid PAE sidecar was accepted: {label}")
         sidecar["rejected"].append(label)
     confidence.write_text(json.dumps(payload))
-    ordered_matrix = np.arange(172 * 172, dtype=float).reshape(172, 172)
+    ordered_matrix = np.arange(size * size, dtype=float).reshape(shape)
     confidence.write_text(json.dumps({**payload, "pae": ordered_matrix.tolist()}))
     ordered = _resolve_residue_level_pae_matrices(current, oligo_name="ABC")[0]
     measured("sidecar aggregated labels to physical order", ordered, ordered_matrix)
@@ -526,7 +542,7 @@ def second_review_counterexamples(output, source, positions):
     # Explicit, independently labelled direct matrices keep priority over sidecars.
     direct = current.clone()
     axis = Axis("residue", tuple(positions))
-    direct.residue_pair.publish("pae", "ABC", [np.full((172, 172), 3.)], unit="angstrom", axes=(axis, axis))
+    direct.residue_pair.publish("pae", "ABC", [np.full(shape, 3.)], unit="angstrom", axes=(axis, axis))
     sidecar["direct_matrix_priority"] = measured("direct PAE priority", pae_min(direct, chain_a="A", chain_b="B")["ABC"], 3.)
     receipt["pae_sidecar"] = sidecar
     return receipt
@@ -573,7 +589,7 @@ def binding_review_counterexamples(output, source, positions, fold):
     (sidecar / "step_000_ABC_confidences.json").write_text(json.dumps({
         "token_res_ids": [label.residue_index for label in positions],
         "token_chain_ids": [label.chain_id for label in positions],
-        "pae": np.full((172, 172), 2.).tolist(),
+        "pae": np.full((len(positions), len(positions)), 2.).tolist(),
     }))
     inputs = {"ABC": fold}
     matrices = lambda scores: len(_resolve_residue_level_pae_matrices(scores, oligo_name="ABC"))
@@ -877,7 +893,10 @@ def replay_coverage(scores):
 
 def replay_loss_publications(scores, system, candidate, data, output):
     """Read two real measurements of the same input across a cold store reopen."""
+    from astrolabe.design.beam.protein_beam import _native_request_record
+    from astrolabe.design.beam.protein_beam_policy import validate_loss_receipt, validate_score_record
     from astrolabe.design.native_scores import UnsupportedLegacyState
+    from astrolabe.losses.base import project_loss_context
 
     history = scores.clone()
     engine = LossEngine({"loss_terms": {"stored_bfactor": {"_type": "bfactor_mean"}}})
@@ -895,6 +914,7 @@ def replay_loss_publications(scores, system, candidate, data, output):
     else:
         raise RuntimeError("The admitted input was projected onto a different Candidate/System")
     first, original = engine.compute_loss(history, {}, **identity, request_id="measurement-1")
+    first_receipt = project_loss_context(engine, original, history.names)
     try:
         engine.publish_results(history, original, first, **identity, request_id="measurement-2")
     except ValueError as error:
@@ -907,6 +927,36 @@ def replay_loss_publications(scores, system, candidate, data, output):
     store.persist((blob,))
     current = restore_scores(blob, DataStore(output / "publication-store"), output / "publication-input")
     value, context = engine.compute_loss(current, {})
+    # Exercise the persisted receipt reader with the one measured term.
+    # This is not a five-term Beam assessment or a selection run.
+    request = _native_request_record(dict(kind="evaluate", prediction_request_id="measurement-2",
+                                          comparison_context=context.loss_reference_definitions["objective"]))
+    row = dict(candidate_identity=candidate.identity.digest, system_identity=system.identity.digest,
+               inputs=request["inputs"], prediction_request_id="measurement-2",
+               score=value, metrics={"stored_bfactor": value},
+               loss=project_loss_context(engine, context, current.names))
+    saved = store.put(row, JSONCodec())
+    store.persist((saved,))
+    restored_row = DataStore(store.root).get(saved, JSONCodec())
+    validate_loss_receipt(restored_row, ("stored_bfactor",))
+    try:
+        validate_loss_receipt(dict(restored_row, loss=first_receipt), ("stored_bfactor",))
+    except ValueError as error:
+        if "different candidate, system or request" not in str(error):
+            raise
+        receipt_conflict = str(error)
+    else:
+        raise RuntimeError("Equal values concealed a stale Loss receipt")
+    incomplete = dict(restored_row)
+    del incomplete["loss"]
+    try:
+        validate_score_record(incomplete)
+    except ValueError as error:
+        if "Missing required Loss receipt" not in str(error):
+            raise
+        missing_receipt = str(error)
+    else:
+        raise RuntimeError("A bound scoring request was downgraded to a flat report")
     stage = engine.eval_score(current, "loss.stored_bfactor.ABC.value")
     short = engine.eval_score(current, "system.stored_bfactor.value")
     previous = engine.weighted_score(context, reference + "(request_id='measurement-1')")
@@ -927,6 +977,9 @@ def replay_loss_publications(scores, system, candidate, data, output):
             or not first == value == stage == short == previous):
         raise RuntimeError(f"Loss history or stage result changed: {requests}, {first}, {value}, {stage}, {previous}")
     return {"system_requests": requests, "first": first, "reopened": value, "stage": stage,
+            "cold_receipt": {"term": "stored_bfactor", "value": restored_row["score"],
+                             "request": restored_row["prediction_request_id"], "stale_rejection": receipt_conflict,
+                             "missing_rejection": missing_receipt},
             "short": short, "explicit_history": previous, "publication": context.loss_publication,
             "projected_requests": projected, "projection_error": mismatch_evidence,
             "republication_error": conflict, "request_error": mismatch}
@@ -1098,9 +1151,15 @@ def main():
     if zero != 0.0 or scores.confidence.read("plddt", "ABC").status != "missing":
         raise RuntimeError("Missing confidence was confused with a numerical zero")
 
-    review = review_counterexamples(output, options.review_archive, source, positions) if options.review_archive else None
-    if review is not None:
-        review["source_binding"] = binding_review_counterexamples(output, source, positions, fold)
+    review = None
+    if options.review_archive:
+        # The bundled model contains two polymer chains plus one CCD on C.
+        # CA distances above deliberately use only polymer positions.
+        physical = [CoordinateLabel(chain.id, residue.id[1]) for chain in model for residue in chain]
+        if len(positions) != 172 or len(physical) != 173 or physical[-1].chain_id != "C":
+            raise RuntimeError("Expected the original 9TP model: 172 CA positions and one CCD on C")
+        review = review_counterexamples(output, options.review_archive, source, positions, physical)
+        review["source_binding"] = binding_review_counterexamples(output, source, physical, fold)
 
     receipt = {
         "status": "PASS", "input": str(source), "input_chains": {chain.id: len(chain.sequence) if isinstance(chain, ProteinChain) else chain.ccd_ids for chain in chains},

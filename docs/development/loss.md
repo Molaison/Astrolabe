@@ -12,6 +12,10 @@
 对象、系统、原始样本以及计算目标的请求不能相互替代。新 Beam 收据保留
 `loss.binding`、`loss.measurements` 与 `loss.publication.weighted_score`。
 加权与 Pareto 的排序规则不同，读取候选记录时核对同一组已完成分项。
+新绑定任务在 `inputs.requires_loss_receipt` 声明必需收据。缺失整份收据、
+缺少必需分项、布尔值冒充数值或跨请求复用均拒绝；未声明且没有收据的历史
+扁平记录仍只检查已存数值，不据此推断来源。
+见[归档回放与适用边界](../architecture_convergence.md#score-consumers-archive-20261214)。
 
 阶段改变不自动使历史失效。若两次测量同名而定义不同（如
 `bfactor_mean` → `bfactor_mean_norm`），不提供旧定义的 previous、delta 或 best。

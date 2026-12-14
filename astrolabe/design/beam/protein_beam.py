@@ -867,6 +867,10 @@ def _native_request_record(task):
     record = {key: value for key, value in task.items() if key in identity_fields}
     record["inputs"] = {key: value for key, value in task.items()
                         if key not in identity_fields | {"status", "_request_hash", "inputs"}}
+    # The immutable request distinguishes new bound results from historical
+    # flat exports even if a terminal file loses its entire Loss section.
+    if task["kind"] != "proposal" and task.get("prediction_request_id") and task.get("comparison_context"):
+        record["inputs"]["requires_loss_receipt"] = True
     return record
 
 

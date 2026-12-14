@@ -687,8 +687,13 @@ def _resolve_residue_level_pae_matrices(eval_result, *, oligo_name: str) -> list
                     if len(set(labels)) != len(labels) or any(label.atom_name is not None for label in axis.labels):
                         raise ValueError("Residue PAE consumers received ambiguous polymer labels")
                     by_label = {label: index for index, label in enumerate(labels)}
-                    if not set(physical) <= by_label.keys():
-                        raise ValueError("Residue PAE axes do not cover the structure's polymer positions")
+                    missing = [label for label in physical if label not in by_label]
+                    if missing:
+                        raise ValueError(
+                            f"{oligo_name}: residue PAE axes do not cover the structure: "
+                            f"missing {len(missing)} of {len(physical)} physical labels, "
+                            f"first missing: {missing[:5]}"
+                        )
                     indices.append([by_label[label] for label in physical])
                 matrix = matrix[np.ix_(*indices)]
             matrices.extend(_stack_pae_matrices([matrix]))

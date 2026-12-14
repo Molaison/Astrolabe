@@ -1,5 +1,33 @@
 # Architecture convergence implementation ledger
 
+<a id="score-consumers-archive-20261214"></a>
+## Astrolabe-4o9.6 · 归档回放与评分收据完整性（2026-12-14）
+
+本地基线 `95a97b87`，分支 `codex/score-consumer-archive-1214`。
+本条取代[上一轮](#score-consumers-20261213)可选归档工作流的 F5 失败结论。
+旧运行在读归档之前已失败：脚本将仅含 CA 的字面量矩阵当成了整个结构的矩阵。
+原始归档没有该矩阵。生产读取仍要求完整物理标签，异常现在列出具体缺失位置。
+未改模型、归约、原始文件或比较规则。
+
+环境：f102，A13 CPU，Python 3.11、CUDA 不可见、单线程，使用下节同一 `PY` 命令数组及挂载。
+`T=/tmp/zpzeng/astrolabe-archive-1214.asNVEyqr`，重跑应另用空输出目录。输入 `examples/input/9TP_cid.cif`，ABC，seed 17。
+
+```bash
+"${PY[@]}" "$PWD/scripts/validation/scoped_scores_cpu.py" --output "$T/final" --review-archive /tmp/astrolabe-scores-independent.ZeR9mC/refold
+rtk proxy /usr/bin/python3.11 -B scripts/validation/architecture_ratchet.py
+rtk proxy git diff --check 95a97b87 -- astrolabe docs scripts/validation/scoped_scores_cpu.py
+```
+
+| Gate | 状态 | 结果与范围；除注明外见 T/final/receipt.json，日志 T/final.log |
+|---|---|---|
+| A2, C6, F5 | PASS | 旧 172×172 字面量原样拒绝，报告缺少 C:1。独立完整字面量按 173 个物理标签构造，列反序可恢复；相同来源侧文件可读，7 类无效输入拒绝。不是给归档补数，不是实测预测置信度。 |
+| A5, D6, E2, E3 | PASS | read_refold_sample_scores 重开原有 step=0 / ABC / af3 记录，request=independent-refold-storage-repro，1 个 initial 样本，无原生置信度，坐标字节未变。review_counterexamples.source_binding 中 143/143 对照通过，不代表 143 个样本。 |
+| A6, C7, F1, G2 | PASS | 仅收据边界：真实 B 因子分项经 LossEngine、project_loss_context、JSONCodec 和新 DataStore 读回，measurement-2 值 83.85216735253756。换成同值 measurement-1 收据被拒；_native_request_record 声明必需收据后删去整个 loss，validate_score_record 明确拒绝，不能按旧扁平报表处理。 |
+| A3, A6, C7 | BLOCKED | 完整原生五项正例、排序与任务中断恢复、真实 Mutator 仍无本轮证据。查 Astrolabe-4o9.11、受管 verification 和 f101/f102 的记录路径：/tmp/astrolabe-4o9/protein-beam-native-control/ 下 REPORT.md 及 integration-qualification-3b1a4eb2-ksv7j6gi/REPORT.md、pareto-retention 对应验收记录均不可用。历史摘要和单项回放不能代替原始五项收据、终态及检查点。 |
+| B1, B3, B5, F2, F3, F4, G1, G3, G4 | PASS | 核对分支、工作树、Beads、旧收据和原读取入口。复用现有回放、不可变输入及两种排序共用的读取器，保留老格式。git diff --check；T/delivery.log：23/23，无回退或可收紧项。 |
+| E5, E8, F6, G6 | PASS | 仅 CPU 和存档边界；未运行模型、GPU 或集群任务，未证明原生数值等价。原任务保持开放。 |
+| A1, A4, B2, B4, C1–C5, D1–D5, D7, E1, E4, E6, E7, E9, G5 | N/A | 不涉及新后端、生成器、CLI、安装、性能、实验批次、结构交付或重投。 |
+
 <a id="score-consumers-20261213"></a>
 ## Astrolabe-4o9.6 · Score / Loss 的消费与恢复（2026-12-13）
 
