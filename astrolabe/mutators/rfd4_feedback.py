@@ -207,6 +207,7 @@ def analyze_interface(
         )
     else:
         models = list(PDBParser(QUIET=True, PERMISSIVE=False).get_structure("feedback", str(path)))
+        chain_provenance = (("source_chain_namespace", "PDB chainID"),)
     if len(models) != 1:
         raise ValueError("Interface feedback requires exactly one structure model")
     source = {}

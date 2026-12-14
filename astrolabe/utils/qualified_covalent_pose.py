@@ -121,6 +121,10 @@ def _source(path):
 
     if path.suffix.lower() in {".cif", ".mmcif"}:
         record = MMCIF2Dict(str(path))
+        author_ids = {}
+        if "_atom_site.auth_asym_id" in record:
+            for label, author in zip(record["_atom_site.label_asym_id"], record["_atom_site.auth_asym_id"], strict=True):
+                author_ids.setdefault(label, set()).add(author)
         atom_record = {key: value for key, value in record.items()
                        if key == "data_" or key.startswith("_atom_site.")}
         atom_record["_atom_site.auth_asym_id"] = list(record["_atom_site.label_asym_id"])
@@ -131,11 +135,22 @@ def _source(path):
         rows = zip(record["_atom_site.label_asym_id"], record["_atom_site.auth_seq_id"],
                    record["_atom_site.label_atom_id"], record["_atom_site.type_symbol"],
                    record["_atom_site.Cartn_x"], record["_atom_site.Cartn_y"], record["_atom_site.Cartn_z"], strict=True)
+        chain_provenance = (
+            ("source_chain_namespace", "mmCIF _atom_site.label_asym_id"),
+            *(
+                (("physical_chain_author_ids", json.dumps(
+                    {label: sorted(authors) for label, authors in author_ids.items()}, sort_keys=True,
+                )),)
+                if author_ids else ()
+            ),
+            ("rosetta_chain_normalization", "physical label-chain PDB import; source heavy atom coordinates restored after import; original author residue-number fields preserved"),
+        )
     else:
         models = list(PDBParser(QUIET=True, PERMISSIVE=False).get_structure("bound", str(path)))
         rows = [(line[21], line[22:26], line[12:16].strip(), line[76:78].strip(),
                  line[30:38], line[38:46], line[46:54]) for line in path.read_text().splitlines()
                 if line.startswith(("ATOM  ", "HETATM"))]
+        chain_provenance = (("source_chain_namespace", "PDB chainID"),)
     if len(models) != 1:
         raise ValueError("Qualified covalent reader requires one source model")
     model = models[0]
@@ -153,7 +168,7 @@ def _source(path):
                             for ordinal, residue in enumerate(chain, 1) for atom in residue)
     writer = PDBIO(); writer.set_structure(model)
     pdb = StringIO(); writer.save(pdb)
-    return model, heavy, source_atoms, pdb.getvalue()
+    return model, heavy, source_atoms, pdb.getvalue(), chain_provenance
 
 
 def load_qualified_cys_ligand_pose(
@@ -179,7 +194,7 @@ def load_qualified_cys_ligand_pose(
         raise NotImplementedError("Qualified reader supports one separate-chain Cys SG--ligand bond")
     path, ccd_path, parameterizer = (Path(p).resolve(strict=True)
                                   for p in (structure_path, ccd_path, molfile_to_params))
-    model, heavy, source_atoms, pdb_text = _source(path)
+    model, heavy, source_atoms, pdb_text, chain_provenance = _source(path)
     chains = tuple(chain.id for chain in model)
     ligand_residues = list(model[ligand_chain])
     if len(ligand_residues) != 1 or ligand_residues[0].id[1] != ligand_residue_number:
@@ -268,7 +283,8 @@ def load_qualified_cys_ligand_pose(
     connection = pose.residue(li).type().residue_connection(1).icoor().build(pose.residue(li), pose.conformation())
     if float(np.linalg.norm(np.array(tuple(connection)) - sg)) > 1e-6:
         raise ValueError("Native connection ICOOR failed to reconstruct source endpoint")
-    provenance = (("structure_sha256", _sha(path)), ("covalent_ccd_sha256", _sha(ccd_path)),
+    provenance = chain_provenance + (
+                  ("structure_sha256", _sha(path)), ("covalent_ccd_sha256", _sha(ccd_path)),
                   ("extra_residue_params", json.dumps([{"name": params.name, "sha256": _sha(params)}], sort_keys=True)),
                   ("covalent_parameterizer_sha256", _sha(parameterizer)),
                   ("qualified_covalent_connection", json.dumps({"protein": qualification.protein, "ligand": qualification.ligand,
