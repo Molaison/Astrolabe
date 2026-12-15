@@ -674,4 +674,283 @@ def test_initial_sample_rejects_untemplated_bypass_and_stale_scoring_target(tmp_
         swapped_eval = RoseTTAFold3Evaluator(runner, tmp_path / "rf3_swapped_map", swapped_map_cfg)
         with pytest.raises(ValueError, match="do not match the current sample_scoring target"):
             swapped_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+
+        # Legacy receipt without scoring_target still enforces step-0 target filtering on ligand_ccd and assemblies.
+        wrong_ccd_cfg = {
+            **base_cfg,
+            "sample_scoring": {**base_cfg["sample_scoring"], "ligand_ccd": "ATP"},
+        }
+        wrong_ccd_eval = RoseTTAFold3Evaluator(runner, tmp_path / "rf3_wrong_ccd", wrong_ccd_cfg)
+        with pytest.raises(ValueError, match="does not match sample_scoring target filtering"):
+            wrong_ccd_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+
+        wrong_asm_cfg = {
+            **base_cfg,
+            "sample_scoring": {**base_cfg["sample_scoring"], "assemblies": ["AC"]},
+        }
+        wrong_asm_eval = RoseTTAFold3Evaluator(runner, tmp_path / "rf3_wrong_asm", wrong_asm_cfg)
+        with pytest.raises(ValueError, match="does not match sample_scoring target filtering"):
+            wrong_asm_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+
+        # Receipt with scoring_target rejects changing ligand_ccd or assemblies even if live assembly still matches.
+        from astrolabe.evaluators.ligand_sample_metrics import scoring_target_identity
+
+        target_cfg = {
+            **base_cfg["sample_scoring"],
+            "ligand_ccd": "LIG",
+            "assemblies": ["AB"],
+        }
+        receipt_with_target = json.loads((req_dir / "ligand_sample_scores.json").read_text())
+        receipt_with_target["scoring_target"] = scoring_target_identity(target_cfg)
+        (req_dir / "ligand_sample_scores.json").write_text(json.dumps(receipt_with_target))
+
+        ok_target_eval = RoseTTAFold3Evaluator(
+            runner, tmp_path / "rf3_ok_target", {**base_cfg, "sample_scoring": target_cfg}
+        )
+        assert ligand_sample_weighted_score(
+            ok_target_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+        ) == {"AB": pytest.approx(weighted)}
+
+        changed_ccd_eval = RoseTTAFold3Evaluator(
+            runner,
+            tmp_path / "rf3_changed_ccd",
+            {**base_cfg, "sample_scoring": {**target_cfg, "ligand_ccd": None}},
+        )
+        with pytest.raises(ValueError, match="different sample_scoring target"):
+            changed_ccd_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+
+        changed_asm_eval = RoseTTAFold3Evaluator(
+            runner,
+            tmp_path / "rf3_changed_asm",
+            {**base_cfg, "sample_scoring": {**target_cfg, "assemblies": ["AB", "AC"]}},
+        )
+        with pytest.raises(ValueError, match="different sample_scoring target"):
+            changed_asm_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+
+        # Zero-padded sample_id in initial_sample is rejected.
+        padded_eval = RoseTTAFold3Evaluator(
+            runner,
+            tmp_path / "rf3_padded_id",
+            {
+                **base_cfg,
+                "sample_scoring": target_cfg,
+                "initial_sample": {**base_cfg["initial_sample"], "sample_id": "seed-07_sample-00"},
+            },
+        )
+        with pytest.raises(ValueError, match="seed-N_sample-I"):
+            padded_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
         assert runner.calls == 0
+
+
+def test_reference_regions_protein_does_not_alter_protein_backbone_rmsd(tmp_path):
+    from astrolabe.evaluators.ligand_sample_metrics import ligand_sample_metrics
+
+    ref_cif = _write_synthetic_complex_cif(tmp_path / "ref.cif", n_res=22)
+    # Perturb residues 12..22 so region [1..5] has smaller RMSD than full-chain backbone.
+    raw_lines = ref_cif.read_text(encoding="utf-8").splitlines()
+    perturbed_lines = []
+    for line in raw_lines:
+        if line.startswith("ATOM "):
+            parts = line.split()
+            seq_id = int(parts[8])
+            if seq_id >= 12:
+                parts[10] = f"{float(parts[10]) + 3.0:.3f}"
+            perturbed_lines.append(" ".join(parts))
+        else:
+            perturbed_lines.append(line)
+    sample_cif = tmp_path / "perturbed.cif"
+    sample_cif.write_text("\n".join(perturbed_lines) + "\n", encoding="utf-8")
+
+    sample = SamplePrediction(SampleKey("seed-7_sample-0", 7), sample_cif, _synthetic_sample_metrics(sample_cif))
+    base_scoring = {
+        "reference_structure_path": str(ref_cif),
+        "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+    }
+    baseline = ligand_sample_metrics(sample, config=base_scoring)
+    with_protein_region = ligand_sample_metrics(
+        sample,
+        config={
+            **base_scoring,
+            "reference_regions": {"protein": [1, 2, 3, 4, 5], "pocket": [1, 2, 3, 4, 5]},
+        },
+    )
+    assert with_protein_region["protein_backbone_rmsd"] == baseline["protein_backbone_rmsd"]
+    assert with_protein_region["weighted_score"] == baseline["weighted_score"]
+    assert with_protein_region["pocket_backbone_rmsd"] < with_protein_region["protein_backbone_rmsd"]
+
+
+def test_rf3_sample_count_null_and_strict_canonical_sample_keys(tmp_path):
+    from astrolabe.evaluators.ligand_sample_metrics import score_prediction
+
+    ref_cif = _write_synthetic_complex_cif(tmp_path / "ref.cif")
+    scoring_null = {
+        "reference_structure_path": str(ref_cif),
+        "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+        "sample_count": None,
+    }
+    ev = RoseTTAFold3Evaluator(object(), tmp_path / "ev_null", {"diffusion_batch_size": 5, "sample_scoring": scoring_null})
+    assert ev is not None
+
+    fold = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 22, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7,),
+    )
+    sample_cif = _write_synthetic_complex_cif(tmp_path / "sample.cif")
+    native = _synthetic_sample_metrics(sample_cif)
+    five_samples = tuple(
+        SamplePrediction(SampleKey(f"seed-7_sample-{i}", 7), sample_cif, native) for i in range(5)
+    )
+    out_dir = tmp_path / "null_ok"
+    out_dir.mkdir()
+    scored = score_prediction(
+        StatePrediction("AB", five_samples, five_samples[0].key),
+        {s.key: {"has_clash": False} for s in five_samples},
+        fold,
+        scoring_null,
+        out_dir,
+        expected_seed=7,
+    )
+    assert len(scored.samples) == 5
+
+    # Reject zero-padded seed/sample spellings like seed-07_sample-00.
+    scoring_one = {**scoring_null, "sample_count": 1}
+    for bad_id in ("seed-07_sample-00", "seed-7_sample-00", "seed-07_sample-0"):
+        bad_sample = SamplePrediction(SampleKey(bad_id, 7), sample_cif, native)
+        with pytest.raises(ValueError, match="canonical seed-N_sample-I"):
+            score_prediction(
+                StatePrediction("AB", (bad_sample,), bad_sample.key),
+                {bad_sample.key: {"has_clash": False}},
+                fold,
+                scoring_one,
+                tmp_path / f"bad_{bad_id}",
+                expected_seed=7,
+            )
+
+
+def test_should_apply_sample_scoring_with_explicit_assemblies():
+    from astrolabe.evaluators.rf3 import _should_apply_sample_scoring
+
+    fold_a = CoreInput(name="A", chains=(ProteinChain(id="A", sequence="A" * 22, ptms=()),), rng_seeds=(7,))
+    fold_ab = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 22, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7,),
+    )
+
+    # Explicit assemblies containing a monomer raises ValueError rather than silently scoring.
+    with pytest.raises(ValueError, match="lacks protein chain .* or ligand chain"):
+        _should_apply_sample_scoring("A", fold_a, {"assemblies": ["A"]})
+
+    # Explicit assemblies with mismatched ligand_ccd raises ValueError.
+    with pytest.raises(ValueError, match="does not contain ligand CCD"):
+        _should_apply_sample_scoring("AB", fold_ab, {"assemblies": ["AB"], "ligand_ccd": "ATP"})
+
+    # Explicit assemblies matching AB skips monomer A cleanly and scores AB.
+    assert _should_apply_sample_scoring("A", fold_a, {"assemblies": ["AB"], "ligand_ccd": "LIG"}) is False
+    assert _should_apply_sample_scoring("AB", fold_ab, {"assemblies": ["AB"], "ligand_ccd": "LIG"}) is True
+
+    # Auto-detection (assemblies: None) skips monomer A and mismatched CCD cleanly.
+    assert _should_apply_sample_scoring("A", fold_a, {"ligand_ccd": "LIG"}) is False
+    assert _should_apply_sample_scoring("AB", fold_ab, {"ligand_ccd": "ATP"}) is False
+    assert _should_apply_sample_scoring("AB", fold_ab, {"ligand_ccd": "LIG"}) is True
+
+
+def test_bare_ligand_sample_weighted_score_in_stage_expression_enables_sample_evidence(tmp_path):
+    from astrolabe.design.native_core_prediction import evaluate_live_core
+    from astrolabe.design.stage_manager import StageManager
+    from astrolabe.losses.base import LossEngine
+
+    state = global_config.RuntimeState()
+    ctx = ActiveRuntimeContext.from_runtime_context(state)
+    with use_runtime_context(ctx):
+        engine = LossEngine({"loss_terms": {}, "expression_terms": {}}, runtime_context=ctx)
+        engine.setup("ligand_sample_weighted_score", None, None)
+        assert engine.needs_sample_loss_evidence(["AB"]) is True
+
+        # Non-sample expression does not request sample evidence.
+        engine_plain = LossEngine({"loss_terms": {}, "expression_terms": {}}, runtime_context=ctx)
+        engine_plain.setup("plddt", None, None)
+        assert engine_plain.needs_sample_loss_evidence(["AB"]) is False
+
+        # Bare ligand_sample_weighted_score in a later stage's _entrance also enables sample evidence.
+        engine_staged = LossEngine({"loss_terms": {}, "expression_terms": {}}, runtime_context=ctx)
+        stages = StageManager(
+            {
+                "default": {
+                    "evaluator": "rf3",
+                    "mutators": ["m"],
+                    "oligo": ["AB"],
+                    "mutation_num": 1,
+                    "weighted_score_expression": "plddt",
+                },
+                "refine": {
+                    "_entrance": "ligand_sample_weighted_score > 0.5",
+                    "evaluator": "rf3",
+                    "mutators": ["m"],
+                    "oligo": ["AB"],
+                    "weighted_score_expression": "ligand_sample_weighted_score",
+                },
+            },
+            loss_computer=engine_staged,
+            runtime_context=ctx,
+        )
+        ctx.components.stage_manager = stages
+        engine_staged.setup("plddt", None, None)
+        assert engine_staged.needs_sample_loss_evidence(["AB"]) is True
+
+        # End-to-end: bare stage expression binds sample evidence via evaluate_live_core and computes loss.
+        ref_cif = _write_synthetic_complex_cif(tmp_path / "ref.cif")
+        req_dir = tmp_path / "step_000_AB"
+        sample_id = "seed-7_sample-0"
+        sample_dir = req_dir / req_dir.name / sample_id
+        retained_cif = _write_synthetic_complex_cif(sample_dir / f"{req_dir.name}_{sample_id}_model.cif")
+        plddt, ipsae, lig_rmsd, bb_rmsd = 85.0, 0.9, 0.0, 0.0
+        weighted = (plddt / 100.0 + ipsae + 1.0 + 1.0) / 4.0
+        (req_dir / "ligand_sample_scores.json").write_text(json.dumps({
+            "oligo": "AB",
+            "protein_sequences": {"A": "A" * 22},
+            "definition": "rf3_ligand_four_term_911290ce",
+            "samples": [{
+                "sample_id": sample_id,
+                "valid": True,
+                "structure_path": str(retained_cif.resolve()),
+                "metrics": {
+                    "ligand_plddt": plddt,
+                    "ligand_ipsae_min": ipsae,
+                    "ligand_pose_rmsd": lig_rmsd,
+                    "protein_backbone_rmsd": bb_rmsd,
+                    "weighted_score": weighted,
+                },
+            }],
+        }))
+        fold = CoreInput(
+            name="AB",
+            chains=(ProteinChain(id="A", sequence="A" * 22, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+            rng_seeds=(7,),
+            user_ccd=_SYNTHETIC_CCD,
+        )
+        cfg = {
+            "diffusion_batch_size": 1,
+            "sample_scoring": {
+                "reference_structure_path": str(ref_cif),
+                "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+                "sample_count": 1,
+            },
+            "initial_sample": {
+                "structure_path": str(retained_cif),
+                "request_dir": str(req_dir),
+                "sample_id": sample_id,
+            },
+        }
+        state.get_owner("current_run_state").step = 0
+        state.get_owner("runtime_resources").out_dir = tmp_path / "run_out"
+        evaluator = RoseTTAFold3Evaluator(NoInference(), tmp_path / "rf3_bare", cfg)
+        request = EvaluationRequest({"AB": fold})
+        core = evaluate_live_core(
+            evaluator, request, sample_loss=engine.needs_sample_loss_evidence(request.inputs)
+        )
+        weighted_score, computed = engine.compute_loss(core.scores, {})
+        assert weighted_score == pytest.approx(weighted)
+        assert computed["AB"]["ligand_sample_weighted_score"] == pytest.approx(weighted)
+

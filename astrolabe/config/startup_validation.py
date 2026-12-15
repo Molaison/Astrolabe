@@ -710,6 +710,12 @@ def validate_startup_config(
                     continue
                 if needs_sample:
                     errors.append(f"loss.loss_terms.{alias}: explicit_core does not support live sample-level Loss")
+            from astrolabe.runtime.runtime_usage import selected_losses
+
+            _, implicit_losses = selected_losses(raw)
+            for name in sorted(implicit_losses):
+                if loss_needs_sample_evidence({"_type": name}, states):
+                    errors.append(f"stages: explicit_core does not support live sample-level Loss {name!r}")
     all_losses = not bool(stages)
     for stage in stages.values():
         if not isinstance(stage, dict):

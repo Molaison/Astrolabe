@@ -47,11 +47,22 @@ def scoring_target_identity(config):
         {str(k): str(v) for k, v in sorted(mapping.items())}
         for mapping in config["atom_mappings"]
     ]
+    ligand_ccd = config.get("ligand_ccd")
+    normalized_ccd = str(ligand_ccd).strip().lstrip("+") if ligand_ccd is not None else None
+    assemblies = config.get("assemblies")
+    if assemblies is None:
+        normalized_assemblies = None
+    elif isinstance(assemblies, str):
+        normalized_assemblies = [assemblies.strip()]
+    else:
+        normalized_assemblies = sorted({str(item).strip() for item in assemblies})
     return {
         "protein_chain": str(config.get("protein_chain", "A")),
         "ligand_chain": str(config.get("ligand_chain", "B")),
         "reference_protein_chain": str(config.get("reference_protein_chain", "A")),
         "reference_ligand_chain": str(config.get("reference_ligand_chain", "B")),
+        "ligand_ccd": normalized_ccd,
+        "assemblies": normalized_assemblies,
         "reference_structure_sha256": hashlib.sha256(ref_path.read_bytes()).hexdigest(),
         "atom_mappings": mappings,
         "reference_regions": regions,
@@ -117,7 +128,10 @@ def ligand_sample_geometry_metrics(structure_path, *, config):
         indices = np.asarray(positions, dtype=int) - 1
         if not indices.size or indices.min() < 0 or indices.max() >= len(deviations):
             raise ValueError(f"Invalid reference region {label!r}")
-        scores[f"{label}_backbone_rmsd"] = float(np.sqrt(np.mean(np.sum(deviations[indices]**2, axis=1))))
+        region_key = f"{label}_backbone_rmsd"
+        region_rmsd = float(np.sqrt(np.mean(np.sum(deviations[indices]**2, axis=1))))
+        if region_key not in scores:
+            scores[region_key] = region_rmsd
 
     def contact_positions(model, protein_chain, ligand_chain):
         ligand_coords = np.asarray([atom.coord for atom in model[ligand_chain].get_atoms()
@@ -194,11 +208,15 @@ def _validate_sample_identities(samples, *, sample_count, expected_seed):
     indices = set()
     for sample in samples:
         match = _SAMPLE_ID_RE.fullmatch(sample.key.native_id)
-        if match is None or sample.key.seed != int(match[1]):
+        if match is None:
             raise ValueError(
                 f"RF3 ligand scoring requires canonical seed-N_sample-I identity, got {sample.key!r}"
             )
         seed, index = int(match[1]), int(match[2])
+        if sample.key.seed != seed or sample.key.native_id != f"seed-{seed}_sample-{index}":
+            raise ValueError(
+                f"RF3 ligand scoring requires canonical seed-N_sample-I identity, got {sample.key!r}"
+            )
         if (seed, index) in seen_pairs:
             raise ValueError(f"RF3 ligand scoring received duplicate native sample {sample.key.native_id!r}")
         seen_pairs.add((seed, index))
@@ -219,8 +237,10 @@ def _validate_sample_identities(samples, *, sample_count, expected_seed):
 
 def score_prediction(prediction, summaries, fold, config, directory, *, expected_seed=None):
     """Keep every native sample in the receipt; average only qualified samples."""
-    raw_count = config.get("sample_count", 5)
-    if isinstance(raw_count, bool) or int(raw_count) < 1:
+    raw_count = config.get("sample_count")
+    if raw_count is None:
+        raw_count = 5
+    if isinstance(raw_count, (bool, float)) or int(raw_count) < 1:
         raise ValueError("RF3 sample_scoring.sample_count must be a positive integer")
     sample_count = int(raw_count)
     target_seed = (

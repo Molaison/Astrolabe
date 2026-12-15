@@ -311,23 +311,18 @@ def test_backend_startup_validates_unified_catalog_and_interaction_validation(tm
         path="mutator.vdm", check_paths=True,
     ) == []
 
-    # Fallback to repo_path when bundled vdm_design is unavailable.
+    # Missing vdm_design package fails preflight instead of falling back to an unused legacy repo_path.
     real_find_spec = importlib.util.find_spec
     monkeypatch.setattr(
         importlib.util,
         "find_spec",
         lambda name, *a, **kw: None if name == "vdm_design" else real_find_spec(name, *a, **kw),
     )
+    legacy_with_defer = _make_vdm_assets(tmp_path / "legacy_ok", with_sampler=True, with_manifest=True)
     errors = validate_backend_settings(
-        "mutator", "vdm_ligand", {**assets, "repo_path": str(tmp_path / "placeholder-repo")},
-        path="mutator.vdm", check_paths=True,
+        "mutator", "vdm_ligand", legacy_with_defer, path="mutator.vdm", check_paths=True,
     )
-    assert any("repo_path" in e and "does not exist" in e for e in errors)
-    errors = validate_backend_settings(
-        "mutator", "vdm_ligand", {**assets, "repo_path": str(old_repo), "multi_site": True},
-        path="mutator.vdm", check_paths=True,
-    )
-    assert any("repo_path" in e and "deferred sidechain clash" in e for e in errors)
+    assert any("vdm_design" in e and "required" in e for e in errors)
     monkeypatch.setattr(importlib.util, "find_spec", real_find_spec)
 
     missing_manifest = _make_vdm_assets(tmp_path / "bad_manifest", with_manifest=False)
@@ -339,6 +334,20 @@ def test_backend_startup_validates_unified_catalog_and_interaction_validation(tm
     (Path(missing_array["unified_catalog"]) / "descriptor_xyz.npy").unlink()
     errors = validate_backend_settings("mutator", "vdm_ligand", missing_array, path="mutator.vdm", check_paths=True)
     assert any("unified_catalog" in e and "descriptor_xyz.npy" in e for e in errors)
+
+    # Empty/non-list/malformed manifest["files"] and byte-size mismatch are caught at startup.
+    for bad_files in ([], {}, "descriptor_xyz.npy", ["descriptor_xyz.npy"], [{"bytes": 1}]):
+        bad_inv = _make_vdm_assets(tmp_path / f"bad_inv_{type(bad_files).__name__}_{len(str(bad_files))}", with_manifest=True)
+        (Path(bad_inv["unified_catalog"]) / "manifest.json").write_text(
+            json.dumps({"format": "vdm-unified-catalog-v1", "files": bad_files})
+        )
+        errors = validate_backend_settings("mutator", "vdm_ligand", bad_inv, path="mutator.vdm", check_paths=True)
+        assert any("unified_catalog" in e for e in errors), f"expected error for files={bad_files!r}"
+
+    bad_size = _make_vdm_assets(tmp_path / "bad_size", with_manifest=True)
+    (Path(bad_size["unified_catalog"]) / "descriptor_xyz.npy").write_bytes(b"short")
+    errors = validate_backend_settings("mutator", "vdm_ligand", bad_size, path="mutator.vdm", check_paths=True)
+    assert any("unified_catalog" in e and "size mismatch" in e for e in errors)
 
     # Wrong manifest format is rejected.
     bad_fmt = _make_vdm_assets(tmp_path / "bad_fmt", with_manifest=True)
@@ -404,6 +413,22 @@ def test_backend_startup_validates_unified_catalog_and_interaction_validation(tm
         path="mutator.vdm", check_paths=True,
     ) == []
 
+    # Malformed goal_context (missing conformer_catalog or wrong schema) fails preflight.
+    for bad_goal in (
+        {"schema": "wrong.v0", "conformer_catalog": {"path": str(conformer_dir)}},
+        {"schema": "astrolabe.vdm_goal_context.v1"},
+        {"schema": "astrolabe.vdm_goal_context.v1", "conformer_catalog": {}},
+        ["not", "an", "object"],
+    ):
+        bad_goal_file = tmp_path / "bad_goals.json"
+        bad_goal_file.write_text(json.dumps(bad_goal))
+        errors = validate_backend_settings(
+            "mutator", "vdm_ligand",
+            {**base_no_cat, "compiled_catalog": str(compiled_dir), "goal_context": str(bad_goal_file)},
+            path="mutator.vdm", check_paths=True,
+        )
+        assert any("goal_context" in e for e in errors), f"expected error for goal_context={bad_goal!r}"
+
     assert validate_backend_settings(
         "mutator", "vdm_ligand", {**assets, "interaction_validation": {"mode": "fast_physical"}},
         path="mutator.vdm", check_paths=True,
@@ -425,6 +450,10 @@ def test_backend_startup_validates_unified_catalog_and_interaction_validation(tm
         {"mode": "external", "command": ["   "]},
         {"mode": "external", "command": [123]},
         {"mode": "fast_physical", "command": ["/bin/true"]},
+        {"mode": "fast_physical", "command": None},
+        {"mode": "external", "config": {"task_config": "/tmp/evil.json"}},
+        {"mode": "external", "config": {"molfile_to_params": "/tmp/evil.py"}},
+        {"mode": "external", "config": {"binder_chains": ["Z"]}},
     ):
         errors = validate_backend_settings(
             "mutator", "vdm_ligand", {**assets, "interaction_validation": bad_iv},
@@ -539,3 +568,68 @@ def test_trajectory_recovery_binds_unified_catalog_manifest(tmp_path):
         manifest.write_text(json.dumps({"format": "vdm-unified-catalog-v1", "files": [], "rev": 2}))
         digest_after = _scientific_contract(args)
     assert digest_before != digest_after
+
+
+def test_task_requirements_resolves_interpolated_interaction_validation_and_propagates_required_index_errors(
+    tmp_path, monkeypatch
+):
+    # OmegaConf interpolation for interaction_validation resolves even with unrelated ??? site keys.
+    cfg = OmegaConf.create({
+        "observer": {"mode": "external"},
+        "molfile_to_params": "${oc.env:UNSET_TEST_MOLFILE_TO_PARAMS,???}",
+        **_task_cfg({"interaction_validation": "${observer}"}),
+    })
+    req = task_requirements(cfg, inspect_installation=False)
+    assert "pyrosetta" in req["required_imports"]
+    assert "molfile_to_params" in req["required_env_keys"]
+    usage = analyze_runtime_usage(cfg)
+    assert any("vdm_ligand" in reason for reason in pyrosetta_consumers(cfg, usage))
+
+    # Nested interpolation inside interaction_validation mapping also resolves.
+    nested_cfg = OmegaConf.create({
+        "observer_mode": "external",
+        **_task_cfg({"interaction_validation": {"mode": "${observer_mode}"}}),
+    })
+    nested_req = task_requirements(nested_cfg, inspect_installation=False)
+    assert "pyrosetta" in nested_req["required_imports"]
+    assert "molfile_to_params" in nested_req["required_env_keys"]
+
+    # When VDM_DESIGN_ASSET_ROOT is set (required index) and term has concrete paths and is eligible,
+    # missing/corrupt index errors propagate instead of silently falling back to fast_physical.
+    assets = _make_vdm_assets(tmp_path / "req_idx", with_sampler=False, with_manifest=True)
+    empty_root = tmp_path / "empty_asset_root"
+    empty_root.mkdir()
+    monkeypatch.setenv("VDM_DESIGN_ASSET_ROOT", str(empty_root))
+    eligible_term = {
+        "_type": "vdm_ligand",
+        "python_bin": assets["python_bin"],
+        "repo_path": assets["repo_path"],
+        "database_path": assets["database_path"],
+        "cg_atommap": assets["cg_atommap"],
+    }
+    with pytest.raises(ValueError, match="VDM_DESIGN_ASSET_ROOT"):
+        effective_vdm_ligand_interaction_validation(eligible_term)
+
+    # Corrupt index JSON also propagates when VDM_DESIGN_ASSET_ROOT is set.
+    atommap_sha = hashlib.sha256(Path(assets["cg_atommap"]).read_bytes()).hexdigest()
+    (empty_root / f"{atommap_sha}.json").write_text("{corrupt json")
+    with pytest.raises(ValueError, match="VDM_DESIGN_ASSET_ROOT"):
+        effective_vdm_ligand_interaction_validation(eligible_term)
+
+    # backend_startup surfaces the required index failure cleanly.
+    errors = validate_backend_settings("mutator", "vdm_ligand", eligible_term, path="mutator.vdm", check_paths=True)
+    assert any("interaction_validation" in e and "VDM_DESIGN_ASSET_ROOT" in e for e in errors)
+
+    # Ineligible term (explicit unified_catalog) does NOT touch the required index.
+    ineligible_term = {**eligible_term, "unified_catalog": assets["unified_catalog"]}
+    assert effective_vdm_ligand_interaction_validation(ineligible_term) == {"mode": "fast_physical", "config": {}}
+
+    # Unresolved placeholder paths do NOT raise even when VDM_DESIGN_ASSET_ROOT is set.
+    placeholder_term = {
+        "_type": "vdm_ligand",
+        "database_path": "${paths.db}",
+        "cg_atommap": "${paths.map}",
+        "repo_path": "${paths.repo}",
+    }
+    assert effective_vdm_ligand_interaction_validation(placeholder_term) == {"mode": "fast_physical", "config": {}}
+

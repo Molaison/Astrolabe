@@ -77,8 +77,11 @@ def pyrosetta_consumers(cfg, usage):
         if kind == "rfd4":
             needs = (term.get("feedback") or {}).get("enabled", False)
         if kind == "vdm_ligand":
-            from astrolabe.config.mutator_config import vdm_ligand_uses_builtin_native_adapter
-            needs = vdm_ligand_uses_builtin_native_adapter(term)
+            from astrolabe.config.mutator_config import (
+                resolve_vdm_ligand_term,
+                vdm_ligand_uses_builtin_native_adapter,
+            )
+            needs = vdm_ligand_uses_builtin_native_adapter(resolve_vdm_ligand_term(term, cfg))
         if kind in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton"}:
             proton_defaults = (cfg.get("mutator") or {}).get("ProtonPottsMPNN") or {}
             flags = ("preserve_disulfides", "protect_gly_pro")

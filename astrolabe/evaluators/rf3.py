@@ -1344,7 +1344,7 @@ def _rf3_configured_sample_count(settings: dict[str, Any]) -> int:
     batch = settings.get("diffusion_batch_size")
     legacy = settings.get("samples")
     for raw in (batch, legacy):
-        if raw is not None and (isinstance(raw, bool) or int(raw) < 1):
+        if raw is not None and (isinstance(raw, (bool, float)) or int(raw) < 1):
             raise ValueError("RF3 sample count must be a positive integer")
     if batch is not None and legacy is not None and int(batch) != int(legacy):
         raise ValueError("RF3 diffusion_batch_size conflicts with samples")
@@ -1363,9 +1363,16 @@ def _should_apply_sample_scoring(state: str, fold_input: Any, sample_scoring: di
     if sample_scoring is None:
         return False
     assemblies = sample_scoring.get("assemblies")
+    explicitly_selected = False
     if assemblies is not None:
-        allowed = {assemblies} if isinstance(assemblies, str) else set(assemblies)
-        return state in allowed
+        allowed = (
+            {assemblies.strip()}
+            if isinstance(assemblies, str)
+            else {str(item).strip() for item in assemblies}
+        )
+        if state not in allowed:
+            return False
+        explicitly_selected = True
     if fold_input is None:
         return True
     protein_chain = str(sample_scoring.get("protein_chain", "A"))
@@ -1374,13 +1381,25 @@ def _should_apply_sample_scoring(state: str, fold_input: Any, sample_scoring: di
     has_protein = any(chain.id == protein_chain for chain in getattr(fold_input, "protein_chains", ()))
     matching_ligands = [chain for chain in getattr(fold_input, "ligands", ()) if chain.id == ligand_chain]
     if not has_protein or not matching_ligands:
+        if explicitly_selected:
+            raise ValueError(
+                f"RF3 sample_scoring explicitly selects assembly {state!r}, "
+                f"which lacks protein chain {protein_chain!r} or ligand chain {ligand_chain!r}"
+            )
         return False
     if ligand_ccd is not None:
-        wanted = str(ligand_ccd).lstrip("+")
-        return any(
-            wanted in {str(code).lstrip("+") for code in (ligand.ccd_ids or ())}
+        wanted = str(ligand_ccd).strip().lstrip("+")
+        has_ccd = any(
+            wanted in {str(code).strip().lstrip("+") for code in (ligand.ccd_ids or ())}
             for ligand in matching_ligands
         )
+        if not has_ccd:
+            if explicitly_selected:
+                raise ValueError(
+                    f"RF3 sample_scoring explicitly selects assembly {state!r}, "
+                    f"which does not contain ligand CCD {wanted!r} on chain {ligand_chain!r}"
+                )
+            return False
     return True
 
 
@@ -1488,7 +1507,7 @@ class RoseTTAFold3Evaluator(Evaluator):
             if ligand_ccd is not None and (not isinstance(ligand_ccd, str) or not ligand_ccd.strip()):
                 raise ValueError("RF3 sample_scoring.ligand_ccd must be a nonempty CCD identifier")
             scoring_samples = scoring.get("sample_count")
-            if scoring_samples is not None and (isinstance(scoring_samples, bool) or int(scoring_samples) < 1):
+            if scoring_samples is not None and (isinstance(scoring_samples, (bool, float)) or int(scoring_samples) < 1):
                 raise ValueError("RF3 sample_scoring.sample_count must be a positive integer")
             configured_samples = _rf3_configured_sample_count(settings)
             if int(5 if scoring_samples is None else scoring_samples) != configured_samples:
@@ -1632,11 +1651,16 @@ class RoseTTAFold3Evaluator(Evaluator):
                 or len(inputs) != 1 or not config.get("sample_scoring")):
             raise ValueError("RF3 initial_sample requires one input, structure_path, request_dir, sample_id and sample_scoring")
         (assembly, fold), = inputs.items()
+        scoring_cfg = config["sample_scoring"]
+        if not _should_apply_sample_scoring(assembly, fold, scoring_cfg):
+            raise ValueError(
+                f"RF3 initial_sample assembly {assembly!r} does not match sample_scoring target filtering"
+            )
         if not fold.user_ccd:
             raise ValueError("RF3 retained initial_sample requires the validated custom CCD")
         sample_id = str(initial["sample_id"])
         match = re.fullmatch(r"seed-([0-9]+)_sample-([0-9]+)", sample_id)
-        if match is None:
+        if match is None or sample_id != f"seed-{int(match[1])}_sample-{int(match[2])}":
             raise ValueError("RF3 initial_sample must identify a native seed-N_sample-I")
         path = Path(initial["structure_path"]).expanduser().resolve(strict=True)
         request_dir = Path(initial["request_dir"]).expanduser().resolve(strict=True)

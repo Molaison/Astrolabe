@@ -482,6 +482,35 @@ class LossEngine:
                 if self.active_loss_terms is not None and alias not in self.active_loss_terms:
                     continue
                 raise
+        for loss_name, spec in (getattr(self, "loss_specs", None) or {}).items():
+            loss_type = spec[0] if isinstance(spec, tuple) and spec else loss_name
+            if loss_needs_sample_evidence({"_type": loss_type}, states):
+                return True
+        if self.active_loss_terms is not None:
+            for loss_name in self.active_loss_terms:
+                if loss_name not in self.defined_losses and loss_needs_sample_evidence({"_type": loss_name}, states):
+                    return True
+        stage_manager = getattr(getattr(self.runtime_context, "components", None), "stage_manager", None)
+        if stage_manager is not None:
+            entrances = [
+                entrance
+                for unit in (getattr(stage_manager, "stage_args", None) or {}).values()
+                for entrance in (getattr(unit, "_entrance", None),)
+                if isinstance(entrance, str) and entrance.strip()
+            ]
+            if entrances:
+                try:
+                    used_expr_terms = self._ordered_expression_terms_for_expressions(entrances)
+                except (ValueError, KeyError):
+                    used_expr_terms = ()
+                entrance_losses = extract_loss_terms(
+                    expressions=[*entrances, *(self.expression_terms[name] for name in used_expr_terms)],
+                    excluded_terms=list(self.expression_terms.keys()),
+                    loss_aliases=set(self.defined_losses) | set(self.expression_terms) | set(self.registry.valid_losses),
+                )
+                for loss_name in entrance_losses:
+                    if loss_name not in self.defined_losses and loss_needs_sample_evidence({"_type": loss_name}, states):
+                        return True
         return False
 
     def setup(

@@ -780,6 +780,71 @@ def mutator_position_selector(alias, kind, options, selectors):
     return None, None
 
 
+BUILTIN_ADAPTER_PROTECTED_CONFIG_KEYS = frozenset({
+    "task_config",
+    "binder_chains",
+    "target_chains",
+    "extra_residue_params",
+    "covalent_ccd",
+    "molfile_to_params",
+})
+
+_VDM_LIGAND_RESOLVABLE_FIELDS = (
+    "interaction_validation",
+    "multi_site",
+    "database_path",
+    "cg_atommap",
+    "repo_path",
+    "compiled_catalog",
+    "unified_catalog",
+    "pl_catalog",
+    "compiled_pl_catalog",
+    "pl_query_groups",
+    "goal_context",
+)
+
+
+def _has_interpolation(value) -> bool:
+    if isinstance(value, str):
+        return "${" in value
+    if isinstance(value, Mapping):
+        return any(_has_interpolation(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_interpolation(v) for v in value)
+    return False
+
+
+def resolve_vdm_ligand_term(term, root_cfg=None):
+    """Resolve OmegaConf interpolations on a vdm_ligand term without touching unrelated keys."""
+    if not isinstance(term, Mapping) or root_cfg is None:
+        return term
+    fields_to_resolve = [
+        field for field in _VDM_LIGAND_RESOLVABLE_FIELDS
+        if field in term and term[field] is not None and _has_interpolation(term[field])
+    ]
+    if not fields_to_resolve:
+        return term
+    from omegaconf import OmegaConf
+    from omegaconf.errors import OmegaConfBaseException
+
+    raw_root = OmegaConf.to_container(root_cfg, resolve=False) if OmegaConf.is_config(root_cfg) else root_cfg
+    if not isinstance(raw_root, Mapping):
+        return term
+    base = OmegaConf.create(raw_root)
+    resolved = dict(term)
+    for field in fields_to_resolve:
+        try:
+            base["_vdm_probe"] = resolved[field]
+            value = base["_vdm_probe"]
+            resolved[field] = OmegaConf.to_container(value, resolve=True) if OmegaConf.is_config(value) else value
+        except OmegaConfBaseException:
+            pass
+        finally:
+            if "_vdm_probe" in base:
+                del base["_vdm_probe"]
+    return resolved
+
+
 def effective_vdm_ligand_interaction_validation(term):
     """Resolve effective interaction_validation matching vdm_design.DesignEngine precedence."""
     if not isinstance(term, Mapping):
@@ -788,6 +853,7 @@ def effective_vdm_ligand_interaction_validation(term):
     if validation is not None:
         return validation
 
+    required_index = bool(os.environ.get("VDM_DESIGN_ASSET_ROOT"))
     database = term.get("database_path")
     atommap = term.get("cg_atommap")
     repo = term.get("repo_path")
@@ -806,10 +872,15 @@ def effective_vdm_ligand_interaction_validation(term):
             if db_path.is_dir() and map_path.is_file():
                 try:
                     from astrolabe.mutators.vdm_ligand_assets import configured_index
-
-                    index, _ = configured_index(term)
-                except (ImportError, OSError, ValueError):
+                except ImportError:
                     index = None
+                else:
+                    try:
+                        index, _ = configured_index(term)
+                    except (OSError, ValueError) as exc:
+                        if required_index:
+                            raise ValueError(f"VDM_DESIGN_ASSET_ROOT: {exc}") from exc
+                        index = None
                 if isinstance(index, Mapping) and index.get("interaction_validation") is not None:
                     return index["interaction_validation"]
 

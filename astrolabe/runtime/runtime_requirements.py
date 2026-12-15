@@ -367,13 +367,16 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             "astrolabe/mutators/rfd4_reconstruction.py",
         }
     if any(t.lower() == "vdm_ligand" for t in mutator_types_used):
-        from astrolabe.config.mutator_config import vdm_ligand_uses_builtin_native_adapter
+        from astrolabe.config.mutator_config import (
+            resolve_vdm_ligand_term,
+            vdm_ligand_uses_builtin_native_adapter,
+        )
 
         req_repo_files.add("astrolabe/mutators/vdm_ligand.py")
         req_imports.add("vdm_design")
         if any(
             str(term.get("_type") or "").strip().lower() == "vdm_ligand"
-            and vdm_ligand_uses_builtin_native_adapter(term)
+            and vdm_ligand_uses_builtin_native_adapter(resolve_vdm_ligand_term(term, task_cfg))
             for term in mutator_terms_used.values()
         ):
             req_imports.add("pyrosetta")

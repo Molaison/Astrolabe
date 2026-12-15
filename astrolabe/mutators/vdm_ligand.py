@@ -13,7 +13,10 @@ import vdm_design
 from vdm_design import DesignEngine, DesignRequest
 from vdm_design.engine import _LigandPool, _read_parent_model
 
-from astrolabe.config.mutator_config import effective_vdm_ligand_interaction_validation
+from astrolabe.config.mutator_config import (
+    BUILTIN_ADAPTER_PROTECTED_CONFIG_KEYS,
+    effective_vdm_ligand_interaction_validation,
+)
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.design.proposal_rejection import CANDIDATES_EXHAUSTED, ProposalInfeasible
@@ -30,16 +33,6 @@ from astrolabe.mutators.vdm_native_validation import NativeValidationAdapter
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 logger = logging.getLogger(__name__)
-
-
-_ADAPTER_OWNED_CONFIG_KEYS = frozenset({
-    "task_config",
-    "binder_chains",
-    "target_chains",
-    "extra_residue_params",
-    "covalent_ccd",
-    "molfile_to_params",
-})
 
 
 class VdmLigandMutator(DesignEngine, Mutator):
@@ -95,7 +88,7 @@ class VdmLigandMutator(DesignEngine, Mutator):
                 user_config = requested_validation["config"]
                 if not isinstance(user_config, Mapping):
                     raise ValueError("Invalid interaction_validation env or config")
-                forbidden = sorted(_ADAPTER_OWNED_CONFIG_KEYS.intersection(user_config))
+                forbidden = sorted(BUILTIN_ADAPTER_PROTECTED_CONFIG_KEYS.intersection(user_config))
                 if forbidden:
                     raise ValueError(
                         "vdm_ligand builtin external validation manages task-derived chemistry "

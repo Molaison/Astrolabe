@@ -848,44 +848,36 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             choice('mode', modes, fallback_mode)
         elif normalized_kind == 'vdm_ligand':
             asset('python_bin', required=True, executable=True, path_only=True)
-            bundled_sampler = None
-            spec = importlib.util.find_spec('vdm_design')
-            if spec is not None and spec.submodule_search_locations:
-                for location in spec.submodule_search_locations:
-                    candidate = Path(location) / 'vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py'
-                    if candidate.is_file():
-                        bundled_sampler = candidate
-                        break
-            if bundled_sampler is not None:
-                raw_repo = value('repo_path')
-                if raw_repo in _MISSING:
-                    fail('repo_path', 'is required')
-                    repo = None
-                elif not isinstance(raw_repo, (str, os.PathLike)):
-                    fail('repo_path', 'must be a path')
-                    repo = None
-                else:
-                    repo_text = os.fspath(raw_repo)
-                    if not isinstance(repo_text, str) or not repo_text.strip():
-                        fail('repo_path', 'is required')
-                        repo = None
-                    else:
-                        repo = Path(repo_text).expanduser()
+            raw_repo = value('repo_path')
+            if raw_repo in _MISSING:
+                fail('repo_path', 'is required')
+            elif not isinstance(raw_repo, (str, os.PathLike)):
+                fail('repo_path', 'must be a path')
             else:
-                repo = asset('repo_path', required=True, kind='dir')
+                repo_text = os.fspath(raw_repo)
+                if not isinstance(repo_text, str) or not repo_text.strip():
+                    fail('repo_path', 'is required')
+                elif not allow_unresolved and '${' in repo_text:
+                    fail('repo_path', f'contains unresolved interpolation: {repo_text}')
             asset('database_path', required=True, kind='dir')
             atommap = asset('cg_atommap', required=True)
             if atommap is not None and '${' not in str(atommap) and atommap.suffix.lower() != '.json':
                 fail('cg_atommap', 'expected the vdM Designer JSON atom map')
             if check_paths:
-                sampler = bundled_sampler
-                if sampler is None and repo is not None and '${' not in str(repo):
-                    sampler = repo / 'vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py'
-                if sampler is not None or (repo is not None and '${' not in str(repo)):
-                    if sampler is None or not sampler.is_file():
-                        fail('repo_path', 'missing vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py')
-                    elif value('multi_site') is True and '--defer_clashes' not in sampler.read_text():
-                        fail('repo_path', 'multi_site requires Designer with deferred sidechain clash screening')
+                bundled_sampler = None
+                spec = importlib.util.find_spec('vdm_design')
+                if spec is None:
+                    fail('vdm_design', 'vdm_design package is required for vdm_ligand mutator')
+                else:
+                    for location in (spec.submodule_search_locations or ()):
+                        candidate = Path(location) / 'vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py'
+                        if candidate.is_file():
+                            bundled_sampler = candidate
+                            break
+                    if bundled_sampler is None:
+                        fail('vdm_design', 'vdm_design package is missing vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py')
+                    elif value('multi_site') is True and '--defer_clashes' not in bundled_sampler.read_text(encoding='utf-8'):
+                        fail('vdm_design', 'multi_site requires vdm_design with deferred sidechain clash screening')
             multi_site = value('multi_site')
             unified = asset('unified_catalog', kind='dir') if value('unified_catalog') not in _MISSING else None
             if check_paths and unified is not None and '${' not in str(unified) and unified.is_dir():
@@ -902,11 +894,31 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                             fail('unified_catalog', 'manifest.json must declare format vdm-unified-catalog-v1')
                         else:
                             files = manifest.get('files')
-                            if isinstance(files, list):
+                            if not isinstance(files, list) or not files:
+                                fail('unified_catalog', 'manifest.json must declare a nonempty files list')
+                            else:
                                 for entry in files:
-                                    rel = entry.get('file') if isinstance(entry, Mapping) else entry
-                                    if isinstance(rel, str) and rel and not (unified / rel).is_file():
+                                    if not isinstance(entry, Mapping):
+                                        fail('unified_catalog', 'manifest.json files entries must be objects')
+                                        continue
+                                    rel = entry.get('file')
+                                    if not isinstance(rel, str) or not rel.strip():
+                                        fail('unified_catalog', 'manifest.json files entry is missing a valid file path')
+                                        continue
+                                    target = unified / rel
+                                    if not target.is_file():
                                         fail('unified_catalog', f'missing catalog file {rel} in {unified}')
+                                        continue
+                                    if 'bytes' in entry:
+                                        expected_bytes = entry['bytes']
+                                        if (
+                                            isinstance(expected_bytes, bool)
+                                            or not isinstance(expected_bytes, int)
+                                            or expected_bytes < 0
+                                        ):
+                                            fail('unified_catalog', f'invalid byte size for catalog file {rel} in manifest.json')
+                                        elif target.stat().st_size != expected_bytes:
+                                            fail('unified_catalog', f'catalog file size mismatch for {rel} in {unified}')
             if unified is not None and multi_site is False:
                 fail('unified_catalog', 'unified_catalog requires multi_site=true')
             compiled = asset('compiled_catalog', kind='dir') if value('compiled_catalog') not in _MISSING else None
@@ -938,18 +950,29 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                     except (OSError, ValueError) as exc:
                         fail('goal_context', f'invalid JSON: {exc}')
                     else:
-                        if isinstance(goals, Mapping):
+                        if not isinstance(goals, Mapping) or goals.get('schema') != 'astrolabe.vdm_goal_context.v1':
+                            fail('goal_context', 'must be an astrolabe.vdm_goal_context.v1 JSON object')
+                        else:
                             conformer_ref = goals.get('conformer_catalog')
-                            if isinstance(conformer_ref, Mapping) and isinstance(conformer_ref.get('path'), str):
+                            if (
+                                not isinstance(conformer_ref, Mapping)
+                                or not isinstance(conformer_ref.get('path'), str)
+                                or not conformer_ref['path'].strip()
+                            ):
+                                fail('goal_context', 'missing valid conformer_catalog.path')
+                            else:
                                 conformer_manifest = Path(conformer_ref['path']).expanduser() / 'conformers.json'
                                 if not conformer_manifest.is_file():
                                     fail('goal_context', f'missing conformers.json: {conformer_manifest}')
             if pl is not None and pl_query_groups is None and (unified is None or goal_context is None):
                 fail('pl_catalog', 'pl_catalog requires pl_query_groups')
+            from astrolabe.config.mutator_config import (
+                BUILTIN_ADAPTER_PROTECTED_CONFIG_KEYS,
+                effective_vdm_ligand_interaction_validation,
+            )
+
             iv = cfg.get('interaction_validation')
             if iv is None:
-                from astrolabe.config.mutator_config import effective_vdm_ligand_interaction_validation
-
                 try:
                     iv = effective_vdm_ligand_interaction_validation(cfg)
                 except ValueError as exc:
@@ -964,18 +987,47 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                         fail('interaction_validation', 'mode must be fast_physical or external')
                     elif mode is None and 'command' not in iv:
                         fail('interaction_validation', 'requires mode or nonempty command')
-                    if mode == 'fast_physical' and iv.get('command') is not None:
-                        fail('interaction_validation', 'fast_physical does not accept command')
-                    elif 'command' in iv:
-                        cmd = iv.get('command')
-                        if cmd is not None or mode is None:
-                            if not (allow_unresolved and isinstance(cmd, str) and '${' in cmd):
-                                if (
-                                    not isinstance(cmd, (list, tuple))
-                                    or not cmd
-                                    or any(not isinstance(arg, str) or not arg.strip() for arg in cmd)
+                    if mode == 'fast_physical':
+                        if 'command' in iv:
+                            fail('interaction_validation', 'fast_physical does not accept command')
+                        unknown = set(iv) - {'mode', 'config'}
+                        if unknown:
+                            fail('interaction_validation', f'unknown fast_physical fields: {sorted(unknown, key=str)}')
+                    elif mode in {'external', None}:
+                        unknown = set(iv) - {'mode', 'command', 'env', 'config', 'timeout_seconds'}
+                        if unknown:
+                            fail('interaction_validation', f'unknown external fields: {sorted(unknown, key=str)}')
+                        if 'command' in iv:
+                            cmd = iv.get('command')
+                            if cmd is not None or mode is None:
+                                if not (allow_unresolved and isinstance(cmd, str) and '${' in cmd):
+                                    if (
+                                        not isinstance(cmd, (list, tuple))
+                                        or not cmd
+                                        or any(not isinstance(arg, str) or not arg.strip() for arg in cmd)
+                                    ):
+                                        fail('interaction_validation.command', 'requires a nonempty list of nonempty strings')
+                        if mode == 'external' and iv.get('command') is None:
+                            iv_env = iv.get('env')
+                            if iv_env is not None and not (allow_unresolved and isinstance(iv_env, str) and '${' in iv_env):
+                                if not isinstance(iv_env, Mapping) or any(
+                                    not isinstance(k, str) or not isinstance(v, str) for k, v in iv_env.items()
                                 ):
-                                    fail('interaction_validation.command', 'requires a nonempty list of nonempty strings')
+                                    fail('interaction_validation.env', 'must map string names to string values')
+                            iv_config = iv.get('config')
+                            if iv_config is not None and not (
+                                allow_unresolved and isinstance(iv_config, str) and '${' in iv_config
+                            ):
+                                if not isinstance(iv_config, Mapping):
+                                    fail('interaction_validation.config', 'must be a configuration mapping')
+                                else:
+                                    forbidden = sorted(BUILTIN_ADAPTER_PROTECTED_CONFIG_KEYS.intersection(iv_config))
+                                    if forbidden:
+                                        fail(
+                                            'interaction_validation.config',
+                                            'builtin external validation manages task-derived chemistry '
+                                            f'config keys and forbids overriding: {forbidden}',
+                                        )
         elif normalized_kind == 'vdm_pair':
             asset('library_path', required=True)
             if value('site_map') not in _MISSING:
