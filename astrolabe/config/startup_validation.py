@@ -752,7 +752,17 @@ def validate_startup_config(
                 "loss": resolved_loss,
             })
             for name in sorted(implicit_losses):
-                if loss_needs_sample_evidence({"_type": name}, states):
+                metadata = source_losses.get(name)
+                if losses_module is not None and name in losses_module.loss_registry.valid_losses:
+                    metadata = losses_module.loss_registry.get_metadata(name)
+                if metadata is None or metadata.required_params:
+                    continue
+                try:
+                    needs_sample = loss_needs_sample_evidence({"_type": name}, states)
+                except ValueError:
+                    # Invalid bare loss usage gets its own StartupValidationError below.
+                    continue
+                if needs_sample:
                     errors.append(f"stages: explicit_core does not support live sample-level Loss {name!r}")
     all_losses = not bool(stages)
     for stage in stages.values():

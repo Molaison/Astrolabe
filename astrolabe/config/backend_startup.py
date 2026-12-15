@@ -878,49 +878,55 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                         fail('vdm_design', 'vdm_design package is missing vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py')
                     elif value('multi_site') is True and '--defer_clashes' not in bundled_sampler.read_text(encoding='utf-8'):
                         fail('vdm_design', 'multi_site requires vdm_design with deferred sidechain clash screening')
+            def _validate_unified_catalog_dir(unified_dir, field_name):
+                if not unified_dir.is_dir():
+                    fail(field_name, f'missing directory: {unified_dir}')
+                    return
+                manifest_path = unified_dir / 'manifest.json'
+                if not manifest_path.is_file():
+                    fail(field_name, f'missing manifest.json in {unified_dir}')
+                    return
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+                except (OSError, ValueError) as exc:
+                    fail(field_name, f'invalid manifest.json: {exc}')
+                    return
+                if not isinstance(manifest, Mapping) or manifest.get('format') != 'vdm-unified-catalog-v1':
+                    fail(field_name, 'manifest.json must declare format vdm-unified-catalog-v1')
+                    return
+                files = manifest.get('files')
+                if not isinstance(files, list) or not files:
+                    fail(field_name, 'manifest.json must declare a nonempty files list')
+                    return
+                for entry in files:
+                    if not isinstance(entry, Mapping):
+                        fail(field_name, 'manifest.json files entries must be objects')
+                        continue
+                    rel = entry.get('file')
+                    if not isinstance(rel, str) or not rel.strip():
+                        fail(field_name, 'manifest.json files entry is missing a valid file path')
+                        continue
+                    target = unified_dir / rel
+                    if not target.is_file():
+                        fail(field_name, f'missing catalog file {rel} in {unified_dir}')
+                        continue
+                    if 'bytes' not in entry:
+                        fail(field_name, f'missing byte size for catalog file {rel} in manifest.json')
+                        continue
+                    expected_bytes = entry['bytes']
+                    if (
+                        isinstance(expected_bytes, bool)
+                        or not isinstance(expected_bytes, int)
+                        or expected_bytes < 0
+                    ):
+                        fail(field_name, f'invalid byte size for catalog file {rel} in manifest.json')
+                    elif target.stat().st_size != expected_bytes:
+                        fail(field_name, f'catalog file size mismatch for {rel} in {unified_dir}')
+
             multi_site = value('multi_site')
             unified = asset('unified_catalog', kind='dir') if value('unified_catalog') not in _MISSING else None
             if check_paths and unified is not None and '${' not in str(unified) and unified.is_dir():
-                manifest_path = unified / 'manifest.json'
-                if not manifest_path.is_file():
-                    fail('unified_catalog', f'missing manifest.json in {unified}')
-                else:
-                    try:
-                        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-                    except (OSError, ValueError) as exc:
-                        fail('unified_catalog', f'invalid manifest.json: {exc}')
-                    else:
-                        if not isinstance(manifest, Mapping) or manifest.get('format') != 'vdm-unified-catalog-v1':
-                            fail('unified_catalog', 'manifest.json must declare format vdm-unified-catalog-v1')
-                        else:
-                            files = manifest.get('files')
-                            if not isinstance(files, list) or not files:
-                                fail('unified_catalog', 'manifest.json must declare a nonempty files list')
-                            else:
-                                for entry in files:
-                                    if not isinstance(entry, Mapping):
-                                        fail('unified_catalog', 'manifest.json files entries must be objects')
-                                        continue
-                                    rel = entry.get('file')
-                                    if not isinstance(rel, str) or not rel.strip():
-                                        fail('unified_catalog', 'manifest.json files entry is missing a valid file path')
-                                        continue
-                                    target = unified / rel
-                                    if not target.is_file():
-                                        fail('unified_catalog', f'missing catalog file {rel} in {unified}')
-                                        continue
-                                    if 'bytes' not in entry:
-                                        fail('unified_catalog', f'missing byte size for catalog file {rel} in manifest.json')
-                                        continue
-                                    expected_bytes = entry['bytes']
-                                    if (
-                                        isinstance(expected_bytes, bool)
-                                        or not isinstance(expected_bytes, int)
-                                        or expected_bytes < 0
-                                    ):
-                                        fail('unified_catalog', f'invalid byte size for catalog file {rel} in manifest.json')
-                                    elif target.stat().st_size != expected_bytes:
-                                        fail('unified_catalog', f'catalog file size mismatch for {rel} in {unified}')
+                _validate_unified_catalog_dir(unified, 'unified_catalog')
             if unified is not None and multi_site is False:
                 fail('unified_catalog', 'unified_catalog requires multi_site=true')
             compiled = asset('compiled_catalog', kind='dir') if value('compiled_catalog') not in _MISSING else None
@@ -974,13 +980,15 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             )
 
             iv = cfg.get('interaction_validation')
+            index_failed = False
             if iv is None:
                 try:
                     iv = effective_vdm_ligand_interaction_validation(cfg)
                 except ValueError as exc:
                     fail('interaction_validation', str(exc))
                     iv = None
-            elif check_paths and os.environ.get('VDM_DESIGN_ASSET_ROOT') and bundled_sampler is not None:
+                    index_failed = 'VDM_DESIGN_ASSET_ROOT' in str(exc)
+            if check_paths and bundled_sampler is not None and not index_failed:
                 db_val, map_val, repo_val = cfg.get('database_path'), cfg.get('cg_atommap'), cfg.get('repo_path')
                 if (
                     isinstance(db_val, (str, os.PathLike))
@@ -1000,9 +1008,16 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                             configured_index = None
                         if configured_index is not None:
                             try:
-                                configured_index(cfg)
+                                selected_index, _ = configured_index(cfg)
                             except (OSError, ValueError) as exc:
-                                fail('VDM_DESIGN_ASSET_ROOT', str(exc))
+                                if os.environ.get('VDM_DESIGN_ASSET_ROOT'):
+                                    fail('VDM_DESIGN_ASSET_ROOT', str(exc))
+                                selected_index = None
+                            if isinstance(selected_index, Mapping) and selected_index.get('unified_catalog'):
+                                _validate_unified_catalog_dir(
+                                    Path(selected_index['unified_catalog']),
+                                    'unified_catalog',
+                                )
             if iv is not None and not (allow_unresolved and isinstance(iv, str) and '${' in iv):
                 if not isinstance(iv, Mapping):
                     fail('interaction_validation', 'expected a configuration mapping')

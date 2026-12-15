@@ -1181,3 +1181,53 @@ def test_initial_sample_accepts_legacy_scoring_target_without_optional_filter_ke
         assert runner.calls == 0
 
 
+def test_explicit_core_interpolated_bare_interchain_pae_raises_startup_validation_error():
+    from omegaconf import OmegaConf
+    from astrolabe.config.startup_validation import StartupValidationError, validate_startup_config
+
+    cfg = OmegaConf.create({
+        "task_name": "explicit_core_interp_bare_ipae",
+        "steps": 1,
+        "repeats": 1,
+        "seed": 17,
+        "seqs": {"A": "ACDEFGHIKLMNPQRSTVWY"},
+        "types": {"A": "protein"},
+        "homologies": {},
+        "skip_complex_poses": True,
+        "score_expr": "interchain_pae",
+        "explicit_core": {
+            "schema": "astrolabe.af3-explicit-core/v1",
+            "rng_seeds": [17],
+            "conditions": [],
+        },
+        "evaluator": {
+            "evaluator_terms": {
+                "Alphafold3": {
+                    "_type": "Alphafold3",
+                    "execution_mode": "daemon",
+                    "model_dir": "/models/alphafold3",
+                    "num_seeds": 1,
+                    "num_samples": 1,
+                    "num_recycles": 1,
+                    "flash_attention_implementation": "triton",
+                    "buckets": [256],
+                    "bucket_pad_tolerance": 256,
+                    "run_data_pipeline": False,
+                    "run_inference": True,
+                    "save_all_samples": True,
+                },
+            },
+        },
+        "mutator": {"mutator_terms": {"MCMC": {"_type": "MCMC"}}},
+        "stages": {
+            "default": {
+                "evaluator": "Alphafold3",
+                "oligo": ["A"],
+                "mutators": ["MCMC"],
+                "mutation_num": 0,
+                "weighted_score_expression": "${score_expr}",
+            },
+        },
+    })
+    with pytest.raises(StartupValidationError, match="interchain_pae"):
+        validate_startup_config(cfg, check_dependencies=False, resolve_environment=False)

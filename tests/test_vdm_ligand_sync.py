@@ -676,3 +676,69 @@ def test_task_requirements_resolves_interpolated_interaction_validation_and_prop
     }
     assert effective_vdm_ligand_interaction_validation(placeholder_term) == {"mode": "fast_physical", "config": {}}
 
+
+def test_backend_startup_validates_index_selected_unified_catalog_manifest(tmp_path, monkeypatch):
+    assets = _make_vdm_assets(tmp_path / "idx_unified", with_sampler=False, with_manifest=True)
+    asset_root = tmp_path / "asset_root"
+    asset_root.mkdir()
+    compiled = tmp_path / "compiled_catalog"
+    compiled.mkdir()
+    (compiled / "catalog.json").write_text("{}")
+    pl = tmp_path / "pl_catalog"
+    pl.mkdir()
+    (pl / "build.json").write_text("{}")
+    compiled_pl = tmp_path / "compiled_pl_catalog"
+    compiled_pl.mkdir()
+    (compiled_pl / "catalog.json").write_text("{}")
+    roles = tmp_path / "protein_roles.json"
+    roles.write_text("{}")
+    conformers = tmp_path / "conformers"
+    conformers.mkdir()
+    (conformers / "conformers.json").write_text("{}")
+
+    atommap_sha = hashlib.sha256(Path(assets["cg_atommap"]).read_bytes()).hexdigest()
+    (asset_root / f"{atommap_sha}.json").write_text(json.dumps({
+        "schema": "astrolabe.vdm_ligand_index.v1",
+        "database_path": assets["database_path"],
+        "repo_path": assets["repo_path"],
+        "compiled_catalog": str(compiled),
+        "pl_catalog": str(pl),
+        "compiled_pl_catalog": str(compiled_pl),
+        "pl_query_groups": assets["pl_query_groups"],
+        "protein_roles": str(roles),
+        "conformers": str(conformers),
+        "unified_catalog": assets["unified_catalog"],
+    }))
+    monkeypatch.setenv("VDM_DESIGN_ASSET_ROOT", str(asset_root))
+
+    eligible_term = {
+        "_type": "vdm_ligand",
+        "python_bin": assets["python_bin"],
+        "repo_path": assets["repo_path"],
+        "database_path": assets["database_path"],
+        "cg_atommap": assets["cg_atommap"],
+    }
+    assert validate_backend_settings(
+        "mutator", "vdm_ligand", eligible_term, path="mutator.vdm", check_paths=True
+    ) == []
+    assert validate_backend_settings(
+        "mutator",
+        "vdm_ligand",
+        {**eligible_term, "interaction_validation": {"mode": "fast_physical"}},
+        path="mutator.vdm",
+        check_paths=True,
+    ) == []
+
+    # Omitting "bytes" from the index-selected unified_catalog/manifest.json must fail check_paths=True.
+    manifest_path = Path(assets["unified_catalog"]) / "manifest.json"
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_data["files"][0].pop("bytes")
+    manifest_path.write_text(json.dumps(manifest_data), encoding="utf-8")
+    for term_variant in (
+        eligible_term,
+        {**eligible_term, "interaction_validation": {"mode": "fast_physical"}},
+    ):
+        errors = validate_backend_settings(
+            "mutator", "vdm_ligand", term_variant, path="mutator.vdm", check_paths=True
+        )
+        assert any("unified_catalog" in e and "byte size" in e for e in errors), f"expected byte size error, got {errors!r}"
