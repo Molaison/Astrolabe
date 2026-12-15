@@ -913,25 +913,59 @@ def ligand_sample_weighted_score(eval_result):
                         and record.metric.name in {VALID_METRIC, WEIGHTED_METRIC}):
                     records_by_sample.setdefault(record.sample, []).append(record)
         values = []
+        assembly_identity = None
+        seen_samples = set()
         for sample in prediction.samples:
+            if sample.key in seen_samples:
+                raise ValueError(f"Duplicate RF3 ligand sample {sample.key} for {assembly}")
+            seen_samples.add(sample.key)
             if bound_scores:
+                if sample.structure is None:
+                    raise ValueError(
+                        f"RF3 ligand score requires bound sample coordinates for {assembly}/{sample.key}"
+                    )
                 records = tuple(records_by_sample.get(sample.key, ()))
-                if len({(record.producer, record.candidate_id, record.proposal_id)
-                        for record in records}) > 1:
+                identities = {
+                    (record.producer_kind, record.producer, record.candidate_id, record.proposal_id)
+                    for record in records
+                }
+                if len(identities) > 1:
                     raise ValueError(f"Ambiguous RF3 ligand sample producer or candidate for {assembly}/{sample.key}")
-                if sample.structure is not None:
-                    sample_path = Path(sample.structure).resolve()
-                    for record in records:
-                        artifact = record.artifact
-                        if (artifact is None or artifact.assembly != assembly or artifact.sample != sample.key
-                                or artifact.path.resolve() != sample_path):
-                            raise ValueError(
-                                f"RF3 ligand score is not bound to original sample coordinates for {assembly}/{sample.key}"
-                            )
-                metrics = {record.metric.name: record.metric for record in records if record.status == "present"}
+                if identities:
+                    sample_identity = next(iter(identities))
+                    if assembly_identity is None:
+                        assembly_identity = sample_identity
+                    elif sample_identity != assembly_identity:
+                        raise ValueError(
+                            f"Mixed RF3 ligand sample producer or candidate across samples for {assembly}"
+                        )
+                sample_path = Path(sample.structure).resolve()
+                seen_records = {}
+                for record in records:
+                    artifact = record.artifact
+                    if (artifact is None or artifact.assembly != assembly or artifact.sample != sample.key
+                            or artifact.path.resolve() != sample_path):
+                        raise ValueError(
+                            f"RF3 ligand score is not bound to original sample coordinates for {assembly}/{sample.key}"
+                        )
+                    name = record.metric.name
+                    if name in seen_records:
+                        raise ValueError(
+                            f"Duplicate RF3 ligand observation {name!r} for {assembly}/{sample.key}"
+                        )
+                    seen_records[name] = record
+                metrics = {
+                    name: record.metric for name, record in seen_records.items() if record.status == "present"
+                }
             else:
-                metrics = {metric.name: metric for metric in sample.metrics
-                           if metric.name in {VALID_METRIC, WEIGHTED_METRIC}}
+                metrics = {}
+                for metric in sample.metrics:
+                    if metric.name in {VALID_METRIC, WEIGHTED_METRIC}:
+                        if metric.name in metrics:
+                            raise ValueError(
+                                f"Duplicate RF3 ligand metric {metric.name!r} for {assembly}/{sample.key}"
+                            )
+                        metrics[metric.name] = metric
             valid = metrics.get(VALID_METRIC)
             if valid is None or valid.definition != DEFINITION or valid.unit != "boolean" or valid.axes:
                 raise ValueError(f"Missing qualified RF3 ligand validity for {assembly}/{sample.key}")

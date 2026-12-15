@@ -7,10 +7,13 @@ import os
 from pathlib import Path
 import uuid
 
+import astrolabe
 import numpy as np
+import vdm_design
 from vdm_design import DesignEngine, DesignRequest
 from vdm_design.engine import _LigandPool, _read_parent_model
 
+from astrolabe.config.mutator_config import effective_vdm_ligand_interaction_validation
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.design.proposal_rejection import CANDIDATES_EXHAUSTED, ProposalInfeasible
@@ -29,6 +32,16 @@ from astrolabe.utils.mmcif_ids import int_id_to_str_id
 logger = logging.getLogger(__name__)
 
 
+_ADAPTER_OWNED_CONFIG_KEYS = frozenset({
+    "task_config",
+    "binder_chains",
+    "target_chains",
+    "extra_residue_params",
+    "covalent_ccd",
+    "molfile_to_params",
+})
+
+
 class VdmLigandMutator(DesignEngine, Mutator):
     """Propose ligand-anchored vdM substitutions within the native stage budget."""
 
@@ -42,7 +55,9 @@ class VdmLigandMutator(DesignEngine, Mutator):
     def __init__(self, *, position_selector=None, multi_site=True, **options):
         self.position_selector = position_selector
         adapter = None
-        requested_validation = options.get("interaction_validation")
+        requested_validation = effective_vdm_ligand_interaction_validation(
+            {"multi_site": multi_site, **options}
+        )
         if (
             isinstance(requested_validation, Mapping)
             and str(requested_validation.get("mode") or "").strip().lower() == "external"
@@ -57,13 +72,36 @@ class VdmLigandMutator(DesignEngine, Mutator):
             adapter = NativeValidationAdapter(Path(output_dir).resolve() / "native-validation")
             merged = dict(adapter.settings)
             if requested_validation.get("env") is not None:
-                if not isinstance(requested_validation["env"], Mapping):
+                user_env = requested_validation["env"]
+                if not isinstance(user_env, Mapping) or any(
+                    not isinstance(k, str) or not isinstance(v, str) for k, v in user_env.items()
+                ):
                     raise ValueError("Invalid interaction_validation env or config")
-                merged["env"] = {**merged["env"], **dict(requested_validation["env"])}
+                merged_env = {**merged["env"], **dict(user_env)}
+                if "PYTHONPATH" in user_env:
+                    required_roots = [
+                        str(Path(astrolabe.__file__).resolve().parent.parent),
+                        str(Path(vdm_design.__file__).resolve().parent.parent),
+                    ]
+                    base_entries = [
+                        entry for entry in str(merged["env"].get("PYTHONPATH") or "").split(os.pathsep) if entry
+                    ]
+                    user_entries = [entry for entry in user_env["PYTHONPATH"].split(os.pathsep) if entry]
+                    merged_env["PYTHONPATH"] = os.pathsep.join(
+                        dict.fromkeys([*required_roots, *user_entries, *base_entries])
+                    )
+                merged["env"] = merged_env
             if requested_validation.get("config") is not None:
-                if not isinstance(requested_validation["config"], Mapping):
+                user_config = requested_validation["config"]
+                if not isinstance(user_config, Mapping):
                     raise ValueError("Invalid interaction_validation env or config")
-                merged["config"] = {**merged["config"], **dict(requested_validation["config"])}
+                forbidden = sorted(_ADAPTER_OWNED_CONFIG_KEYS.intersection(user_config))
+                if forbidden:
+                    raise ValueError(
+                        "vdm_ligand builtin external validation manages task-derived chemistry "
+                        f"config keys and forbids overriding: {forbidden}"
+                    )
+                merged["config"] = {**merged["config"], **dict(user_config)}
             if requested_validation.get("timeout_seconds") is not None:
                 merged["timeout_seconds"] = requested_validation["timeout_seconds"]
             options = {**options, "interaction_validation": merged}

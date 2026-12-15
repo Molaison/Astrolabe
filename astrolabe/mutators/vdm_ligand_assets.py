@@ -18,8 +18,11 @@ def installed_index(database, atom_map, designer):
 def configured_index(term):
     if not eligible_installation(term.get("multi_site", True), **{key: term.get(key) for key in CATALOG_OPTIONS}):
         return None, None
-    return installed_index(*(Path(term[key]).expanduser().resolve(strict=True)
-                             for key in ("database_path", "cg_atommap", "repo_path")))
+    return installed_index(
+        Path(term["database_path"]).expanduser().resolve(strict=True),
+        Path(term["cg_atommap"]).expanduser().resolve(strict=True),
+        Path(term["repo_path"]).expanduser().resolve(strict=False),
+    )
 
 
 _TERM_CATALOG_RECEIPTS = {

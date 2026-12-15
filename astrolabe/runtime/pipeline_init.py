@@ -1096,14 +1096,14 @@ def calculate_token_numbers(inputs: Dict[str, "Input"]) -> Dict[str, int]:
 
 
 def _needs_molfile_to_params(args, *, runtime_context=None) -> bool:
-    from astrolabe.config.mutator_config import vdm_ligand_uses_external_validation
+    from astrolabe.config.mutator_config import vdm_ligand_uses_builtin_native_adapter
 
     mutators = getattr(args, "mutator", {}) or {}
     terms = mutators.get("mutator_terms", {}) or {}
     enabled = mutators.get("enabled_aliases")
     native_vdm = any(
         str(term.get("_type", "")).lower() == "vdm_ligand"
-        and vdm_ligand_uses_external_validation(term)
+        and vdm_ligand_uses_builtin_native_adapter(term)
         for alias, term in terms.items()
         if term is not None and (enabled is None or alias in enabled)
     )

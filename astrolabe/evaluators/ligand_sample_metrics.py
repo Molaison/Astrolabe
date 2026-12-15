@@ -5,7 +5,10 @@ current SamplePrediction contract; missing observations never become zero.
 """
 
 from dataclasses import replace
+import hashlib
 import json
+from pathlib import Path
+import re
 
 import numpy as np
 
@@ -30,40 +33,39 @@ def _metric(sample, name, rank, unit):
     return rows[0]
 
 
-def ligand_sample_metrics(sample, *, config):
-    """Score one actual sample without changing the historical objective."""
+_SAMPLE_ID_RE = re.compile(r"seed-([0-9]+)_sample-([0-9]+)")
+
+
+def scoring_target_identity(config):
+    """Canonical fingerprint of the reference target, chains, mappings, and regions."""
+    ref_path = Path(config["reference_structure_path"]).expanduser().resolve(strict=True)
+    regions = {
+        str(label): [int(pos) for pos in positions]
+        for label, positions in sorted((config.get("reference_regions") or {}).items())
+    }
+    mappings = [
+        {str(k): str(v) for k, v in sorted(mapping.items())}
+        for mapping in config["atom_mappings"]
+    ]
+    return {
+        "protein_chain": str(config.get("protein_chain", "A")),
+        "ligand_chain": str(config.get("ligand_chain", "B")),
+        "reference_protein_chain": str(config.get("reference_protein_chain", "A")),
+        "reference_ligand_chain": str(config.get("reference_ligand_chain", "B")),
+        "reference_structure_sha256": hashlib.sha256(ref_path.read_bytes()).hexdigest(),
+        "atom_mappings": mappings,
+        "reference_regions": regions,
+    }
+
+
+def ligand_sample_geometry_metrics(structure_path, *, config):
+    """Compute reference-aligned backbone and ligand pose RMSDs for one sample structure."""
     protein = str(config.get("protein_chain", "A"))
     ligand = str(config.get("ligand_chain", "B"))
     reference_protein = str(config.get("reference_protein_chain", "A"))
     reference_ligand = str(config.get("reference_ligand_chain", "B"))
-    plddt = _metric(sample, "atom_plddt", 1, "fraction")
-    pae = _metric(sample, "pae", 2, "angstrom")
-    frames = _metric(sample, "reference_frame_mask", 1, "boolean")
-    atom_labels = plddt.axes[0].labels
-    token_labels = pae.axes[0].labels
-    if (not atom_labels or not token_labels or pae.axes[1] != pae.axes[0]
-            or frames.axes[0] != pae.axes[0]):
-        raise ValueError("RF3 ligand scoring needs matching native atom/token identities and frame axes")
-    atom_values = np.asarray(plddt.values, dtype=float)
-    matrix = np.asarray(pae.values, dtype=float)
-    frame_mask = np.asarray(frames.values)
-    if (atom_values.shape != (len(atom_labels),) or not np.isfinite(atom_values).all()
-            or np.any((atom_values < 0) | (atom_values > 1))
-            or matrix.shape != (len(token_labels), len(token_labels)) or not np.isfinite(matrix).all()
-            or frame_mask.dtype.kind != "b" or frame_mask.shape != (len(token_labels),)):
-        raise ValueError("RF3 ligand scoring requires finite native confidence with valid units and shapes")
-    ligand_indices = [i for i, label in enumerate(atom_labels) if label.chain_id == ligand]
-    a = np.asarray([i for i, label in enumerate(token_labels) if label.chain_id == protein], dtype=int)
-    b = np.asarray([i for i, label in enumerate(token_labels) if label.chain_id == ligand], dtype=int)
-    a_rows, b_rows = a[frame_mask[a]], b[frame_mask[b]]
-    if not ligand_indices or not a_rows.size or not b_rows.size:
-        raise ValueError("Each selected RF3 chain needs native tokens and a valid alignment frame")
-    interface = min(
-        _ipsae_directional(matrix, chain_a_idx=a_rows, chain_b_idx=b, pae_cutoff=10.),
-        _ipsae_directional(matrix, chain_a_idx=b_rows, chain_b_idx=a, pae_cutoff=10.),
-    )
     reference_model = _structure_model_from_file(config["reference_structure_path"])
-    current_model = _structure_model_from_file(sample.structure)
+    current_model = _structure_model_from_file(structure_path)
     fitted, reference = _protein_alignment_arrays_from_structure_file(
         reference_model=reference_model, current_model=current_model,
         chain_pairs=_alignment_chain_pairs(reference_protein, protein),
@@ -107,13 +109,10 @@ def ligand_sample_metrics(sample, *, config):
     if not rmsds:
         raise ValueError("Ligand pose RMSD requires an explicit equivalent atom mapping")
     ligand_rmsd = min(rmsds)
-    ligand_plddt = float((100. * atom_values[ligand_indices]).mean())
-    weighted = (ligand_plddt / 100 + interface
-                + 1 / (1 + (ligand_rmsd / 5) ** 2)
-                + 1 / (1 + (backbone_rmsd / 2) ** 2)) / 4
-    scores = {"ligand_plddt": ligand_plddt, "ligand_ipsae_min": interface,
-              "ligand_pose_rmsd": ligand_rmsd, "protein_backbone_rmsd": backbone_rmsd,
-              "weighted_score": weighted}
+    scores = {
+        "ligand_pose_rmsd": ligand_rmsd,
+        "protein_backbone_rmsd": backbone_rmsd,
+    }
     for label, positions in (config.get("reference_regions") or {}).items():
         indices = np.asarray(positions, dtype=int) - 1
         if not indices.size or indices.min() < 0 or indices.max() >= len(deviations):
@@ -134,6 +133,52 @@ def ligand_sample_metrics(sample, *, config):
     return scores
 
 
+def ligand_sample_metrics(sample, *, config):
+    """Score one actual sample without changing the historical objective."""
+    protein = str(config.get("protein_chain", "A"))
+    ligand = str(config.get("ligand_chain", "B"))
+    plddt = _metric(sample, "atom_plddt", 1, "fraction")
+    pae = _metric(sample, "pae", 2, "angstrom")
+    frames = _metric(sample, "reference_frame_mask", 1, "boolean")
+    atom_labels = plddt.axes[0].labels
+    token_labels = pae.axes[0].labels
+    if (not atom_labels or not token_labels or pae.axes[1] != pae.axes[0]
+            or frames.axes[0] != pae.axes[0]):
+        raise ValueError("RF3 ligand scoring needs matching native atom/token identities and frame axes")
+    atom_values = np.asarray(plddt.values, dtype=float)
+    matrix = np.asarray(pae.values, dtype=float)
+    frame_mask = np.asarray(frames.values)
+    if (atom_values.shape != (len(atom_labels),) or not np.isfinite(atom_values).all()
+            or np.any((atom_values < 0) | (atom_values > 1))
+            or matrix.shape != (len(token_labels), len(token_labels)) or not np.isfinite(matrix).all()
+            or frame_mask.dtype.kind != "b" or frame_mask.shape != (len(token_labels),)):
+        raise ValueError("RF3 ligand scoring requires finite native confidence with valid units and shapes")
+    ligand_indices = [i for i, label in enumerate(atom_labels) if label.chain_id == ligand]
+    a = np.asarray([i for i, label in enumerate(token_labels) if label.chain_id == protein], dtype=int)
+    b = np.asarray([i for i, label in enumerate(token_labels) if label.chain_id == ligand], dtype=int)
+    a_rows, b_rows = a[frame_mask[a]], b[frame_mask[b]]
+    if not ligand_indices or not a_rows.size or not b_rows.size:
+        raise ValueError("Each selected RF3 chain needs native tokens and a valid alignment frame")
+    interface = min(
+        _ipsae_directional(matrix, chain_a_idx=a_rows, chain_b_idx=b, pae_cutoff=10.),
+        _ipsae_directional(matrix, chain_a_idx=b_rows, chain_b_idx=a, pae_cutoff=10.),
+    )
+    geometry = ligand_sample_geometry_metrics(sample.structure, config=config)
+    ligand_rmsd = geometry["ligand_pose_rmsd"]
+    backbone_rmsd = geometry["protein_backbone_rmsd"]
+    ligand_plddt = float((100. * atom_values[ligand_indices]).mean())
+    weighted = (ligand_plddt / 100 + interface
+                + 1 / (1 + (ligand_rmsd / 5) ** 2)
+                + 1 / (1 + (backbone_rmsd / 2) ** 2)) / 4
+    scores = {
+        "ligand_plddt": ligand_plddt,
+        "ligand_ipsae_min": interface,
+        **geometry,
+        "weighted_score": weighted,
+    }
+    return scores
+
+
 def score_metrics(values, *, valid):
     result = [Metric(VALID_METRIC, bool(valid), "boolean", definition=DEFINITION)]
     if valid:
@@ -141,11 +186,49 @@ def score_metrics(values, *, valid):
     return tuple(result)
 
 
-def score_prediction(prediction, summaries, fold, config, directory):
+def _validate_sample_identities(samples, *, sample_count, expected_seed):
+    if len(samples) != sample_count:
+        raise ValueError(f"RF3 ligand scoring expected {sample_count} native samples, got {len(samples)}")
+    seen_pairs = set()
+    seeds = set()
+    indices = set()
+    for sample in samples:
+        match = _SAMPLE_ID_RE.fullmatch(sample.key.native_id)
+        if match is None or sample.key.seed != int(match[1]):
+            raise ValueError(
+                f"RF3 ligand scoring requires canonical seed-N_sample-I identity, got {sample.key!r}"
+            )
+        seed, index = int(match[1]), int(match[2])
+        if (seed, index) in seen_pairs:
+            raise ValueError(f"RF3 ligand scoring received duplicate native sample {sample.key.native_id!r}")
+        seen_pairs.add((seed, index))
+        seeds.add(seed)
+        indices.add(index)
+    if len(seeds) != 1:
+        raise ValueError(f"RF3 ligand scoring expected one executed seed, got {sorted(seeds)}")
+    observed_seed = next(iter(seeds))
+    if expected_seed is not None and observed_seed != int(expected_seed):
+        raise ValueError(
+            f"RF3 ligand scoring expected seed {int(expected_seed)}, got {observed_seed}"
+        )
+    if indices != set(range(sample_count)):
+        raise ValueError(
+            f"RF3 ligand scoring expected sample indices 0..{sample_count - 1}, got {sorted(indices)}"
+        )
+
+
+def score_prediction(prediction, summaries, fold, config, directory, *, expected_seed=None):
     """Keep every native sample in the receipt; average only qualified samples."""
-    expected = int(config.get("sample_count", 5)) * max(1, len(fold.rng_seeds or ()))
-    if len(prediction.samples) != expected:
-        raise ValueError(f"RF3 ligand scoring expected {expected} native samples, got {len(prediction.samples)}")
+    raw_count = config.get("sample_count", 5)
+    if isinstance(raw_count, bool) or int(raw_count) < 1:
+        raise ValueError("RF3 sample_scoring.sample_count must be a positive integer")
+    sample_count = int(raw_count)
+    target_seed = (
+        int(expected_seed)
+        if expected_seed is not None
+        else (int(fold.rng_seeds[0]) if getattr(fold, "rng_seeds", None) else None)
+    )
+    _validate_sample_identities(prediction.samples, sample_count=sample_count, expected_seed=target_seed)
     samples, records = [], []
     for sample in prediction.samples:
         record = {"sample_id": sample.key.native_id, "valid": False, "metrics": {},
@@ -168,9 +251,13 @@ def score_prediction(prediction, summaries, fold, config, directory):
             record["reason"] = f"{type(error).__name__}: {error}"
         records.append(record)
         samples.append(replace(sample, metrics=sample.metrics + score_metrics(record["metrics"], valid=record["valid"])))
-    receipt = {"oligo": prediction.state,
-               "protein_sequences": {chain.id: chain.sequence for chain in fold.protein_chains},
-               "samples": records, "definition": DEFINITION}
+    receipt = {
+        "oligo": prediction.state,
+        "protein_sequences": {chain.id: chain.sequence for chain in fold.protein_chains},
+        "samples": records,
+        "definition": DEFINITION,
+        "scoring_target": scoring_target_identity(config),
+    }
     path = directory / "ligand_sample_scores.json"
     with atomic_text_writer(path) as stream:
         stream.write(json.dumps(receipt, allow_nan=False, indent=2) + "\n")

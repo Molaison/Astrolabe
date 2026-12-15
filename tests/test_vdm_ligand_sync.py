@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 import builtins
+import hashlib
+import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 
 from omegaconf import OmegaConf
 import pytest
 
+import astrolabe
+import vdm_design
 from astrolabe.config.backend_startup import validate_backend_settings
-from astrolabe.config.mutator_config import vdm_ligand_uses_external_validation
+from astrolabe.config.mutator_config import (
+    effective_vdm_ligand_interaction_validation,
+    vdm_ligand_uses_builtin_native_adapter,
+    vdm_ligand_uses_external_validation,
+)
 from astrolabe.config.startup_dependencies import StartupDependencyError
 from astrolabe.config.startup_validation import validate_startup_config
 from astrolabe.mutators.vdm_ligand import VdmLigandMutator
-from astrolabe.mutators.vdm_ligand_assets import configured_catalog_files
+from astrolabe.mutators.vdm_ligand_assets import configured_catalog_files, configured_index
 from astrolabe.runtime.runtime_requirements import task_requirements
 from astrolabe.runtime.runtime_usage import analyze_runtime_usage, pyrosetta_consumers
 
@@ -39,7 +48,20 @@ def _make_vdm_assets(tmp_path: Path, *, with_sampler: bool = True, with_manifest
     unified = tmp_path / "unified_catalog"
     unified.mkdir()
     if with_manifest:
-        (unified / "manifest.json").write_text(json.dumps({"schema": "vdm-unified-catalog-v1"}))
+        stub_array = unified / "descriptor_xyz.npy"
+        stub_bytes = b"stub-npy-payload"
+        stub_array.write_bytes(stub_bytes)
+        (unified / "manifest.json").write_text(
+            json.dumps({
+                "format": "vdm-unified-catalog-v1",
+                "files": [{
+                    "file": "descriptor_xyz.npy",
+                    "bytes": len(stub_bytes),
+                    "sha256": hashlib.sha256(stub_bytes).hexdigest(),
+                }],
+                "entries": {},
+            })
+        )
     query_groups = tmp_path / "pl_query_groups.json"
     query_groups.write_text(json.dumps({"groups": []}))
     return {
@@ -113,13 +135,10 @@ def test_vdm_ligand_default_fast_physical_does_not_require_pyrosetta(monkeypatch
     validate_startup_config(OmegaConf.create(cfg), check_dependencies=True, resolve_environment=False)
 
 
-@pytest.mark.parametrize("validation", [
-    {"mode": "external"},
-    {"mode": "external", "command": ["python", "-m", "vdm_design.native_worker"]},
-    {"command": ["python", "-m", "vdm_design.native_worker"]},
-])
-def test_vdm_ligand_external_observer_requires_pyrosetta_and_molfile_to_params(monkeypatch, validation):
+def test_vdm_ligand_builtin_external_observer_requires_pyrosetta_and_molfile_to_params(monkeypatch):
+    validation = {"mode": "external"}
     assert vdm_ligand_uses_external_validation({"interaction_validation": validation}) is True
+    assert vdm_ligand_uses_builtin_native_adapter({"interaction_validation": validation}) is True
     cfg = _task_cfg({"interaction_validation": validation})
     req = task_requirements(cfg, inspect_installation=False)
     assert "vdm_design" in req["required_imports"]
@@ -141,14 +160,191 @@ def test_vdm_ligand_external_observer_requires_pyrosetta_and_molfile_to_params(m
         validate_startup_config(OmegaConf.create(cfg), check_dependencies=True, resolve_environment=False)
 
 
-def test_backend_startup_validates_unified_catalog_and_interaction_validation(tmp_path):
+@pytest.mark.parametrize("validation", [
+    {"mode": "external", "command": ["/custom/python", "-m", "my_worker"]},
+    {"command": ["/custom/python", "-m", "my_worker"]},
+])
+def test_vdm_ligand_custom_external_command_does_not_require_host_pyrosetta(monkeypatch, validation):
+    assert vdm_ligand_uses_external_validation({"interaction_validation": validation}) is True
+    assert vdm_ligand_uses_builtin_native_adapter({"interaction_validation": validation}) is False
+    cfg = _task_cfg({"interaction_validation": validation})
+    req = task_requirements(cfg, inspect_installation=False)
+    assert "vdm_design" in req["required_imports"]
+    assert "pyrosetta" not in req["required_imports"]
+    assert "molfile_to_params" not in req["required_env_keys"]
+    usage = analyze_runtime_usage(cfg)
+    assert pyrosetta_consumers(cfg, usage) == []
+
+    real_import = builtins.__import__
+
+    def _block_pyrosetta(name, *args, **kwargs):
+        if name == "pyrosetta" or name.startswith("pyrosetta."):
+            raise ModuleNotFoundError("No module named 'pyrosetta'", name="pyrosetta")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, "pyrosetta", raising=False)
+    monkeypatch.setattr(builtins, "__import__", _block_pyrosetta)
+    validate_startup_config(OmegaConf.create(cfg), check_dependencies=True, resolve_environment=False)
+
+
+def test_vdm_ligand_validation_resolution_from_env_and_installed_index(tmp_path, monkeypatch):
+    assets = _make_vdm_assets(tmp_path / "env_case", with_sampler=False, with_manifest=True)
+    env_file = tmp_path / "env_validation.json"
+    env_file.write_text(json.dumps({"mode": "external"}))
+    monkeypatch.setenv("VDM_DESIGN_INTERACTION_VALIDATION", str(env_file))
+
+    term = {
+        "_type": "vdm_ligand",
+        "python_bin": assets["python_bin"],
+        "repo_path": str(tmp_path / "nonexistent-placeholder-repo"),
+        "database_path": assets["database_path"],
+        "cg_atommap": assets["cg_atommap"],
+        "unified_catalog": assets["unified_catalog"],
+        "pl_query_groups": assets["pl_query_groups"],
+    }
+    assert effective_vdm_ligand_interaction_validation(term) == {"mode": "external"}
+    assert vdm_ligand_uses_builtin_native_adapter(term) is True
+    req = task_requirements(_task_cfg({}), inspect_installation=False)
+    assert "pyrosetta" in req["required_imports"]
+    assert "molfile_to_params" in req["required_env_keys"]
+
+    # Explicit term setting overrides env var.
+    assert vdm_ligand_uses_builtin_native_adapter(
+        {**term, "interaction_validation": {"mode": "fast_physical"}}
+    ) is False
+
+    # Mutator instantiates NativeValidationAdapter when {"mode": "external"} comes from env.
+    mutator = VdmLigandMutator(
+        python_bin=assets["python_bin"],
+        repo_path=str(tmp_path / "nonexistent-placeholder-repo"),
+        database_path=assets["database_path"],
+        cg_atommap=assets["cg_atommap"],
+        unified_catalog=assets["unified_catalog"],
+        pl_query_groups=assets["pl_query_groups"],
+        output_dir=tmp_path / "out_env_ext",
+    )
+    assert mutator._native_validation_adapter is not None
+    assert "vdm_design.native_worker" in mutator.interaction_validation["command"]
+
+    # Invalid/unreadable VDM_DESIGN_INTERACTION_VALIDATION surfaces cleanly.
+    bad_env = tmp_path / "bad_env.json"
+    bad_env.write_text("{not valid json")
+    monkeypatch.setenv("VDM_DESIGN_INTERACTION_VALIDATION", str(bad_env))
+    with pytest.raises(ValueError, match="VDM_DESIGN_INTERACTION_VALIDATION"):
+        effective_vdm_ligand_interaction_validation({"_type": "vdm_ligand"})
+    errors = validate_backend_settings("mutator", "vdm_ligand", assets, path="mutator.vdm", check_paths=True)
+    assert any("interaction_validation" in e for e in errors)
+    monkeypatch.delenv("VDM_DESIGN_INTERACTION_VALIDATION")
+
+    # Installed asset index with non-existent repo_path placeholder and builtin external mode.
+    idx_case = tmp_path / "index_case"
+    idx_assets = _make_vdm_assets(idx_case, with_sampler=False, with_manifest=True)
+    asset_root = idx_case / "asset_root"
+    asset_root.mkdir()
+    compiled = idx_case / "compiled_catalog"
+    compiled.mkdir()
+    (compiled / "catalog.json").write_text("{}")
+    pl = idx_case / "pl_catalog"
+    pl.mkdir()
+    (pl / "build.json").write_text("{}")
+    compiled_pl = idx_case / "compiled_pl_catalog"
+    compiled_pl.mkdir()
+    (compiled_pl / "catalog.json").write_text("{}")
+    roles = idx_case / "protein_roles.json"
+    roles.write_text("{}")
+    conformers = idx_case / "conformers"
+    conformers.mkdir()
+    (conformers / "conformers.json").write_text("{}")
+    placeholder_repo = idx_case / "missing_repo_placeholder"
+    atommap_sha = hashlib.sha256(Path(idx_assets["cg_atommap"]).read_bytes()).hexdigest()
+    (asset_root / f"{atommap_sha}.json").write_text(json.dumps({
+        "schema": "astrolabe.vdm_ligand_index.v1",
+        "database_path": idx_assets["database_path"],
+        "repo_path": str(placeholder_repo),
+        "compiled_catalog": str(compiled),
+        "pl_catalog": str(pl),
+        "compiled_pl_catalog": str(compiled_pl),
+        "pl_query_groups": idx_assets["pl_query_groups"],
+        "protein_roles": str(roles),
+        "conformers": str(conformers),
+        "unified_catalog": idx_assets["unified_catalog"],
+        "interaction_validation": {"mode": "external"},
+    }))
+    monkeypatch.setenv("VDM_DESIGN_ASSET_ROOT", str(asset_root))
+    idx_term = {
+        "_type": "vdm_ligand",
+        "python_bin": idx_assets["python_bin"],
+        "repo_path": str(placeholder_repo),
+        "database_path": idx_assets["database_path"],
+        "cg_atommap": idx_assets["cg_atommap"],
+    }
+    loaded_index, _ = configured_index(idx_term)
+    assert loaded_index is not None
+    assert effective_vdm_ligand_interaction_validation(idx_term) == {"mode": "external"}
+    assert vdm_ligand_uses_builtin_native_adapter(idx_term) is True
+    idx_mutator = VdmLigandMutator(
+        python_bin=idx_assets["python_bin"],
+        repo_path=str(placeholder_repo),
+        database_path=idx_assets["database_path"],
+        cg_atommap=idx_assets["cg_atommap"],
+        output_dir=idx_case / "out_idx",
+    )
+    assert idx_mutator._native_validation_adapter is not None
+    assert "vdm_design.native_worker" in idx_mutator.interaction_validation["command"]
+
+
+def test_backend_startup_validates_unified_catalog_and_interaction_validation(tmp_path, monkeypatch):
     assets = _make_vdm_assets(tmp_path, with_sampler=False, with_manifest=True)
-    # Bundled vdm_design/vdm_core satisfies the sampler check even if repo_path lacks vdm_core.
+    # Bundled vdm_design/vdm_core satisfies the sampler check even if repo_path lacks vdm_core
+    # or is a non-existent placeholder, or points to an older checkout without --defer_clashes.
     assert validate_backend_settings("mutator", "vdm_ligand", assets, path="mutator.vdm", check_paths=True) == []
+    assert validate_backend_settings(
+        "mutator", "vdm_ligand", {**assets, "repo_path": str(tmp_path / "placeholder-repo")},
+        path="mutator.vdm", check_paths=True,
+    ) == []
+    old_repo = tmp_path / "old_repo"
+    old_sampler = old_repo / "vdm_core" / "sample_vdm_with_anchor_ligand_polars_cg_first.py"
+    old_sampler.parent.mkdir(parents=True)
+    old_sampler.write_text("# legacy sampler without defer flag\n")
+    assert validate_backend_settings(
+        "mutator", "vdm_ligand", {**assets, "repo_path": str(old_repo), "multi_site": True},
+        path="mutator.vdm", check_paths=True,
+    ) == []
+
+    # Fallback to repo_path when bundled vdm_design is unavailable.
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a, **kw: None if name == "vdm_design" else real_find_spec(name, *a, **kw),
+    )
+    errors = validate_backend_settings(
+        "mutator", "vdm_ligand", {**assets, "repo_path": str(tmp_path / "placeholder-repo")},
+        path="mutator.vdm", check_paths=True,
+    )
+    assert any("repo_path" in e and "does not exist" in e for e in errors)
+    errors = validate_backend_settings(
+        "mutator", "vdm_ligand", {**assets, "repo_path": str(old_repo), "multi_site": True},
+        path="mutator.vdm", check_paths=True,
+    )
+    assert any("repo_path" in e and "deferred sidechain clash" in e for e in errors)
+    monkeypatch.setattr(importlib.util, "find_spec", real_find_spec)
 
     missing_manifest = _make_vdm_assets(tmp_path / "bad_manifest", with_manifest=False)
     errors = validate_backend_settings("mutator", "vdm_ligand", missing_manifest, path="mutator.vdm", check_paths=True)
     assert any("unified_catalog" in e and "manifest.json" in e for e in errors)
+
+    # Missing file referenced by manifest["files"] is caught at startup without hashing.
+    missing_array = _make_vdm_assets(tmp_path / "missing_array", with_manifest=True)
+    (Path(missing_array["unified_catalog"]) / "descriptor_xyz.npy").unlink()
+    errors = validate_backend_settings("mutator", "vdm_ligand", missing_array, path="mutator.vdm", check_paths=True)
+    assert any("unified_catalog" in e and "descriptor_xyz.npy" in e for e in errors)
+
+    # Wrong manifest format is rejected.
+    bad_fmt = _make_vdm_assets(tmp_path / "bad_fmt", with_manifest=True)
+    (Path(bad_fmt["unified_catalog"]) / "manifest.json").write_text(json.dumps({"format": "wrong-v0"}))
+    errors = validate_backend_settings("mutator", "vdm_ligand", bad_fmt, path="mutator.vdm", check_paths=True)
+    assert any("unified_catalog" in e and "vdm-unified-catalog-v1" in e for e in errors)
 
     errors = validate_backend_settings(
         "mutator", "vdm_ligand", {**assets, "multi_site": False}, path="mutator.vdm", check_paths=True
@@ -158,6 +354,55 @@ def test_backend_startup_validates_unified_catalog_and_interaction_validation(tm
     only_query_groups = {k: v for k, v in assets.items() if k != "unified_catalog"}
     errors = validate_backend_settings("mutator", "vdm_ligand", only_query_groups, path="mutator.vdm", check_paths=True)
     assert any("pl_query_groups" in e for e in errors)
+
+    # Catalog combination rules matching vdm_design.engine: pl_catalog requires pl_query_groups.
+    pl_dir = tmp_path / "pl_cat"
+    pl_dir.mkdir()
+    (pl_dir / "build.json").write_text("{}")
+    compiled_pl_dir = tmp_path / "compiled_pl_cat"
+    compiled_pl_dir.mkdir()
+    (compiled_pl_dir / "catalog.json").write_text("{}")
+    base_no_cat = {k: v for k, v in assets.items() if k not in {"unified_catalog", "pl_query_groups"}}
+    errors = validate_backend_settings(
+        "mutator", "vdm_ligand", {**base_no_cat, "pl_catalog": str(pl_dir)},
+        path="mutator.vdm", check_paths=True,
+    )
+    assert any("pl_catalog" in e and "pl_query_groups" in e for e in errors)
+    errors = validate_backend_settings(
+        "mutator", "vdm_ligand",
+        {**base_no_cat, "pl_catalog": str(pl_dir), "compiled_pl_catalog": str(compiled_pl_dir)},
+        path="mutator.vdm", check_paths=True,
+    )
+    assert any("pl_catalog" in e and "pl_query_groups" in e for e in errors)
+    assert validate_backend_settings(
+        "mutator", "vdm_ligand",
+        {**base_no_cat, "pl_catalog": str(pl_dir), "pl_query_groups": assets["pl_query_groups"]},
+        path="mutator.vdm", check_paths=True,
+    ) == []
+
+    # goal_context checks conformers.json existence when referenced.
+    compiled_dir = tmp_path / "compiled_cat"
+    compiled_dir.mkdir()
+    (compiled_dir / "catalog.json").write_text("{}")
+    conformer_dir = tmp_path / "conformers"
+    conformer_dir.mkdir()
+    goal_file = tmp_path / "goals.json"
+    goal_file.write_text(json.dumps({
+        "schema": "astrolabe.vdm_goal_context.v1",
+        "conformer_catalog": {"path": str(conformer_dir)},
+    }))
+    errors = validate_backend_settings(
+        "mutator", "vdm_ligand",
+        {**base_no_cat, "compiled_catalog": str(compiled_dir), "goal_context": str(goal_file)},
+        path="mutator.vdm", check_paths=True,
+    )
+    assert any("goal_context" in e and "conformers.json" in e for e in errors)
+    (conformer_dir / "conformers.json").write_text("{}")
+    assert validate_backend_settings(
+        "mutator", "vdm_ligand",
+        {**base_no_cat, "compiled_catalog": str(compiled_dir), "goal_context": str(goal_file)},
+        path="mutator.vdm", check_paths=True,
+    ) == []
 
     assert validate_backend_settings(
         "mutator", "vdm_ligand", {**assets, "interaction_validation": {"mode": "fast_physical"}},
@@ -172,6 +417,20 @@ def test_backend_startup_validates_unified_catalog_and_interaction_validation(tm
         path="mutator.vdm", check_paths=True,
     )
     assert any("interaction_validation" in e for e in errors)
+
+    for bad_iv in (
+        {"mode": "external", "command": []},
+        {"command": []},
+        {"mode": "external", "command": [""]},
+        {"mode": "external", "command": ["   "]},
+        {"mode": "external", "command": [123]},
+        {"mode": "fast_physical", "command": ["/bin/true"]},
+    ):
+        errors = validate_backend_settings(
+            "mutator", "vdm_ligand", {**assets, "interaction_validation": bad_iv},
+            path="mutator.vdm", check_paths=True,
+        )
+        assert any("interaction_validation" in e for e in errors), f"expected error for {bad_iv!r}"
 
 
 def test_vdm_ligand_mutator_passes_unified_catalog_and_switches_observer_mode(tmp_path):
@@ -195,11 +454,43 @@ def test_vdm_ligand_mutator_passes_unified_catalog_and_switches_observer_mode(tm
     )
 
     external_mutator = VdmLigandMutator(
-        **{**base_kwargs, "output_dir": tmp_path / "out_ext", "interaction_validation": {"mode": "external"}}
+        **{
+            **base_kwargs,
+            "output_dir": tmp_path / "out_ext",
+            "interaction_validation": {
+                "mode": "external",
+                "env": {"PYTHONPATH": "/custom/site", "CUSTOM_FLAG": "1"},
+                "config": {"hbond_energy_cutoff": -0.5, "interface_distance": 4.5},
+            },
+        }
     )
     assert external_mutator._native_validation_adapter is not None
     assert "command" in external_mutator.interaction_validation
     assert "vdm_design.native_worker" in external_mutator.interaction_validation["command"]
+    py_entries = external_mutator.interaction_validation["env"]["PYTHONPATH"].split(os.pathsep)
+    assert str(Path(astrolabe.__file__).resolve().parent.parent) in py_entries[:2]
+    assert str(Path(vdm_design.__file__).resolve().parent.parent) in py_entries[:2]
+    assert "/custom/site" in py_entries
+    assert external_mutator.interaction_validation["env"]["CUSTOM_FLAG"] == "1"
+    assert external_mutator.interaction_validation["config"]["hbond_energy_cutoff"] == -0.5
+    assert external_mutator.interaction_validation["config"]["interface_distance"] == 4.5
+
+    for forbidden_key, bad_val in (
+        ("task_config", "/tmp/evil.json"),
+        ("binder_chains", ["Z"]),
+        ("target_chains", ["Y"]),
+        ("extra_residue_params", ["/tmp/evil.params"]),
+        ("covalent_ccd", "/tmp/evil.cif"),
+        ("molfile_to_params", "/tmp/evil.py"),
+    ):
+        with pytest.raises(ValueError, match="chemistry config keys"):
+            VdmLigandMutator(
+                **{
+                    **base_kwargs,
+                    "output_dir": tmp_path / f"out_bad_{forbidden_key}",
+                    "interaction_validation": {"mode": "external", "config": {forbidden_key: bad_val}},
+                }
+            )
 
     custom_mutator = VdmLigandMutator(
         **{
@@ -245,6 +536,6 @@ def test_trajectory_recovery_binds_unified_catalog_manifest(tmp_path):
     with use_runtime_context(ctx):
         digest_before = _scientific_contract(args)
         manifest = Path(assets["unified_catalog"]) / "manifest.json"
-        manifest.write_text(json.dumps({"schema": "vdm-unified-catalog-v1", "rev": 2}))
+        manifest.write_text(json.dumps({"format": "vdm-unified-catalog-v1", "files": [], "rev": 2}))
         digest_after = _scientific_contract(args)
     assert digest_before != digest_after

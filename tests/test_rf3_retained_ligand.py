@@ -145,6 +145,53 @@ def test_bound_scores_provenance_enforced_for_ligand_sample_weighted_score(tmp_p
     with pytest.raises(ValueError, match='original sample coordinates'):
         ligand_sample_weighted_score(wrong_artifact)
 
+    # Reject mixed producers across sample 0 vs sample 2 in the same assembly.
+    mixed_producer = bound.clone()
+    mixed_producer.overall.native = tuple(
+        replace(
+            record,
+            producer='other_rf3',
+            artifact=(
+                replace(record.artifact, producer='other_rf3')
+                if record.artifact is not None else None
+            ),
+        ) if record.sample == samples[2].key else record
+        for record in mixed_producer.overall.native
+    )
+    with pytest.raises(ValueError, match='Mixed RF3 ligand sample producer'):
+        ligand_sample_weighted_score(mixed_producer)
+
+    # Reject mixed producer_kind across samples in the same assembly.
+    mixed_kind = bound.clone()
+    mixed_kind.overall.native = tuple(
+        replace(record, producer_kind='posthoc') if record.sample == samples[2].key else record
+        for record in mixed_kind.overall.native
+    )
+    with pytest.raises(ValueError, match='Mixed RF3 ligand sample producer'):
+        ligand_sample_weighted_score(mixed_kind)
+
+    # Reject duplicate ScoreObservation for the same (sample, metric_name) instead of overwriting.
+    first_weighted = next(
+        r for r in bound.overall.native
+        if r.sample == samples[0].key and r.metric.name == 'ligand_sample_weighted_score'
+    )
+    dup_obs = bound.clone()
+    dup_obs.overall.native = dup_obs.overall.native + (
+        replace(first_weighted, metric=replace(first_weighted.metric, values=0.99)),
+    )
+    with pytest.raises(ValueError, match='Duplicate RF3 ligand observation'):
+        ligand_sample_weighted_score(dup_obs)
+
+    # Reject unbound sample with sample.structure is None on the Scores path.
+    none_struct = bound.clone()
+    item = none_struct.sample_loss_evidence['AB']
+    broken_samples = (replace(item.prediction.samples[0], structure=None), *item.prediction.samples[1:])
+    none_struct.sample_loss_evidence['AB'] = replace(
+        item, prediction=replace(item.prediction, samples=broken_samples)
+    )
+    with pytest.raises(ValueError, match='requires bound sample coordinates'):
+        ligand_sample_weighted_score(none_struct)
+
 
 def test_original_geometry_formula_on_real_pose_with_controlled_confidence(native_case, tmp_path):
     _, config, fold, _, _ = native_case
@@ -171,7 +218,10 @@ def test_original_geometry_formula_on_real_pose_with_controlled_confidence(nativ
     bad = replace(sample, metrics=native[:-1] + (replace(native[-1], values=np.zeros(2, dtype=bool)),))
     with pytest.raises(ValueError, match='valid alignment frame'):
         ligand_sample_metrics(bad, config=config['sample_scoring'])
-    samples = tuple(replace(sample, key=SampleKey(f'sample-{i}')) for i in range(3))
+    samples = tuple(
+        replace(sample, key=SampleKey(f'seed-{fold.rng_seeds[0]}_sample-{i}', fold.rng_seeds[0]))
+        for i in range(3)
+    )
     result = score_prediction(StatePrediction('AB', samples),
         {sample.key: {'has_clash': i == 1} for i, sample in enumerate(samples)},
         fold, {**config['sample_scoring'], 'sample_count': 3}, tmp_path)
@@ -251,3 +301,377 @@ def test_weighted_ligand_score_requests_native_sample_evidence_only_for_its_stat
     assert not loss_needs_sample_evidence({**loss, "_for": "AB"}, {"A"})
     assert not loss_needs_sample_evidence({"_type": "unrelated"}, {"AB"})
     assert not loss_requires_pyrosetta("ligand_sample_weighted_score", {})
+
+
+_SYNTHETIC_CCD = """data_LIG
+_chem_comp.id LIG
+_chem_comp.name 'Synthetic test ligand'
+_chem_comp.type NON-POLYMER
+loop_
+_chem_comp_atom.comp_id
+_chem_comp_atom.atom_id
+_chem_comp_atom.type_symbol
+_chem_comp_atom.pdbx_leaving_atom_flag
+LIG C1 C N
+LIG C2 C N
+LIG O1 O N
+loop_
+_chem_comp_bond.comp_id
+_chem_comp_bond.atom_id_1
+_chem_comp_bond.atom_id_2
+_chem_comp_bond.value_order
+LIG C1 C2 SING
+LIG C2 O1 SING
+"""
+
+
+def _write_synthetic_complex_cif(
+    path: Path,
+    *,
+    n_res: int = 22,
+    include_ligand: bool = True,
+    ligand_shift: tuple[float, float, float] = (0.0, 0.0, 0.0),
+):
+    lines = [
+        "data_synth",
+        "loop_",
+        "_atom_site.group_PDB",
+        "_atom_site.id",
+        "_atom_site.type_symbol",
+        "_atom_site.label_atom_id",
+        "_atom_site.label_alt_id",
+        "_atom_site.label_comp_id",
+        "_atom_site.label_asym_id",
+        "_atom_site.label_entity_id",
+        "_atom_site.label_seq_id",
+        "_atom_site.pdbx_PDB_ins_code",
+        "_atom_site.Cartn_x",
+        "_atom_site.Cartn_y",
+        "_atom_site.Cartn_z",
+        "_atom_site.occupancy",
+        "_atom_site.B_iso_or_equiv",
+        "_atom_site.auth_seq_id",
+        "_atom_site.auth_comp_id",
+        "_atom_site.auth_asym_id",
+        "_atom_site.auth_atom_id",
+        "_atom_site.pdbx_PDB_model_num",
+    ]
+    serial = 1
+    for i in range(1, n_res + 1):
+        angle = i * 1.7453292519943295
+        x = 2.3 * float(np.cos(angle))
+        y = 2.3 * float(np.sin(angle))
+        z = 1.5 * i
+        lines.append(
+            f"ATOM {serial} C CA . ALA A 1 {i} ? {x:.3f} {y:.3f} {z:.3f} 1.00 85.00 {i} ALA A CA 1"
+        )
+        serial += 1
+    if include_ligand:
+        dx, dy, dz = ligand_shift
+        for atom_id, elem, (lx, ly, lz) in (
+            ("C1", "C", (6.0 + dx, 0.0 + dy, 10.0 + dz)),
+            ("C2", "C", (7.5 + dx, 0.0 + dy, 10.0 + dz)),
+            ("O1", "O", (8.2 + dx, 1.2 + dy, 10.0 + dz)),
+        ):
+            lines.append(
+                f"HETATM {serial} {elem} {atom_id} . LIG B 2 1 ? {lx:.3f} {ly:.3f} {lz:.3f} 1.00 90.00 1 LIG B {atom_id} 1"
+            )
+            serial += 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _synthetic_sample_metrics(structure_path: Path):
+    atoms = tuple(CoordinateLabel("B", 1, name) for name in ("C1", "C2", "O1"))
+    tokens = Axis("token", (CoordinateLabel("A", 1), CoordinateLabel("B", 1, "C1")))
+    return (
+        Metric("atom_plddt", np.full(len(atoms), 0.85), "fraction", (Axis("atom", atoms),)),
+        Metric("pae", np.zeros((2, 2)), "angstrom", (tokens, tokens)),
+        Metric("reference_frame_mask", np.ones(2, dtype=bool), "boolean", (tokens,)),
+    )
+
+
+def test_rf3_diffusion_batch_size_and_sample_identity_verification(tmp_path):
+    ref_cif = _write_synthetic_complex_cif(tmp_path / "ref.cif")
+    scoring = {
+        "reference_structure_path": str(ref_cif),
+        "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+        "sample_count": 3,
+    }
+
+    # Canonicalized diffusion_batch_size is respected without requiring legacy 'samples'.
+    ev = RoseTTAFold3Evaluator(object(), tmp_path / "ev_ok", {"diffusion_batch_size": 3, "sample_scoring": scoring})
+    assert ev is not None
+
+    with pytest.raises(ValueError, match="sample_count must equal"):
+        RoseTTAFold3Evaluator(object(), tmp_path / "ev_bad", {"diffusion_batch_size": 2, "sample_scoring": scoring})
+
+    with pytest.raises(ValueError, match="conflicts with samples"):
+        RoseTTAFold3Evaluator(
+            object(),
+            tmp_path / "ev_conflict",
+            {"diffusion_batch_size": 3, "samples": 5, "sample_scoring": scoring},
+        )
+
+    # score_prediction expects 1 executed seed (not len(fold.rng_seeds) * sample_count)
+    # and enforces unique canonical (seed, index) sample identities.
+    fold = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 22, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7, 11),
+    )
+    sample_cif = _write_synthetic_complex_cif(tmp_path / "sample.cif")
+    native = _synthetic_sample_metrics(sample_cif)
+    good_samples = tuple(
+        SamplePrediction(SampleKey(f"seed-7_sample-{i}", 7), sample_cif, native) for i in range(3)
+    )
+    summaries = {s.key: {"has_clash": False} for s in good_samples}
+    good_dir = tmp_path / "good"
+    good_dir.mkdir()
+    scored = score_prediction(
+        StatePrediction("AB", good_samples, good_samples[0].key),
+        summaries, fold, scoring, good_dir, expected_seed=7,
+    )
+    assert len(scored.samples) == 3
+
+    # Reject duplicate (seed, index).
+    dup_samples = (good_samples[0], good_samples[0], good_samples[1])
+    with pytest.raises(ValueError, match="duplicate native sample"):
+        score_prediction(
+            SimpleNamespace(state="AB", samples=dup_samples),
+            summaries, fold, scoring, tmp_path / "dup", expected_seed=7,
+        )
+
+    # Reject foreign seed.
+    foreign_samples = tuple(
+        SamplePrediction(SampleKey(f"seed-99_sample-{i}", 99), sample_cif, native) for i in range(3)
+    )
+    with pytest.raises(ValueError, match="expected seed 7, got 99"):
+        score_prediction(
+            StatePrediction("AB", foreign_samples, foreign_samples[0].key),
+            {s.key: {"has_clash": False} for s in foreign_samples},
+            fold, scoring, tmp_path / "foreign", expected_seed=7,
+        )
+
+    # Reject mixed seeds across samples.
+    mixed_samples = (
+        good_samples[0],
+        SamplePrediction(SampleKey("seed-11_sample-1", 11), sample_cif, native),
+        good_samples[2],
+    )
+    with pytest.raises(ValueError, match="one executed seed"):
+        score_prediction(
+            StatePrediction("AB", mixed_samples, mixed_samples[0].key),
+            {s.key: {"has_clash": False} for s in mixed_samples},
+            fold, scoring, tmp_path / "mixed", expected_seed=7,
+        )
+
+    # Reject non-contiguous/foreign sample index.
+    bad_idx_samples = (
+        good_samples[0],
+        good_samples[1],
+        SamplePrediction(SampleKey("seed-7_sample-5", 7), sample_cif, native),
+    )
+    with pytest.raises(ValueError, match="sample indices 0..2"):
+        score_prediction(
+            StatePrediction("AB", bad_idx_samples, bad_idx_samples[0].key),
+            {s.key: {"has_clash": False} for s in bad_idx_samples},
+            fold, scoring, tmp_path / "bad_idx", expected_seed=7,
+        )
+
+
+def test_rf3_sample_scoring_scoped_to_ligand_assemblies_only(tmp_path):
+    from astrolabe.evaluators.wrappers.rf3 import RF3RunnerResponse
+
+    ref_cif = _write_synthetic_complex_cif(tmp_path / "ref.cif")
+
+    class _MultiAssemblyRunner:
+        def __init__(self, *, clash_complex: bool = False):
+            self.clash_complex = clash_complex
+
+        def submit(self, request):
+            seed = request.rf3_overrides.get("seed", 7)
+            job = request.request_id
+            out_dir = request.output_dir
+            is_complex = job.endswith("_AB")
+            rows = ["seed,sample,ranking_score"]
+            first_model = None
+            first_summary = None
+            first_conf = None
+            for idx in range(2):
+                sid = f"seed-{seed}_sample-{idx}"
+                sdir = out_dir / job / sid
+                sdir.mkdir(parents=True, exist_ok=True)
+                model_cif = _write_synthetic_complex_cif(
+                    sdir / f"{job}_{sid}_model.cif", include_ligand=is_complex,
+                )
+                summary_path = sdir / f"{job}_{sid}_summary_confidences.json"
+                summary_path.write_text(
+                    json.dumps({
+                        "ranking_score": 0.9 - 0.1 * idx,
+                        "ptm": 0.85,
+                        "iptm": 0.8 if is_complex else 0.0,
+                        "overall_plddt": 0.85,
+                        "has_clash": bool(self.clash_complex and is_complex),
+                    })
+                )
+                native_atoms = [["A", r, "CA"] for r in range(1, 23)]
+                atom_plddts = [85.0 for _ in range(22)]
+                native_tokens = [
+                    {"chain_id": "A", "residue_id": r, "atom_ids": ["CA"]}
+                    for r in range(1, 23)
+                ]
+                if is_complex:
+                    for atom_name in ("C1", "C2", "O1"):
+                        native_atoms.append(["B", 1, atom_name])
+                        atom_plddts.append(90.0)
+                        native_tokens.append({"chain_id": "B", "residue_id": 1, "atom_ids": [atom_name]})
+                n_tok = len(native_tokens)
+                conf_path = sdir / f"{job}_{sid}_confidences.json"
+                conf_path.write_text(
+                    json.dumps({
+                        "atom_plddts": atom_plddts,
+                        "atom_plddt_scale": 100.0,
+                        "pae": [[0.5] * n_tok for _ in range(n_tok)],
+                        "token_has_frame": [True] * n_tok,
+                        "native_atoms": native_atoms,
+                        "native_tokens": native_tokens,
+                    })
+                )
+                if first_model is None:
+                    first_model = model_cif
+                    first_summary = summary_path
+                    first_conf = conf_path
+                rows.append(f"{seed},{idx},{0.9 - 0.1 * idx}")
+            ranking = out_dir / job / f"{job}_ranking_scores.csv"
+            ranking.write_text("\n".join(rows) + "\n")
+            return RF3RunnerResponse(
+                request_id=job,
+                status="success",
+                output_dir=out_dir,
+                predicted_structure_path=first_model,
+                summary_confidence_path=first_summary,
+                confidences_path=first_conf,
+                ranking_scores_path=ranking,
+                summary_confidences={"ptm": 0.85, "overall_plddt": 0.85},
+            )
+
+    cfg = {
+        "diffusion_batch_size": 2,
+        "sample_scoring": {
+            "reference_structure_path": str(ref_cif),
+            "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+            "sample_count": 2,
+            "ligand_ccd": "LIG",
+        },
+    }
+    fold_a = CoreInput(name="A", chains=(ProteinChain(id="A", sequence="A" * 22, ptms=()),), rng_seeds=(7,))
+    fold_ab = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 22, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7,),
+    )
+    evaluator = RoseTTAFold3Evaluator(_MultiAssemblyRunner(clash_complex=False), tmp_path / "rf3_multi", cfg)
+    scores, predictions = evaluator._evaluate_core_projected({"A": fold_a, "AB": fold_ab}, {"step": 1})
+    by_state = {pred.state: pred for pred in predictions}
+    assert set(by_state) == {"A", "AB"}
+    assert not any(m.name == "ligand_sample_weighted_score" for s in by_state["A"].samples for m in s.metrics)
+    assert all(
+        any(m.name == "ligand_sample_weighted_score" for m in s.metrics)
+        for s in by_state["AB"].samples
+    )
+
+    # Target ligand assembly with 0 valid samples (all clashed) still fails loudly.
+    failing_eval = RoseTTAFold3Evaluator(_MultiAssemblyRunner(clash_complex=True), tmp_path / "rf3_clash", cfg)
+    with pytest.raises(ValueError, match="no valid native sample"):
+        failing_eval._evaluate_core_projected({"A": fold_a, "AB": fold_ab}, {"step": 1})
+
+
+def test_initial_sample_rejects_untemplated_bypass_and_stale_scoring_target(tmp_path):
+    ref_cif = _write_synthetic_complex_cif(tmp_path / "ref_r1.cif", ligand_shift=(0.0, 0.0, 0.0))
+    shifted_ref_cif = _write_synthetic_complex_cif(tmp_path / "ref_r2.cif", ligand_shift=(4.0, 0.0, 0.0))
+
+    req_dir = tmp_path / "step_000_AB"
+    sample_id = "seed-7_sample-0"
+    sample_dir = req_dir / req_dir.name / sample_id
+    retained_cif = _write_synthetic_complex_cif(sample_dir / f"{req_dir.name}_{sample_id}_model.cif")
+
+    # Recorded metrics computed against ref_r1 (0.0 RMSD on both backbone and ligand).
+    plddt, ipsae, lig_rmsd, bb_rmsd = 85.0, 0.9, 0.0, 0.0
+    weighted = (plddt / 100.0 + ipsae + 1.0 + 1.0) / 4.0
+    (req_dir / "ligand_sample_scores.json").write_text(json.dumps({
+        "oligo": "AB",
+        "protein_sequences": {"A": "A" * 22},
+        "definition": "rf3_ligand_four_term_911290ce",
+        "samples": [{
+            "sample_id": sample_id,
+            "valid": True,
+            "structure_path": str(retained_cif.resolve()),
+            "metrics": {
+                "ligand_plddt": plddt,
+                "ligand_ipsae_min": ipsae,
+                "ligand_pose_rmsd": lig_rmsd,
+                "protein_backbone_rmsd": bb_rmsd,
+                "weighted_score": weighted,
+            },
+        }],
+    }))
+    fold = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 22, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7,),
+        user_ccd=_SYNTHETIC_CCD,
+    )
+    base_cfg = {
+        "diffusion_batch_size": 1,
+        "sample_scoring": {
+            "reference_structure_path": str(ref_cif),
+            "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+            "sample_count": 1,
+        },
+        "initial_sample": {
+            "structure_path": str(retained_cif),
+            "request_dir": str(req_dir),
+            "sample_id": sample_id,
+        },
+    }
+
+    state = global_config.RuntimeState()
+    state.get_owner("current_run_state").step = 0
+    state.get_owner("runtime_resources").out_dir = tmp_path / "run_out"
+    runner = NoInference()
+    with use_runtime_context(ActiveRuntimeContext.from_runtime_context(state)):
+        # Valid matching target succeeds with 0 inference calls.
+        ok_eval = RoseTTAFold3Evaluator(runner, tmp_path / "rf3_ok", base_cfg)
+        scores = ok_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+        assert ligand_sample_weighted_score(scores) == {"AB": pytest.approx(weighted)}
+        assert runner.calls == 0
+
+        # require_untemplated_sequence + sample_scoring fails at step 0 instead of bypassing.
+        bypass_cfg = {**base_cfg, "require_untemplated_sequence": True, "template_selection": []}
+        bypass_eval = RoseTTAFold3Evaluator(runner, tmp_path / "rf3_bypass", bypass_cfg)
+        with pytest.raises(ValueError, match="no sample_scoring"):
+            bypass_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+
+        # Changing reference_structure_path (stale target) rejects retained initial_sample at step 0.
+        stale_ref_cfg = {
+            **base_cfg,
+            "sample_scoring": {**base_cfg["sample_scoring"], "reference_structure_path": str(shifted_ref_cif)},
+        }
+        stale_eval = RoseTTAFold3Evaluator(runner, tmp_path / "rf3_stale_ref", stale_ref_cfg)
+        with pytest.raises(ValueError, match="do not match the current sample_scoring target"):
+            stale_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+
+        # Changing atom_mappings (swapping C1/C2 changes ligand pose RMSD) rejects retained initial_sample.
+        swapped_map_cfg = {
+            **base_cfg,
+            "sample_scoring": {
+                **base_cfg["sample_scoring"],
+                "atom_mappings": [{"C1": "C2", "C2": "C1", "O1": "O1"}],
+            },
+        }
+        swapped_eval = RoseTTAFold3Evaluator(runner, tmp_path / "rf3_swapped_map", swapped_map_cfg)
+        with pytest.raises(ValueError, match="do not match the current sample_scoring target"):
+            swapped_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+        assert runner.calls == 0

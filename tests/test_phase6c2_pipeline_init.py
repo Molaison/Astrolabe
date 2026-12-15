@@ -368,7 +368,7 @@ def test_run_apply_initializer_monkeypatch_build_initializer_propagates(
     ({"enabled_aliases": ["vdm"], "mutator_terms": {"vdm": {"_type": "vdm_ligand", "interaction_validation": {"mode": "fast_physical"}}}}, False),
     ({"enabled_aliases": [], "mutator_terms": {"vdm": {"_type": "vdm_ligand", "interaction_validation": {"mode": "external"}}}}, False),
     ({"enabled_aliases": ["vdm"], "mutator_terms": {"vdm": {"_type": "vdm_ligand", "interaction_validation": {"mode": "external"}}}}, True),
-    ({"enabled_aliases": ["vdm"], "mutator_terms": {"vdm": {"_type": "vdm_ligand", "interaction_validation": {"command": ["python", "-m", "vdm_design.native_worker"]}}}}, True),
+    ({"enabled_aliases": ["vdm"], "mutator_terms": {"vdm": {"_type": "vdm_ligand", "interaction_validation": {"command": ["python", "-m", "vdm_design.native_worker"]}}}}, False),
 ])
 def test_native_vdm_params_only_for_enabled_term(mutator, expected):
     ctx = _isolated_context()

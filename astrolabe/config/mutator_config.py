@@ -2,8 +2,10 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+import json
 import math
 import os
+from pathlib import Path
 
 
 DISABLED_MUTATOR_TYPES = frozenset({"surfdesign", "surfpro"})
@@ -778,14 +780,72 @@ def mutator_position_selector(alias, kind, options, selectors):
     return None, None
 
 
+def effective_vdm_ligand_interaction_validation(term):
+    """Resolve effective interaction_validation matching vdm_design.DesignEngine precedence."""
+    if not isinstance(term, Mapping):
+        return {"mode": "fast_physical", "config": {}}
+    validation = term.get("interaction_validation")
+    if validation is not None:
+        return validation
+
+    database = term.get("database_path")
+    atommap = term.get("cg_atommap")
+    repo = term.get("repo_path")
+    if (
+        isinstance(database, (str, os.PathLike))
+        and isinstance(atommap, (str, os.PathLike))
+        and isinstance(repo, (str, os.PathLike))
+    ):
+        db_str, map_str, repo_str = os.fspath(database), os.fspath(atommap), os.fspath(repo)
+        if (
+            db_str and map_str and repo_str
+            and "${" not in db_str and "${" not in map_str and "${" not in repo_str
+        ):
+            db_path = Path(db_str).expanduser()
+            map_path = Path(map_str).expanduser()
+            if db_path.is_dir() and map_path.is_file():
+                try:
+                    from astrolabe.mutators.vdm_ligand_assets import configured_index
+
+                    index, _ = configured_index(term)
+                except (ImportError, OSError, ValueError):
+                    index = None
+                if isinstance(index, Mapping) and index.get("interaction_validation") is not None:
+                    return index["interaction_validation"]
+
+    env_path = os.environ.get("VDM_DESIGN_INTERACTION_VALIDATION")
+    if env_path:
+        try:
+            loaded = json.loads(Path(env_path).expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"VDM_DESIGN_INTERACTION_VALIDATION: {exc}") from exc
+        if loaded is not None:
+            return loaded
+
+    return {"mode": "fast_physical", "config": {}}
+
+
 def vdm_ligand_uses_external_validation(term) -> bool:
     """Return True when a vdm_ligand term selects an external (non-fast_physical) observer."""
     if not isinstance(term, Mapping):
         return False
-    validation = term.get("interaction_validation")
+    validation = effective_vdm_ligand_interaction_validation(term)
     if not isinstance(validation, Mapping):
         return False
     mode = validation.get("mode")
     if mode is None:
         return bool(validation.get("command"))
     return str(mode).strip().lower() == "external"
+
+
+def vdm_ligand_uses_builtin_native_adapter(term) -> bool:
+    """Return True when a vdm_ligand term uses Astrolabe's host NativeValidationAdapter."""
+    if not isinstance(term, Mapping):
+        return False
+    validation = effective_vdm_ligand_interaction_validation(term)
+    if not isinstance(validation, Mapping):
+        return False
+    return (
+        str(validation.get("mode") or "").strip().lower() == "external"
+        and validation.get("command") is None
+    )

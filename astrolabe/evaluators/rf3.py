@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass, fields, replace
 from collections import defaultdict
@@ -1227,7 +1228,9 @@ def _rf3_sample_metrics(summary, confidences, structure=None, polymer_chains=(),
         )
 
 
-def _rf3_archive_predictions(state, response, polymer_chains=(), *, sample_scoring=None, fold_input=None):
+def _rf3_archive_predictions(
+    state, response, polymer_chains=(), *, sample_scoring=None, fold_input=None, expected_seed=None,
+):
     selected_structure = Path(response.predicted_structure_path)
     if response.ranking_scores_path is None:
         if sample_scoring is not None:
@@ -1332,8 +1335,53 @@ def _rf3_archive_predictions(state, response, polymer_chains=(), *, sample_scori
         prediction = score_prediction(
             prediction, {row["key"]: row["summary"] for row in parsed},
             fold_input, sample_scoring, response.output_dir,
+            expected_seed=expected_seed,
         )
     return prediction
+
+
+def _rf3_configured_sample_count(settings: dict[str, Any]) -> int:
+    batch = settings.get("diffusion_batch_size")
+    legacy = settings.get("samples")
+    for raw in (batch, legacy):
+        if raw is not None and (isinstance(raw, bool) or int(raw) < 1):
+            raise ValueError("RF3 sample count must be a positive integer")
+    if batch is not None and legacy is not None and int(batch) != int(legacy):
+        raise ValueError("RF3 diffusion_batch_size conflicts with samples")
+    chosen = batch if batch is not None else legacy
+    return 5 if chosen is None else int(chosen)
+
+
+def _validate_untemplated_sequence_config(config: dict[str, Any]) -> None:
+    if config.get("require_untemplated_sequence", False) and (
+        config.get("template_selection") != [] or config.get("sample_scoring") is not None
+    ):
+        raise ValueError("RF3 untemplated sequence handoff requires template_selection: [] and no sample_scoring")
+
+
+def _should_apply_sample_scoring(state: str, fold_input: Any, sample_scoring: dict[str, Any] | None) -> bool:
+    if sample_scoring is None:
+        return False
+    assemblies = sample_scoring.get("assemblies")
+    if assemblies is not None:
+        allowed = {assemblies} if isinstance(assemblies, str) else set(assemblies)
+        return state in allowed
+    if fold_input is None:
+        return True
+    protein_chain = str(sample_scoring.get("protein_chain", "A"))
+    ligand_chain = str(sample_scoring.get("ligand_chain", "B"))
+    ligand_ccd = sample_scoring.get("ligand_ccd")
+    has_protein = any(chain.id == protein_chain for chain in getattr(fold_input, "protein_chains", ()))
+    matching_ligands = [chain for chain in getattr(fold_input, "ligands", ()) if chain.id == ligand_chain]
+    if not has_protein or not matching_ligands:
+        return False
+    if ligand_ccd is not None:
+        wanted = str(ligand_ccd).lstrip("+")
+        return any(
+            wanted in {str(code).lstrip("+") for code in (ligand.ccd_ids or ())}
+            for ligand in matching_ligands
+        )
+    return True
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1425,9 +1473,25 @@ class RoseTTAFold3Evaluator(Evaluator):
             if (not isinstance(scoring, dict) or not scoring.get("reference_structure_path")
                     or not scoring.get("atom_mappings")):
                 raise ValueError("RF3 sample_scoring requires reference_structure_path and complete atom_mappings")
+            assemblies = scoring.get("assemblies")
+            if assemblies is not None:
+                if isinstance(assemblies, str):
+                    if not assemblies.strip():
+                        raise ValueError("RF3 sample_scoring.assemblies must contain nonempty assembly names")
+                elif (
+                    not isinstance(assemblies, (list, tuple))
+                    or not assemblies
+                    or any(not isinstance(item, str) or not item.strip() for item in assemblies)
+                ):
+                    raise ValueError("RF3 sample_scoring.assemblies must be a nonempty assembly name or list of names")
+            ligand_ccd = scoring.get("ligand_ccd")
+            if ligand_ccd is not None and (not isinstance(ligand_ccd, str) or not ligand_ccd.strip()):
+                raise ValueError("RF3 sample_scoring.ligand_ccd must be a nonempty CCD identifier")
             scoring_samples = scoring.get("sample_count")
-            configured_samples = settings.get("samples")
-            if int(5 if scoring_samples is None else scoring_samples) != int(5 if configured_samples is None else configured_samples):
+            if scoring_samples is not None and (isinstance(scoring_samples, bool) or int(scoring_samples) < 1):
+                raise ValueError("RF3 sample_scoring.sample_count must be a positive integer")
+            configured_samples = _rf3_configured_sample_count(settings)
+            if int(5 if scoring_samples is None else scoring_samples) != configured_samples:
                 raise ValueError("RF3 sample_scoring.sample_count must equal the actual native sample count")
         execution = CoreExecution.DAEMON if getattr(model_runner, "python_bin", None) else CoreExecution.LOCAL
         self.core_contract = replace(type(self).core_contract, execution=execution)
@@ -1532,11 +1596,21 @@ class RoseTTAFold3Evaluator(Evaluator):
             outputs = self.run_function(requests)
         with self._stage_span("postprocess"):
             scores = self._prepare_output(outputs, inputs, archive=archive)
+            scoring_cfg = config.get("sample_scoring")
             predictions = tuple(
-                _rf3_archive_predictions(state, response, {
-                    chain.id for chain in (*inputs[state].protein_chains,
-                                           *inputs[state].rna_chains, *inputs[state].dna_chains)
-                }, sample_scoring=config.get("sample_scoring"), fold_input=inputs[state])
+                _rf3_archive_predictions(
+                    state,
+                    response,
+                    {
+                        chain.id for chain in (*inputs[state].protein_chains,
+                                               *inputs[state].rna_chains, *inputs[state].dna_chains)
+                    },
+                    sample_scoring=(
+                        scoring_cfg if _should_apply_sample_scoring(state, inputs[state], scoring_cfg) else None
+                    ),
+                    fold_input=inputs[state],
+                    expected_seed=requests[state].rf3_overrides.get("seed"),
+                )
                 for state, response in outputs.items()
             )
         return scores, predictions
@@ -1544,10 +1618,15 @@ class RoseTTAFold3Evaluator(Evaluator):
     def _load_initial_sample(self, inputs, config, archive):
         """Import the retained native root through the normal Core evidence path."""
         from Bio.SeqUtils import seq1
-        from astrolabe.evaluators.ligand_sample_metrics import score_metrics
+        from astrolabe.evaluators.ligand_sample_metrics import (
+            ligand_sample_geometry_metrics,
+            score_metrics,
+            scoring_target_identity,
+        )
         from astrolabe.evaluators.rf3_ccd import validate_custom_prediction
         from astrolabe.runtime.runtime_support import atomic_text_writer
 
+        _validate_untemplated_sequence_config(config)
         initial = config["initial_sample"]
         if (not isinstance(initial, dict) or set(initial) != {"structure_path", "request_dir", "sample_id"}
                 or len(inputs) != 1 or not config.get("sample_scoring")):
@@ -1598,6 +1677,38 @@ class RoseTTAFold3Evaluator(Evaluator):
         if (not 0 <= score <= 1 or not 0 <= plddt <= 100 or not 0 <= ipsae <= 1
                 or min(ligand_rmsd, backbone_rmsd) < 0 or not np.isclose(score, reconstructed, rtol=0, atol=1e-12)):
             raise ValueError("RF3 initial_sample does not match the original four-term objective")
+        scoring_cfg = config["sample_scoring"]
+        if "scoring_target" in record and record["scoring_target"] != scoring_target_identity(scoring_cfg):
+            raise ValueError("RF3 initial_sample receipt was scored with a different sample_scoring target")
+        geometry = ligand_sample_geometry_metrics(path, config=scoring_cfg)
+        if (
+            not math.isclose(ligand_rmsd, geometry["ligand_pose_rmsd"], rel_tol=0.0, abs_tol=1e-6)
+            or not math.isclose(backbone_rmsd, geometry["protein_backbone_rmsd"], rel_tol=0.0, abs_tol=1e-6)
+        ):
+            raise ValueError(
+                "RF3 initial_sample recorded geometry metrics do not match the current sample_scoring target"
+            )
+        for label in (scoring_cfg.get("reference_regions") or {}):
+            region_key = f"{label}_backbone_rmsd"
+            recorded = metrics.get(region_key)
+            if (
+                type(recorded) not in (int, float)
+                or not np.isfinite(recorded)
+                or not math.isclose(recorded, geometry[region_key], rel_tol=0.0, abs_tol=1e-6)
+            ):
+                raise ValueError(
+                    f"RF3 initial_sample recorded {region_key} does not match the current sample_scoring target"
+                )
+        if "pocket_contact_retention" in metrics and "pocket_contact_retention" in geometry:
+            recorded = metrics["pocket_contact_retention"]
+            if (
+                type(recorded) not in (int, float)
+                or not np.isfinite(recorded)
+                or not math.isclose(recorded, geometry["pocket_contact_retention"], rel_tol=0.0, abs_tol=1e-6)
+            ):
+                raise ValueError(
+                    "RF3 initial_sample recorded pocket_contact_retention does not match the current sample_scoring target"
+                )
         key = SampleKey(sample_id, int(match[1]))
         # The retained native receipt qualifies this scalar, not unavailable
         # confidence arrays that historical exports need not retain.
@@ -1655,10 +1766,9 @@ class RoseTTAFold3Evaluator(Evaluator):
         base_overrides = _normalize_rf3_conf_container(self.rf3_conf)
         base_overrides.pop("_type", None)
         fixed_ligands = dict(base_overrides.pop("fixed_ligands", {}) or {})
+        _validate_untemplated_sequence_config(base_overrides)
         require_sequence = base_overrides.pop("require_untemplated_sequence", False)
         template_override = base_overrides.pop("template_selection", None)
-        if require_sequence and (template_override != [] or "sample_scoring" in base_overrides):
-            raise ValueError("RF3 untemplated sequence handoff requires template_selection: [] and no sample_scoring")
         base_overrides.pop("sample_scoring", None)
         base_overrides.pop("initial_sample", None)
         conformer_override = base_overrides.pop("ground_truth_conformer_selection", None)
