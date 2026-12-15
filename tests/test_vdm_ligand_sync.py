@@ -349,6 +349,14 @@ def test_backend_startup_validates_unified_catalog_and_interaction_validation(tm
     errors = validate_backend_settings("mutator", "vdm_ligand", bad_size, path="mutator.vdm", check_paths=True)
     assert any("unified_catalog" in e and "size mismatch" in e for e in errors)
 
+    # Existing catalog file missing required "bytes" field in manifest["files"] is rejected.
+    missing_bytes = _make_vdm_assets(tmp_path / "missing_bytes", with_manifest=True)
+    (Path(missing_bytes["unified_catalog"]) / "manifest.json").write_text(
+        json.dumps({"format": "vdm-unified-catalog-v1", "files": [{"file": "descriptor_xyz.npy"}]})
+    )
+    errors = validate_backend_settings("mutator", "vdm_ligand", missing_bytes, path="mutator.vdm", check_paths=True)
+    assert any("unified_catalog" in e and "byte size" in e for e in errors)
+
     # Wrong manifest format is rejected.
     bad_fmt = _make_vdm_assets(tmp_path / "bad_fmt", with_manifest=True)
     (Path(bad_fmt["unified_catalog"]) / "manifest.json").write_text(json.dumps({"format": "wrong-v0"}))
@@ -594,6 +602,23 @@ def test_task_requirements_resolves_interpolated_interaction_validation_and_prop
     assert "pyrosetta" in nested_req["required_imports"]
     assert "molfile_to_params" in nested_req["required_env_keys"]
 
+    # Relative OmegaConf interpolation (${....observer}) preserves real mutator.mutator_terms.<alias> depth.
+    rel_cfg = OmegaConf.create({
+        "observer": {"mode": "external"},
+        "molfile_to_params": "${oc.env:UNSET_TEST_MOLFILE_TO_PARAMS,???}",
+        **_task_cfg({"interaction_validation": "${....observer}"}),
+    })
+    rel_req = task_requirements(rel_cfg, inspect_installation=False)
+    assert "pyrosetta" in rel_req["required_imports"]
+    assert "molfile_to_params" in rel_req["required_env_keys"]
+    rel_usage = analyze_runtime_usage(rel_cfg)
+    assert any("vdm_ligand" in reason for reason in pyrosetta_consumers(rel_cfg, rel_usage))
+    from astrolabe.config.mutator_config import resolve_vdm_ligand_term
+
+    assert resolve_vdm_ligand_term(
+        OmegaConf.to_container(rel_cfg.mutator.mutator_terms.vdm, resolve=False), rel_cfg
+    )["interaction_validation"] == {"mode": "external"}
+
     # When VDM_DESIGN_ASSET_ROOT is set (required index) and term has concrete paths and is eligible,
     # missing/corrupt index errors propagate instead of silently falling back to fast_physical.
     assets = _make_vdm_assets(tmp_path / "req_idx", with_sampler=False, with_manifest=True)
@@ -616,9 +641,27 @@ def test_task_requirements_resolves_interpolated_interaction_validation_and_prop
     with pytest.raises(ValueError, match="VDM_DESIGN_ASSET_ROOT"):
         effective_vdm_ligand_interaction_validation(eligible_term)
 
-    # backend_startup surfaces the required index failure cleanly.
+    # backend_startup surfaces the required index failure cleanly both when interaction_validation
+    # is omitted and when fast_physical is explicitly configured.
     errors = validate_backend_settings("mutator", "vdm_ligand", eligible_term, path="mutator.vdm", check_paths=True)
     assert any("interaction_validation" in e and "VDM_DESIGN_ASSET_ROOT" in e for e in errors)
+
+    monkeypatch.setenv("VDM_DESIGN_ASSET_ROOT", str(tmp_path / "nonexistent_asset_root"))
+    explicit_fast_errors = validate_backend_settings(
+        "mutator",
+        "vdm_ligand",
+        {**eligible_term, "interaction_validation": {"mode": "fast_physical"}},
+        path="mutator.vdm",
+        check_paths=True,
+    )
+    assert any("VDM_DESIGN_ASSET_ROOT" in e for e in explicit_fast_errors)
+    assert validate_backend_settings(
+        "mutator",
+        "vdm_ligand",
+        {**eligible_term, "unified_catalog": assets["unified_catalog"], "interaction_validation": {"mode": "fast_physical"}},
+        path="mutator.vdm",
+        check_paths=True,
+    ) == []
 
     # Ineligible term (explicit unified_catalog) does NOT touch the required index.
     ineligible_term = {**eligible_term, "unified_catalog": assets["unified_catalog"]}

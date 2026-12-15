@@ -376,8 +376,8 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         req_imports.add("vdm_design")
         if any(
             str(term.get("_type") or "").strip().lower() == "vdm_ligand"
-            and vdm_ligand_uses_builtin_native_adapter(resolve_vdm_ligand_term(term, task_cfg))
-            for term in mutator_terms_used.values()
+            and vdm_ligand_uses_builtin_native_adapter(resolve_vdm_ligand_term(term, task_cfg, alias=alias))
+            for alias, term in mutator_terms_used.items()
         ):
             req_imports.add("pyrosetta")
     if any(t.lower() == "vdm_pair" for t in mutator_types_used):

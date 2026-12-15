@@ -81,7 +81,7 @@ def pyrosetta_consumers(cfg, usage):
                 resolve_vdm_ligand_term,
                 vdm_ligand_uses_builtin_native_adapter,
             )
-            needs = vdm_ligand_uses_builtin_native_adapter(resolve_vdm_ligand_term(term, cfg))
+            needs = vdm_ligand_uses_builtin_native_adapter(resolve_vdm_ligand_term(term, cfg, alias=alias))
         if kind in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton"}:
             proton_defaults = (cfg.get("mutator") or {}).get("ProtonPottsMPNN") or {}
             flags = ("preserve_disulfides", "protect_gly_pro")

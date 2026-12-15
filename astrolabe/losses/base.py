@@ -472,6 +472,9 @@ class LossEngine:
         # A later stage's entrance expression can read the current evaluation
         # using a term outside the current stage's active loss specs.
         states = set(oligomers)
+        defined_loss_terms = {
+            alias for alias, cfg in (self.defined_losses or {}).items() if cfg is not None
+        }
         for alias in self.defined_losses:
             try:
                 if loss_needs_sample_evidence(self.defined_losses[alias], states):
@@ -482,14 +485,15 @@ class LossEngine:
                 if self.active_loss_terms is not None and alias not in self.active_loss_terms:
                     continue
                 raise
-        for loss_name, spec in (getattr(self, "loss_specs", None) or {}).items():
-            loss_type = spec[0] if isinstance(spec, tuple) and spec else loss_name
-            if loss_needs_sample_evidence({"_type": loss_type}, states):
-                return True
+        param_free = set(self.registry.param_free_losses)
+        implicit_candidates = set()
+        for loss_name in (getattr(self, "loss_specs", None) or {}):
+            if loss_name not in defined_loss_terms and loss_name in param_free:
+                implicit_candidates.add(loss_name)
         if self.active_loss_terms is not None:
             for loss_name in self.active_loss_terms:
-                if loss_name not in self.defined_losses and loss_needs_sample_evidence({"_type": loss_name}, states):
-                    return True
+                if loss_name not in defined_loss_terms and loss_name in param_free:
+                    implicit_candidates.add(loss_name)
         stage_manager = getattr(getattr(self.runtime_context, "components", None), "stage_manager", None)
         if stage_manager is not None:
             entrances = [
@@ -506,11 +510,14 @@ class LossEngine:
                 entrance_losses = extract_loss_terms(
                     expressions=[*entrances, *(self.expression_terms[name] for name in used_expr_terms)],
                     excluded_terms=list(self.expression_terms.keys()),
-                    loss_aliases=set(self.defined_losses) | set(self.expression_terms) | set(self.registry.valid_losses),
+                    loss_aliases=defined_loss_terms | set(self.expression_terms) | set(self.registry.valid_losses),
                 )
                 for loss_name in entrance_losses:
-                    if loss_name not in self.defined_losses and loss_needs_sample_evidence({"_type": loss_name}, states):
-                        return True
+                    if loss_name not in defined_loss_terms and loss_name in param_free:
+                        implicit_candidates.add(loss_name)
+        for loss_name in implicit_candidates:
+            if loss_needs_sample_evidence({"_type": loss_name}, states):
+                return True
         return False
 
     def setup(

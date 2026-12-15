@@ -712,7 +712,45 @@ def validate_startup_config(
                     errors.append(f"loss.loss_terms.{alias}: explicit_core does not support live sample-level Loss")
             from astrolabe.runtime.runtime_usage import selected_losses
 
-            _, implicit_losses = selected_losses(raw)
+            loss_raw = raw.get("loss") if isinstance(raw.get("loss"), dict) else {}
+            raw_expr_terms = loss_raw.get("expression_terms")
+            if isinstance(raw_expr_terms, dict):
+                resolved_expr_terms = {}
+                for expr_name, expr_val in raw_expr_terms.items():
+                    if OmegaConf.is_config(cfg) and isinstance(expr_val, str) and "${" in expr_val:
+                        try:
+                            expr_val = cfg["loss"]["expression_terms"][expr_name]
+                        except (OmegaConfBaseException, KeyError, AttributeError):
+                            pass
+                    resolved_expr_terms[expr_name] = expr_val
+                resolved_loss = {**loss_raw, "expression_terms": resolved_expr_terms}
+            else:
+                resolved_loss = loss_raw
+            resolved_stages_for_losses = {}
+            for stage_name, stage_val in stages.items():
+                if (
+                    OmegaConf.is_config(cfg)
+                    and isinstance(stage_val, dict)
+                    and isinstance(stage_val.get("active_loss_terms"), str)
+                    and "${" in stage_val["active_loss_terms"]
+                ):
+                    try:
+                        active_val = cfg.stages[stage_name].get("active_loss_terms")
+                        stage_val = {
+                            **stage_val,
+                            "active_loss_terms": (
+                                OmegaConf.to_container(active_val, resolve=True)
+                                if OmegaConf.is_config(active_val) else active_val
+                            ),
+                        }
+                    except (OmegaConfBaseException, KeyError, AttributeError):
+                        pass
+                resolved_stages_for_losses[stage_name] = stage_val
+            _, implicit_losses = selected_losses({
+                **raw,
+                "stages": resolved_stages_for_losses,
+                "loss": resolved_loss,
+            })
             for name in sorted(implicit_losses):
                 if loss_needs_sample_evidence({"_type": name}, states):
                     errors.append(f"stages: explicit_core does not support live sample-level Loss {name!r}")

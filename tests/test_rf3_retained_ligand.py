@@ -954,3 +954,230 @@ def test_bare_ligand_sample_weighted_score_in_stage_expression_enables_sample_ev
         assert weighted_score == pytest.approx(weighted)
         assert computed["AB"]["ligand_sample_weighted_score"] == pytest.approx(weighted)
 
+
+def test_loss_engine_needs_sample_evidence_respects_for_scoping_and_pair_pae_params():
+    from omegaconf import OmegaConf
+    from astrolabe.config.startup_validation import StartupValidationError, validate_startup_config
+    from astrolabe.design.stage_manager import StageManager
+    from astrolabe.losses.base import LossEngine
+
+    state = global_config.RuntimeState()
+    ctx = ActiveRuntimeContext.from_runtime_context(state)
+    with use_runtime_context(ctx):
+        # Explicit _for: [AB] ligand_sample_weighted_score only needs sample evidence for AB, not A.
+        engine_scoped = LossEngine(
+            {
+                "loss_terms": {
+                    "lig_ab": {"_type": "ligand_sample_weighted_score", "_for": ["AB"]},
+                },
+                "expression_terms": {},
+            },
+            runtime_context=ctx,
+        )
+        engine_scoped.setup("lig_ab", None, None)
+        assert engine_scoped.needs_sample_loss_evidence(["A"]) is False
+        assert engine_scoped.needs_sample_loss_evidence(["AB"]) is True
+
+        # Explicit _for: [AB] interchain_pae does not crash when checking needs_sample_loss_evidence.
+        engine_ipae = LossEngine(
+            {
+                "loss_terms": {
+                    "ipae_ab": {
+                        "_type": "interchain_pae",
+                        "_for": ["AB"],
+                        "left": {"expression": "chain A", "identity": "protomer", "source": "sample"},
+                        "right": {"expression": "chain B", "identity": "protomer", "source": "sample"},
+                        "direction": "both",
+                        "reduction": "mean",
+                    },
+                },
+                "expression_terms": {},
+            },
+            runtime_context=ctx,
+        )
+        engine_ipae.setup("ipae_ab", None, None)
+        assert engine_ipae.needs_sample_loss_evidence(["A"]) is False
+        assert engine_ipae.needs_sample_loss_evidence(["AB"]) is True
+
+        # Interpolated stage expression containing bare ligand_sample_weighted_score is detected by
+        # both LossEngine/StageManager and startup_validation under explicit_core.
+        interp_stage_cfg = OmegaConf.create({
+            "score_expr": "ligand_sample_weighted_score",
+            "stages": {
+                "default": {
+                    "evaluator": "rf3",
+                    "mutators": ["m"],
+                    "oligo": ["AB"],
+                    "mutation_num": 1,
+                    "weighted_score_expression": "${score_expr}",
+                },
+            },
+        })
+        engine_interp = LossEngine({"loss_terms": {}, "expression_terms": {}}, runtime_context=ctx)
+        stages = StageManager(interp_stage_cfg.stages, loss_computer=engine_interp, runtime_context=ctx)
+        ctx.components.stage_manager = stages
+        engine_interp.setup(stages.stage_args["default"].weighted_score_expression, None, None)
+        assert engine_interp.needs_sample_loss_evidence(["AB"]) is True
+
+    explicit_core_cfg = OmegaConf.create({
+        "task_name": "explicit_core_interp_sample",
+        "steps": 1,
+        "repeats": 1,
+        "seed": 17,
+        "seqs": {"A": "ACDEFGHIKLMNPQRSTVWY"},
+        "types": {"A": "protein"},
+        "homologies": {},
+        "skip_complex_poses": True,
+        "score_expr": "ligand_sample_weighted_score",
+        "explicit_core": {
+            "schema": "astrolabe.af3-explicit-core/v1",
+            "rng_seeds": [17],
+            "conditions": [],
+        },
+        "evaluator": {
+            "evaluator_terms": {
+                "Alphafold3": {
+                    "_type": "Alphafold3",
+                    "execution_mode": "daemon",
+                    "model_dir": "/models/alphafold3",
+                    "num_seeds": 1,
+                    "num_samples": 1,
+                    "num_recycles": 1,
+                    "flash_attention_implementation": "triton",
+                    "buckets": [256],
+                    "bucket_pad_tolerance": 256,
+                    "run_data_pipeline": False,
+                    "run_inference": True,
+                    "save_all_samples": True,
+                },
+            },
+        },
+        "mutator": {"mutator_terms": {"MCMC": {"_type": "MCMC"}}},
+        "stages": {
+            "default": {
+                "evaluator": "Alphafold3",
+                "oligo": ["A"],
+                "mutators": ["MCMC"],
+                "mutation_num": 0,
+                "weighted_score_expression": "${score_expr}",
+            },
+        },
+    })
+    with pytest.raises(StartupValidationError, match="explicit_core does not support live sample-level Loss"):
+        validate_startup_config(explicit_core_cfg, check_dependencies=False, resolve_environment=False)
+
+    # Also catch bare ligand_sample_weighted_score inside an interpolated loss.expression_terms entry.
+    explicit_core_expr_term_cfg = OmegaConf.merge(
+        explicit_core_cfg,
+        {
+            "loss": {"expression_terms": {"wrapped_score": "${score_expr}"}},
+            "stages": {"default": {"weighted_score_expression": "wrapped_score"}},
+        },
+    )
+    with pytest.raises(StartupValidationError, match="explicit_core does not support live sample-level Loss"):
+        validate_startup_config(explicit_core_expr_term_cfg, check_dependencies=False, resolve_environment=False)
+
+
+def test_evaluate_core_projected_validates_sample_scoring_before_running_inference(tmp_path):
+    ref_cif = _write_synthetic_complex_cif(tmp_path / "ref.cif")
+    runner = NoInference()
+    cfg = {
+        "diffusion_batch_size": 1,
+        "sample_scoring": {
+            "reference_structure_path": str(ref_cif),
+            "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+            "sample_count": 1,
+            "assemblies": ["A"],
+        },
+    }
+    fold_a = CoreInput(name="A", chains=(ProteinChain(id="A", sequence="A" * 22, ptms=()),), rng_seeds=(7,))
+    evaluator = RoseTTAFold3Evaluator(runner, tmp_path / "rf3_fail_fast", cfg)
+    with pytest.raises(ValueError, match="lacks protein chain .* or ligand chain"):
+        evaluator._evaluate_core_projected({"A": fold_a}, {"step": 1})
+    assert runner.calls == 0
+
+
+def test_initial_sample_accepts_legacy_scoring_target_without_optional_filter_keys(tmp_path):
+    from astrolabe.evaluators.ligand_sample_metrics import scoring_target_identity
+
+    ref_cif = _write_synthetic_complex_cif(tmp_path / "ref_legacy.cif")
+    req_dir = tmp_path / "step_000_AB_legacy"
+    sample_id = "seed-7_sample-0"
+    sample_dir = req_dir / req_dir.name / sample_id
+    retained_cif = _write_synthetic_complex_cif(sample_dir / f"{req_dir.name}_{sample_id}_model.cif")
+
+    plddt, ipsae, lig_rmsd, bb_rmsd = 85.0, 0.9, 0.0, 0.0
+    weighted = (plddt / 100.0 + ipsae + 1.0 + 1.0) / 4.0
+    base_scoring = {
+        "reference_structure_path": str(ref_cif),
+        "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+        "sample_count": 1,
+    }
+    legacy_target = {
+        k: v for k, v in scoring_target_identity(base_scoring).items()
+        if k not in {"ligand_ccd", "assemblies"}
+    }
+    (req_dir / "ligand_sample_scores.json").write_text(json.dumps({
+        "oligo": "AB",
+        "protein_sequences": {"A": "A" * 22},
+        "definition": "rf3_ligand_four_term_911290ce",
+        "scoring_target": legacy_target,
+        "samples": [{
+            "sample_id": sample_id,
+            "valid": True,
+            "structure_path": str(retained_cif.resolve()),
+            "metrics": {
+                "ligand_plddt": plddt,
+                "ligand_ipsae_min": ipsae,
+                "ligand_pose_rmsd": lig_rmsd,
+                "protein_backbone_rmsd": bb_rmsd,
+                "weighted_score": weighted,
+            },
+        }],
+    }))
+    fold = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 22, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7,),
+        user_ccd=_SYNTHETIC_CCD,
+    )
+    base_cfg = {
+        "diffusion_batch_size": 1,
+        "sample_scoring": base_scoring,
+        "initial_sample": {
+            "structure_path": str(retained_cif),
+            "request_dir": str(req_dir),
+            "sample_id": sample_id,
+        },
+    }
+
+    state = global_config.RuntimeState()
+    state.get_owner("current_run_state").step = 0
+    state.get_owner("runtime_resources").out_dir = tmp_path / "run_out"
+    runner = NoInference()
+    with use_runtime_context(ActiveRuntimeContext.from_runtime_context(state)):
+        # Accepted when current config omits both ligand_ccd and assemblies.
+        ok_eval = RoseTTAFold3Evaluator(runner, tmp_path / "rf3_legacy_ok", base_cfg)
+        scores = ok_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+        assert ligand_sample_weighted_score(scores) == {"AB": pytest.approx(weighted)}
+
+        # Rejected when current config sets ligand_ccd.
+        ccd_eval = RoseTTAFold3Evaluator(
+            runner,
+            tmp_path / "rf3_legacy_ccd",
+            {**base_cfg, "sample_scoring": {**base_scoring, "ligand_ccd": "LIG"}},
+        )
+        with pytest.raises(ValueError, match="different sample_scoring target"):
+            ccd_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+
+        # Rejected when current config sets assemblies.
+        asm_eval = RoseTTAFold3Evaluator(
+            runner,
+            tmp_path / "rf3_legacy_asm",
+            {**base_cfg, "sample_scoring": {**base_scoring, "assemblies": ["AB"]}},
+        )
+        with pytest.raises(ValueError, match="different sample_scoring target"):
+            asm_eval.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+        assert runner.calls == 0
+
+

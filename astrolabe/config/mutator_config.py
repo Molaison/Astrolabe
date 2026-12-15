@@ -814,8 +814,34 @@ def _has_interpolation(value) -> bool:
     return False
 
 
-def resolve_vdm_ligand_term(term, root_cfg=None):
-    """Resolve OmegaConf interpolations on a vdm_ligand term without touching unrelated keys."""
+def _locate_vdm_ligand_alias(term, raw_root):
+    mutator = raw_root.get("mutator")
+    if not isinstance(mutator, Mapping):
+        return None
+    mut_terms = mutator.get("mutator_terms")
+    if not isinstance(mut_terms, Mapping):
+        return None
+    for candidate_alias, candidate in mut_terms.items():
+        if candidate is term:
+            return str(candidate_alias)
+    term_dict = dict(term)
+    for candidate_alias, candidate in mut_terms.items():
+        if isinstance(candidate, Mapping) and dict(candidate) == term_dict:
+            return str(candidate_alias)
+    partial_matches = [
+        str(candidate_alias)
+        for candidate_alias, candidate in mut_terms.items()
+        if isinstance(candidate, Mapping)
+        and str(candidate.get("_type", "")).strip().lower() == "vdm_ligand"
+        and all(k in term and term[k] == v for k, v in candidate.items())
+    ]
+    if len(partial_matches) == 1:
+        return partial_matches[0]
+    return None
+
+
+def resolve_vdm_ligand_term(term, root_cfg=None, *, alias=None):
+    """Resolve OmegaConf interpolations on a vdm_ligand term in place without touching unrelated keys."""
     if not isinstance(term, Mapping) or root_cfg is None:
         return term
     fields_to_resolve = [
@@ -824,7 +850,7 @@ def resolve_vdm_ligand_term(term, root_cfg=None):
     ]
     if not fields_to_resolve:
         return term
-    from omegaconf import OmegaConf
+    from omegaconf import DictConfig, OmegaConf
     from omegaconf.errors import OmegaConfBaseException
 
     raw_root = OmegaConf.to_container(root_cfg, resolve=False) if OmegaConf.is_config(root_cfg) else root_cfg
@@ -832,16 +858,37 @@ def resolve_vdm_ligand_term(term, root_cfg=None):
         return term
     base = OmegaConf.create(raw_root)
     resolved = dict(term)
+    target_alias = str(alias) if alias is not None else _locate_vdm_ligand_alias(term, raw_root)
+
+    target_node = None
+    try:
+        mutator_node = base.get("mutator")
+        if isinstance(mutator_node, DictConfig):
+            terms_node = mutator_node.get("mutator_terms")
+            if isinstance(terms_node, DictConfig) and target_alias is not None and target_alias in terms_node:
+                candidate = terms_node.get(target_alias)
+                if isinstance(candidate, DictConfig):
+                    target_node = candidate
+    except OmegaConfBaseException:
+        target_node = None
+    if target_node is None:
+        if not isinstance(raw_root.get("mutator"), Mapping):
+            base["mutator"] = {}
+        if not isinstance(raw_root.get("mutator", {}).get("mutator_terms") if isinstance(raw_root.get("mutator"), Mapping) else None, Mapping):
+            base["mutator"]["mutator_terms"] = {}
+        probe_alias = target_alias or "_vdm_probe"
+        base["mutator"]["mutator_terms"][probe_alias] = resolved
+        target_node = base["mutator"]["mutator_terms"][probe_alias]
+
+    raw_target = OmegaConf.to_container(target_node, resolve=False)
     for field in fields_to_resolve:
         try:
-            base["_vdm_probe"] = resolved[field]
-            value = base["_vdm_probe"]
+            if not isinstance(raw_target, Mapping) or raw_target.get(field) != resolved[field]:
+                target_node[field] = resolved[field]
+            value = target_node[field]
             resolved[field] = OmegaConf.to_container(value, resolve=True) if OmegaConf.is_config(value) else value
         except OmegaConfBaseException:
             pass
-        finally:
-            if "_vdm_probe" in base:
-                del base["_vdm_probe"]
     return resolved
 
 

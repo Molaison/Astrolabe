@@ -1609,13 +1609,17 @@ class RoseTTAFold3Evaluator(Evaluator):
         config = _normalize_rf3_conf_container(self.rf3_conf)
         if config.get("initial_sample") is not None and _get_current_step(runtime_config) == 0:
             return self._load_initial_sample(inputs, config, archive)
+        scoring_cfg = config.get("sample_scoring")
         with self._stage_span("prepare"):
+            score_assembly = {
+                state: _should_apply_sample_scoring(state, fold_input, scoring_cfg)
+                for state, fold_input in inputs.items()
+            }
             requests = self._prepare_input(inputs, runtime_config, archive=archive)
         with self._stage_span("infer"):
             outputs = self.run_function(requests)
         with self._stage_span("postprocess"):
             scores = self._prepare_output(outputs, inputs, archive=archive)
-            scoring_cfg = config.get("sample_scoring")
             predictions = tuple(
                 _rf3_archive_predictions(
                     state,
@@ -1624,9 +1628,7 @@ class RoseTTAFold3Evaluator(Evaluator):
                         chain.id for chain in (*inputs[state].protein_chains,
                                                *inputs[state].rna_chains, *inputs[state].dna_chains)
                     },
-                    sample_scoring=(
-                        scoring_cfg if _should_apply_sample_scoring(state, inputs[state], scoring_cfg) else None
-                    ),
+                    sample_scoring=(scoring_cfg if score_assembly[state] else None),
                     fold_input=inputs[state],
                     expected_seed=requests[state].rf3_overrides.get("seed"),
                 )
@@ -1702,8 +1704,13 @@ class RoseTTAFold3Evaluator(Evaluator):
                 or min(ligand_rmsd, backbone_rmsd) < 0 or not np.isclose(score, reconstructed, rtol=0, atol=1e-12)):
             raise ValueError("RF3 initial_sample does not match the original four-term objective")
         scoring_cfg = config["sample_scoring"]
-        if "scoring_target" in record and record["scoring_target"] != scoring_target_identity(scoring_cfg):
-            raise ValueError("RF3 initial_sample receipt was scored with a different sample_scoring target")
+        if "scoring_target" in record:
+            recorded_target = record["scoring_target"]
+            if isinstance(recorded_target, dict):
+                recorded_target = {"ligand_ccd": None, "assemblies": None, **recorded_target}
+            expected_target = {"ligand_ccd": None, "assemblies": None, **scoring_target_identity(scoring_cfg)}
+            if recorded_target != expected_target:
+                raise ValueError("RF3 initial_sample receipt was scored with a different sample_scoring target")
         geometry = ligand_sample_geometry_metrics(path, config=scoring_cfg)
         if (
             not math.isclose(ligand_rmsd, geometry["ligand_pose_rmsd"], rel_tol=0.0, abs_tol=1e-6)

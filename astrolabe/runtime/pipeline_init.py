@@ -1106,7 +1106,7 @@ def _needs_molfile_to_params(args, *, runtime_context=None) -> bool:
     enabled = mutators.get("enabled_aliases")
     native_vdm = any(
         str(term.get("_type", "")).lower() == "vdm_ligand"
-        and vdm_ligand_uses_builtin_native_adapter(resolve_vdm_ligand_term(term, args))
+        and vdm_ligand_uses_builtin_native_adapter(resolve_vdm_ligand_term(term, args, alias=alias))
         for alias, term in terms.items()
         if term is not None and (enabled is None or alias in enabled)
     )

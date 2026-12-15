@@ -909,16 +909,18 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                                     if not target.is_file():
                                         fail('unified_catalog', f'missing catalog file {rel} in {unified}')
                                         continue
-                                    if 'bytes' in entry:
-                                        expected_bytes = entry['bytes']
-                                        if (
-                                            isinstance(expected_bytes, bool)
-                                            or not isinstance(expected_bytes, int)
-                                            or expected_bytes < 0
-                                        ):
-                                            fail('unified_catalog', f'invalid byte size for catalog file {rel} in manifest.json')
-                                        elif target.stat().st_size != expected_bytes:
-                                            fail('unified_catalog', f'catalog file size mismatch for {rel} in {unified}')
+                                    if 'bytes' not in entry:
+                                        fail('unified_catalog', f'missing byte size for catalog file {rel} in manifest.json')
+                                        continue
+                                    expected_bytes = entry['bytes']
+                                    if (
+                                        isinstance(expected_bytes, bool)
+                                        or not isinstance(expected_bytes, int)
+                                        or expected_bytes < 0
+                                    ):
+                                        fail('unified_catalog', f'invalid byte size for catalog file {rel} in manifest.json')
+                                    elif target.stat().st_size != expected_bytes:
+                                        fail('unified_catalog', f'catalog file size mismatch for {rel} in {unified}')
             if unified is not None and multi_site is False:
                 fail('unified_catalog', 'unified_catalog requires multi_site=true')
             compiled = asset('compiled_catalog', kind='dir') if value('compiled_catalog') not in _MISSING else None
@@ -978,6 +980,29 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                 except ValueError as exc:
                     fail('interaction_validation', str(exc))
                     iv = None
+            elif check_paths and os.environ.get('VDM_DESIGN_ASSET_ROOT') and bundled_sampler is not None:
+                db_val, map_val, repo_val = cfg.get('database_path'), cfg.get('cg_atommap'), cfg.get('repo_path')
+                if (
+                    isinstance(db_val, (str, os.PathLike))
+                    and isinstance(map_val, (str, os.PathLike))
+                    and isinstance(repo_val, (str, os.PathLike))
+                ):
+                    db_str, map_str, repo_str = os.fspath(db_val), os.fspath(map_val), os.fspath(repo_val)
+                    if (
+                        db_str and map_str and repo_str
+                        and '${' not in db_str and '${' not in map_str and '${' not in repo_str
+                        and Path(db_str).expanduser().is_dir()
+                        and Path(map_str).expanduser().is_file()
+                    ):
+                        try:
+                            from astrolabe.mutators.vdm_ligand_assets import configured_index
+                        except ImportError:
+                            configured_index = None
+                        if configured_index is not None:
+                            try:
+                                configured_index(cfg)
+                            except (OSError, ValueError) as exc:
+                                fail('VDM_DESIGN_ASSET_ROOT', str(exc))
             if iv is not None and not (allow_unresolved and isinstance(iv, str) and '${' in iv):
                 if not isinstance(iv, Mapping):
                     fail('interaction_validation', 'expected a configuration mapping')
