@@ -883,6 +883,72 @@ def _resolve_chain_indices_for_oligo(
     return resolved
 
 
+@loss_registry.register(
+    result_scope="object", unit="dimensionless", name="ligand_sample_weighted_score",
+    description="Mean of valid native RF3 per-sample ligand and backbone composite scores",
+    supports_oligomer_specific=True,
+)
+def ligand_sample_weighted_score(eval_result):
+    from pathlib import Path
+    from astrolabe.evaluators.ligand_sample_metrics import DEFINITION, VALID_METRIC, WEIGHTED_METRIC
+    from astrolabe.evaluators.scores import Scores
+
+    evidence = getattr(eval_result, "sample_loss_evidence", {})
+    bound_scores = isinstance(eval_result, Scores)
+    result = {}
+    for assembly in eval_result.names:
+        item = evidence.get(assembly)
+        if item is None:
+            raise ValueError(f"RF3 ligand objective requires native sample evidence for {assembly}")
+        prediction = item.prediction
+        if prediction.state != assembly:
+            raise ValueError(f"RF3 ligand objective received sample evidence for wrong state: {assembly!r}")
+        if bound_scores:
+            item_input = getattr(item, "input", None)
+            if item_input is not None and item_input.oligomer != assembly:
+                raise ValueError(f"RF3 ligand objective received input evidence for wrong state: {assembly!r}")
+            records_by_sample = {}
+            for record in eval_result.overall.native:
+                if (record.subject == assembly and record.request_id == item.request_id
+                        and record.metric.name in {VALID_METRIC, WEIGHTED_METRIC}):
+                    records_by_sample.setdefault(record.sample, []).append(record)
+        values = []
+        for sample in prediction.samples:
+            if bound_scores:
+                records = tuple(records_by_sample.get(sample.key, ()))
+                if len({(record.producer, record.candidate_id, record.proposal_id)
+                        for record in records}) > 1:
+                    raise ValueError(f"Ambiguous RF3 ligand sample producer or candidate for {assembly}/{sample.key}")
+                if sample.structure is not None:
+                    sample_path = Path(sample.structure).resolve()
+                    for record in records:
+                        artifact = record.artifact
+                        if (artifact is None or artifact.assembly != assembly or artifact.sample != sample.key
+                                or artifact.path.resolve() != sample_path):
+                            raise ValueError(
+                                f"RF3 ligand score is not bound to original sample coordinates for {assembly}/{sample.key}"
+                            )
+                metrics = {record.metric.name: record.metric for record in records if record.status == "present"}
+            else:
+                metrics = {metric.name: metric for metric in sample.metrics
+                           if metric.name in {VALID_METRIC, WEIGHTED_METRIC}}
+            valid = metrics.get(VALID_METRIC)
+            if valid is None or valid.definition != DEFINITION or valid.unit != "boolean" or valid.axes:
+                raise ValueError(f"Missing qualified RF3 ligand validity for {assembly}/{sample.key}")
+            if not valid.values:
+                continue
+            metric = metrics.get(WEIGHTED_METRIC)
+            if (metric is None or metric.definition != DEFINITION or metric.unit != "fraction" or metric.axes
+                    or not np.isscalar(metric.values) or not np.isfinite(metric.values)
+                    or not 0 <= metric.values <= 1):
+                raise ValueError(f"Missing qualified RF3 ligand score for {assembly}/{sample.key}")
+            values.append(float(metric.values))
+        if not values:
+            raise ValueError(f"No valid native RF3 ligand sample for {assembly}")
+        result[assembly] = float(np.mean(values))
+    return result
+
+
 def _calc_d0_array(L) -> np.ndarray:
     """IPSAE d0(L) with minimum value 1.0.
 

@@ -6,6 +6,7 @@ remote service readiness.
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import math
@@ -854,9 +855,58 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             if check_paths and repo is not None and '${' not in str(repo):
                 sampler = repo / 'vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py'
                 if not sampler.is_file():
-                    fail('repo_path', f'missing {sampler.relative_to(repo)}')
+                    spec = importlib.util.find_spec('vdm_design')
+                    if spec is not None and spec.submodule_search_locations:
+                        for location in spec.submodule_search_locations:
+                            candidate = Path(location) / 'vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py'
+                            if candidate.is_file():
+                                sampler = candidate
+                                break
+                if not sampler.is_file():
+                    fail('repo_path', 'missing vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py')
                 elif value('multi_site') is True and '--defer_clashes' not in sampler.read_text():
                     fail('repo_path', 'multi_site requires Designer with deferred sidechain clash screening')
+            multi_site = value('multi_site')
+            unified = asset('unified_catalog', kind='dir') if value('unified_catalog') not in _MISSING else None
+            if check_paths and unified is not None and '${' not in str(unified) and unified.is_dir():
+                if not (unified / 'manifest.json').is_file():
+                    fail('unified_catalog', f'missing manifest.json in {unified}')
+            if unified is not None and multi_site is False:
+                fail('unified_catalog', 'unified_catalog requires multi_site=true')
+            compiled = asset('compiled_catalog', kind='dir') if value('compiled_catalog') not in _MISSING else None
+            if check_paths and compiled is not None and '${' not in str(compiled) and compiled.is_dir():
+                if not (compiled / 'catalog.json').is_file():
+                    fail('compiled_catalog', f'missing catalog.json in {compiled}')
+            pl = asset('pl_catalog', kind='dir') if value('pl_catalog') not in _MISSING else None
+            if check_paths and pl is not None and '${' not in str(pl) and pl.is_dir():
+                if not (pl / 'build.json').is_file():
+                    fail('pl_catalog', f'missing build.json in {pl}')
+            if pl is not None and multi_site is False:
+                fail('pl_catalog', 'pl_catalog requires multi_site=true')
+            compiled_pl = asset('compiled_pl_catalog', kind='dir') if value('compiled_pl_catalog') not in _MISSING else None
+            if check_paths and compiled_pl is not None and '${' not in str(compiled_pl) and compiled_pl.is_dir():
+                if not (compiled_pl / 'catalog.json').is_file():
+                    fail('compiled_pl_catalog', f'missing catalog.json in {compiled_pl}')
+            if compiled_pl is not None and pl is None:
+                fail('compiled_pl_catalog', 'compiled_pl_catalog requires pl_catalog')
+            if value('pl_query_groups') not in _MISSING:
+                asset('pl_query_groups')
+                if pl is None and unified is None:
+                    fail('pl_query_groups', 'pl_query_groups requires pl_catalog or unified_catalog')
+            if value('goal_context') not in _MISSING:
+                asset('goal_context')
+                if multi_site is False or compiled is None:
+                    fail('goal_context', 'goal_context requires multi_site=true and compiled_catalog')
+            iv = cfg.get('interaction_validation')
+            if iv is not None and not (allow_unresolved and isinstance(iv, str) and '${' in iv):
+                if not isinstance(iv, Mapping):
+                    fail('interaction_validation', 'expected a configuration mapping')
+                else:
+                    mode = iv.get('mode')
+                    if mode is not None and mode not in {'fast_physical', 'external'}:
+                        fail('interaction_validation', 'mode must be fast_physical or external')
+                    elif mode is None and not iv.get('command'):
+                        fail('interaction_validation', 'requires mode or nonempty command')
         elif normalized_kind == 'vdm_pair':
             asset('library_path', required=True)
             if value('site_map') not in _MISSING:

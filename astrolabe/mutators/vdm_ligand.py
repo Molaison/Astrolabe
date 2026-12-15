@@ -1,5 +1,6 @@
 """Map the native VDMLigand trajectory to the installed vdm-design library."""
 from collections import Counter
+from collections.abc import Mapping
 import json
 import logging
 import os
@@ -40,12 +41,35 @@ class VdmLigandMutator(DesignEngine, Mutator):
 
     def __init__(self, *, position_selector=None, multi_site=True, **options):
         self.position_selector = position_selector
+        adapter = None
+        requested_validation = options.get("interaction_validation")
+        if (
+            isinstance(requested_validation, Mapping)
+            and str(requested_validation.get("mode") or "").strip().lower() == "external"
+            and requested_validation.get("command") is None
+        ):
+            unknown = set(requested_validation) - {"mode", "command", "env", "config", "timeout_seconds"}
+            if unknown:
+                raise ValueError(f"Unknown interaction_validation fields: {sorted(unknown)}")
+            output_dir = options.get("output_dir")
+            if output_dir is None:
+                raise ValueError("vdm_ligand external validation requires output_dir")
+            adapter = NativeValidationAdapter(Path(output_dir).resolve() / "native-validation")
+            merged = dict(adapter.settings)
+            if requested_validation.get("env") is not None:
+                if not isinstance(requested_validation["env"], Mapping):
+                    raise ValueError("Invalid interaction_validation env or config")
+                merged["env"] = {**merged["env"], **dict(requested_validation["env"])}
+            if requested_validation.get("config") is not None:
+                if not isinstance(requested_validation["config"], Mapping):
+                    raise ValueError("Invalid interaction_validation env or config")
+                merged["config"] = {**merged["config"], **dict(requested_validation["config"])}
+            if requested_validation.get("timeout_seconds") is not None:
+                merged["timeout_seconds"] = requested_validation["timeout_seconds"]
+            options = {**options, "interaction_validation": merged}
         super().__init__(asset_root=asset_directory(), require_index=bool(os.environ.get("VDM_DESIGN_ASSET_ROOT")),
                          multi_site=multi_site, **options)
-        self._native_validation_adapter = None
-        if self.interaction_validation is None:
-            self._native_validation_adapter = NativeValidationAdapter(self.output_dir / "native-validation")
-            self.interaction_validation = self._native_validation_adapter.settings
+        self._native_validation_adapter = adapter
 
     def prepare_mutation_input(self, protomers, evaluation_scores, runtime_config):
         self.last_mutation_telemetry = {}

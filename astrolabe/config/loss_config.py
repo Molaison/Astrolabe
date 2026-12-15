@@ -332,6 +332,9 @@ def loss_oligomers(options):
 
 def loss_needs_sample_evidence(options, states):
     kind = options.get("_type") if isinstance(options, Mapping) else None
+    if kind == "ligand_sample_weighted_score":
+        scoped = loss_oligomers(options)
+        return scoped is None or bool(states.intersection(scoped))
     if not isinstance(kind, str) or kind not in SAMPLE_SELECTOR_LOSSES:
         return False
     source, _ = resolve_sample_loss_selectors(kind, options)

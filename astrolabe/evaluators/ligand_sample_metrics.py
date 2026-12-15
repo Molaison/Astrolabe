@@ -1,0 +1,179 @@
+"""The original RF3 four-term ligand objective, bound to native sample axes.
+
+Formula and valid-sample reduction originate in 911290ce. Native axes use the
+current SamplePrediction contract; missing observations never become zero.
+"""
+
+from dataclasses import replace
+import json
+
+import numpy as np
+
+from astrolabe.evaluators.contract import Metric
+from astrolabe.runtime.runtime_support import atomic_text_writer
+from astrolabe.losses.confidence import _ipsae_directional
+from astrolabe.losses.interaction import (
+    _alignment_chain_pairs, _kabsch_transform,
+    _protein_alignment_arrays_from_structure_file, _structure_model_from_file,
+)
+
+
+DEFINITION = "rf3_ligand_four_term_911290ce"
+WEIGHTED_METRIC = "ligand_sample_weighted_score"
+VALID_METRIC = "ligand_sample_valid"
+
+
+def _metric(sample, name, rank, unit):
+    rows = [metric for metric in sample.metrics if metric.name == name]
+    if len(rows) != 1 or len(rows[0].axes) != rank or rows[0].unit != unit:
+        raise ValueError(f"{sample.key}: requires one native {name} with {rank} mapped axes and unit {unit}")
+    return rows[0]
+
+
+def ligand_sample_metrics(sample, *, config):
+    """Score one actual sample without changing the historical objective."""
+    protein = str(config.get("protein_chain", "A"))
+    ligand = str(config.get("ligand_chain", "B"))
+    reference_protein = str(config.get("reference_protein_chain", "A"))
+    reference_ligand = str(config.get("reference_ligand_chain", "B"))
+    plddt = _metric(sample, "atom_plddt", 1, "fraction")
+    pae = _metric(sample, "pae", 2, "angstrom")
+    frames = _metric(sample, "reference_frame_mask", 1, "boolean")
+    atom_labels = plddt.axes[0].labels
+    token_labels = pae.axes[0].labels
+    if (not atom_labels or not token_labels or pae.axes[1] != pae.axes[0]
+            or frames.axes[0] != pae.axes[0]):
+        raise ValueError("RF3 ligand scoring needs matching native atom/token identities and frame axes")
+    atom_values = np.asarray(plddt.values, dtype=float)
+    matrix = np.asarray(pae.values, dtype=float)
+    frame_mask = np.asarray(frames.values)
+    if (atom_values.shape != (len(atom_labels),) or not np.isfinite(atom_values).all()
+            or np.any((atom_values < 0) | (atom_values > 1))
+            or matrix.shape != (len(token_labels), len(token_labels)) or not np.isfinite(matrix).all()
+            or frame_mask.dtype.kind != "b" or frame_mask.shape != (len(token_labels),)):
+        raise ValueError("RF3 ligand scoring requires finite native confidence with valid units and shapes")
+    ligand_indices = [i for i, label in enumerate(atom_labels) if label.chain_id == ligand]
+    a = np.asarray([i for i, label in enumerate(token_labels) if label.chain_id == protein], dtype=int)
+    b = np.asarray([i for i, label in enumerate(token_labels) if label.chain_id == ligand], dtype=int)
+    a_rows, b_rows = a[frame_mask[a]], b[frame_mask[b]]
+    if not ligand_indices or not a_rows.size or not b_rows.size:
+        raise ValueError("Each selected RF3 chain needs native tokens and a valid alignment frame")
+    interface = min(
+        _ipsae_directional(matrix, chain_a_idx=a_rows, chain_b_idx=b, pae_cutoff=10.),
+        _ipsae_directional(matrix, chain_a_idx=b_rows, chain_b_idx=a, pae_cutoff=10.),
+    )
+    reference_model = _structure_model_from_file(config["reference_structure_path"])
+    current_model = _structure_model_from_file(sample.structure)
+    fitted, reference = _protein_alignment_arrays_from_structure_file(
+        reference_model=reference_model, current_model=current_model,
+        chain_pairs=_alignment_chain_pairs(reference_protein, protein),
+        min_ca_atoms=20, allow_length_mismatch=False,
+    )
+    for coords in (fitted, reference):
+        if not np.isfinite(coords).all() or np.linalg.matrix_rank(coords - coords.mean(axis=0)) < 2:
+            raise ValueError("Ligand pose RMSD requires a finite, non-collinear C-alpha fit")
+    rotation, translation = _kabsch_transform(fitted, reference)
+    deviations = fitted @ rotation + translation - reference
+    backbone_rmsd = float(np.sqrt(np.mean(np.sum(deviations**2, axis=1))))
+
+    def heavy_atoms(model, chain):
+        result = {}
+        for atom in model[chain].get_atoms():
+            element = str(atom.element).strip().upper()
+            if element in {"H", "D"}:
+                continue
+            if atom.name in result:
+                raise ValueError(f"Ligand {chain} repeats heavy atom {atom.name}")
+            result[atom.name] = (element, atom.coord)
+        if not result:
+            raise ValueError(f"Ligand {chain} has no heavy atoms")
+        return result
+
+    current_atoms = heavy_atoms(current_model, ligand)
+    reference_atoms = heavy_atoms(reference_model, reference_ligand)
+    rmsds = []
+    for mapping in config["atom_mappings"]:
+        if (set(mapping) != set(current_atoms) or set(mapping.values()) != set(reference_atoms)
+                or len(mapping) != len(reference_atoms)):
+            raise ValueError("Ligand heavy-atom mapping must cover both complete structures")
+        if any(current_atoms[name][0] != reference_atoms[target][0] for name, target in mapping.items()):
+            raise ValueError("Ligand heavy-atom mapping changes elements")
+        current = np.asarray([current_atoms[name][1] for name in mapping], dtype=float)
+        target = np.asarray([reference_atoms[name][1] for name in mapping.values()], dtype=float)
+        if not np.isfinite(current).all() or not np.isfinite(target).all():
+            raise ValueError("Ligand heavy-atom mapping contains non-finite coordinates")
+        delta = current @ rotation + translation - target
+        rmsds.append(float(np.sqrt(np.mean(np.sum(delta**2, axis=1)))))
+    if not rmsds:
+        raise ValueError("Ligand pose RMSD requires an explicit equivalent atom mapping")
+    ligand_rmsd = min(rmsds)
+    ligand_plddt = float((100. * atom_values[ligand_indices]).mean())
+    weighted = (ligand_plddt / 100 + interface
+                + 1 / (1 + (ligand_rmsd / 5) ** 2)
+                + 1 / (1 + (backbone_rmsd / 2) ** 2)) / 4
+    scores = {"ligand_plddt": ligand_plddt, "ligand_ipsae_min": interface,
+              "ligand_pose_rmsd": ligand_rmsd, "protein_backbone_rmsd": backbone_rmsd,
+              "weighted_score": weighted}
+    for label, positions in (config.get("reference_regions") or {}).items():
+        indices = np.asarray(positions, dtype=int) - 1
+        if not indices.size or indices.min() < 0 or indices.max() >= len(deviations):
+            raise ValueError(f"Invalid reference region {label!r}")
+        scores[f"{label}_backbone_rmsd"] = float(np.sqrt(np.mean(np.sum(deviations[indices]**2, axis=1))))
+
+    def contact_positions(model, protein_chain, ligand_chain):
+        ligand_coords = np.asarray([atom.coord for atom in model[ligand_chain].get_atoms()
+                                    if atom.element not in {"H", "D"}])
+        return {residue.id[1] for residue in model[protein_chain] if residue.id[0] == " "
+                if any(np.min(np.linalg.norm(ligand_coords - atom.coord, axis=1)) <= 8.
+                       for atom in residue if atom.element not in {"H", "D"})}
+
+    reference_contacts = contact_positions(reference_model, reference_protein, reference_ligand)
+    current_contacts = contact_positions(current_model, protein, ligand)
+    if reference_contacts:
+        scores["pocket_contact_retention"] = len(reference_contacts & current_contacts) / len(reference_contacts)
+    return scores
+
+
+def score_metrics(values, *, valid):
+    result = [Metric(VALID_METRIC, bool(valid), "boolean", definition=DEFINITION)]
+    if valid:
+        result.append(Metric(WEIGHTED_METRIC, values["weighted_score"], "fraction", definition=DEFINITION))
+    return tuple(result)
+
+
+def score_prediction(prediction, summaries, fold, config, directory):
+    """Keep every native sample in the receipt; average only qualified samples."""
+    expected = int(config.get("sample_count", 5)) * max(1, len(fold.rng_seeds or ()))
+    if len(prediction.samples) != expected:
+        raise ValueError(f"RF3 ligand scoring expected {expected} native samples, got {len(prediction.samples)}")
+    samples, records = [], []
+    for sample in prediction.samples:
+        record = {"sample_id": sample.key.native_id, "valid": False, "metrics": {},
+                  "structure_path": str(sample.structure.resolve()) if sample.structure is not None else None}
+        try:
+            if sample.structure is None:
+                raise ValueError("native_sample_artifact_missing")
+            record["metrics"] = ligand_sample_metrics(sample, config=config)
+            if summaries[sample.key].get("has_clash") is not False:
+                raise ValueError("clash_present_or_unreported")
+            if fold.bonded_atom_pairs:
+                model = _structure_model_from_file(sample.structure)
+                for first, second in fold.bonded_atom_pairs:
+                    endpoints = [next(res for res in model[chain] if res.id[1] == pos and atom in res)[atom]
+                                 for chain, pos, atom in (first, second)]
+                    if not 1.5 <= float(np.linalg.norm(endpoints[0].coord - endpoints[1].coord)) <= 2.5:
+                        raise ValueError("Predicted S-C distance is outside 1.5-2.5 angstrom")
+            record["valid"] = True
+        except (OSError, ValueError, KeyError, TypeError, StopIteration) as error:
+            record["reason"] = f"{type(error).__name__}: {error}"
+        records.append(record)
+        samples.append(replace(sample, metrics=sample.metrics + score_metrics(record["metrics"], valid=record["valid"])))
+    receipt = {"oligo": prediction.state,
+               "protein_sequences": {chain.id: chain.sequence for chain in fold.protein_chains},
+               "samples": records, "definition": DEFINITION}
+    path = directory / "ligand_sample_scores.json"
+    with atomic_text_writer(path) as stream:
+        stream.write(json.dumps(receipt, allow_nan=False, indent=2) + "\n")
+    if not any(record["valid"] for record in records):
+        raise ValueError(f"RF3 ligand scoring has no valid native sample; see {path}")
+    return replace(prediction, samples=tuple(samples))

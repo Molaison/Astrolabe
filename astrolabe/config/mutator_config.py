@@ -776,3 +776,16 @@ def mutator_position_selector(alias, kind, options, selectors):
         if selector is not None:
             return selected(selector, f"mutator.selectors.{key}")
     return None, None
+
+
+def vdm_ligand_uses_external_validation(term) -> bool:
+    """Return True when a vdm_ligand term selects an external (non-fast_physical) observer."""
+    if not isinstance(term, Mapping):
+        return False
+    validation = term.get("interaction_validation")
+    if not isinstance(validation, Mapping):
+        return False
+    mode = validation.get("mode")
+    if mode is None:
+        return bool(validation.get("command"))
+    return str(mode).strip().lower() == "external"

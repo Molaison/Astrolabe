@@ -41,6 +41,8 @@ _REQUEST_ONLY_META_KEYS = frozenset(
         "template_selection",
         "ground_truth_conformer_selection",
         "fixed_ligands",
+        "sample_scoring",
+        "initial_sample",
         "add_missing_atoms",
         "workers_per_gpu",
     }

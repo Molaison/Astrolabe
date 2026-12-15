@@ -3,9 +3,11 @@ from __future__ import annotations
 import copy
 import csv
 import gzip
+import hashlib
 import io
 import json
 import logging
+import re
 from dataclasses import dataclass, fields, replace
 from collections import defaultdict
 from functools import lru_cache
@@ -1225,9 +1227,11 @@ def _rf3_sample_metrics(summary, confidences, structure=None, polymer_chains=(),
         )
 
 
-def _rf3_archive_predictions(state, response, polymer_chains=()):
+def _rf3_archive_predictions(state, response, polymer_chains=(), *, sample_scoring=None, fold_input=None):
     selected_structure = Path(response.predicted_structure_path)
     if response.ranking_scores_path is None:
+        if sample_scoring is not None:
+            raise ValueError("RF3 ligand scoring requires the native per-sample ranking and artifact receipt")
         # Older transports only exposed a single, already-selected artifact.
         # Its identity is the native model filename, not a guessed seed/index.
         key = SampleKey(Path(response.predicted_structure_path).name)
@@ -1319,9 +1323,17 @@ def _rf3_archive_predictions(state, response, polymer_chains=()):
         selected = None
     if selected is not None and samples[selected].structure is None and selected_structure.is_file():
         samples[selected] = replace(samples[selected], structure=selected_structure)
-    return StatePrediction(
+    prediction = StatePrediction(
         state, tuple(samples), samples[selected].key if selected is not None else None,
     )
+    if sample_scoring is not None:
+        from astrolabe.evaluators.ligand_sample_metrics import score_prediction
+
+        prediction = score_prediction(
+            prediction, {row["key"]: row["summary"] for row in parsed},
+            fold_input, sample_scoring, response.output_dir,
+        )
+    return prediction
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1407,6 +1419,16 @@ class RoseTTAFold3Evaluator(Evaluator):
         self.model_runner = model_runner
         self.output_dir = Path(output_dir)
         self.rf3_conf = rf3_conf or OmegaConf.create({})
+        settings = _normalize_rf3_conf_container(self.rf3_conf)
+        scoring = settings.get("sample_scoring")
+        if scoring is not None:
+            if (not isinstance(scoring, dict) or not scoring.get("reference_structure_path")
+                    or not scoring.get("atom_mappings")):
+                raise ValueError("RF3 sample_scoring requires reference_structure_path and complete atom_mappings")
+            scoring_samples = scoring.get("sample_count")
+            configured_samples = settings.get("samples")
+            if int(5 if scoring_samples is None else scoring_samples) != int(5 if configured_samples is None else configured_samples):
+                raise ValueError("RF3 sample_scoring.sample_count must equal the actual native sample count")
         execution = CoreExecution.DAEMON if getattr(model_runner, "python_bin", None) else CoreExecution.LOCAL
         self.core_contract = replace(type(self).core_contract, execution=execution)
         self._artifact_cache = StaticFileArtifactCache()
@@ -1501,6 +1523,9 @@ class RoseTTAFold3Evaluator(Evaluator):
     def _evaluate_core_projected(self, inputs, runtime_config):
         self.output_dir.mkdir(parents=True, exist_ok=True)
         archive = Path(mkdtemp(prefix="core-", dir=self.output_dir))
+        config = _normalize_rf3_conf_container(self.rf3_conf)
+        if config.get("initial_sample") is not None and _get_current_step(runtime_config) == 0:
+            return self._load_initial_sample(inputs, config, archive)
         with self._stage_span("prepare"):
             requests = self._prepare_input(inputs, runtime_config, archive=archive)
         with self._stage_span("infer"):
@@ -1511,10 +1536,91 @@ class RoseTTAFold3Evaluator(Evaluator):
                 _rf3_archive_predictions(state, response, {
                     chain.id for chain in (*inputs[state].protein_chains,
                                            *inputs[state].rna_chains, *inputs[state].dna_chains)
-                })
+                }, sample_scoring=config.get("sample_scoring"), fold_input=inputs[state])
                 for state, response in outputs.items()
             )
         return scores, predictions
+
+    def _load_initial_sample(self, inputs, config, archive):
+        """Import the retained native root through the normal Core evidence path."""
+        from Bio.SeqUtils import seq1
+        from astrolabe.evaluators.ligand_sample_metrics import score_metrics
+        from astrolabe.evaluators.rf3_ccd import validate_custom_prediction
+        from astrolabe.runtime.runtime_support import atomic_text_writer
+
+        initial = config["initial_sample"]
+        if (not isinstance(initial, dict) or set(initial) != {"structure_path", "request_dir", "sample_id"}
+                or len(inputs) != 1 or not config.get("sample_scoring")):
+            raise ValueError("RF3 initial_sample requires one input, structure_path, request_dir, sample_id and sample_scoring")
+        (assembly, fold), = inputs.items()
+        if not fold.user_ccd:
+            raise ValueError("RF3 retained initial_sample requires the validated custom CCD")
+        sample_id = str(initial["sample_id"])
+        match = re.fullmatch(r"seed-([0-9]+)_sample-([0-9]+)", sample_id)
+        if match is None:
+            raise ValueError("RF3 initial_sample must identify a native seed-N_sample-I")
+        path = Path(initial["structure_path"]).expanduser().resolve(strict=True)
+        request_dir = Path(initial["request_dir"]).expanduser().resolve(strict=True)
+        scores_path = request_dir / "ligand_sample_scores.json"
+        record = json.loads(scores_path.read_text())
+        expected = {chain.id: chain.sequence for chain in fold.protein_chains}
+        if record["oligo"] != assembly or record["protein_sequences"] != expected:
+            raise ValueError("RF3 initial_sample receipt differs from the configured assembly or protein sequences")
+        rows = [row for row in record["samples"] if row["sample_id"] == sample_id]
+        if len(rows) != 1 or rows[0]["valid"] is not True:
+            raise ValueError("RF3 initial_sample requires one valid recorded native sample")
+        row = rows[0]
+        source = Path(row["structure_path"])
+        job = request_dir.name
+        if (not source.is_absolute() or source.parent.name != sample_id or source.parent.parent.name != job
+                or source.name != f"{job}_{sample_id}_model.cif"):
+            raise ValueError("RF3 initial_sample structure does not have its recorded native sample identity")
+        if not source.is_file():
+            source = request_dir / job / sample_id / source.name
+        coordinates = path.read_bytes()
+        if coordinates != source.read_bytes():
+            raise ValueError("RF3 initial_sample selected CIF differs from the recorded native sample")
+        model = MMCIFParser(QUIET=True).get_structure("retained", str(path))[0]
+        observed = {chain.id: "".join(seq1(residue.resname) for residue in model[chain.id]
+                                      if residue.id[0] == " ") for chain in fold.protein_chains}
+        if observed != expected or set(model.child_dict) != {chain.id for chain in fold.chains}:
+            raise ValueError("RF3 initial_sample coordinates do not encode the complete input complex")
+        fixed = dict(config.get("fixed_ligands", {}) or {})
+        validate_custom_prediction(fold, path, _build_bonds(fold, fixed_ligands=fixed, core=True))
+        metrics = row["metrics"]
+        score = metrics["weighted_score"]
+        components = [metrics[name] for name in ("ligand_plddt", "ligand_ipsae_min", "ligand_pose_rmsd", "protein_backbone_rmsd")]
+        if not all(type(value) in (int, float) and np.isfinite(value) for value in [score, *components]):
+            raise ValueError("RF3 initial_sample has missing or nonfinite recorded metrics")
+        plddt, ipsae, ligand_rmsd, backbone_rmsd = components
+        reconstructed = (plddt / 100 + ipsae + 1 / (1 + (ligand_rmsd / 5)**2)
+                         + 1 / (1 + (backbone_rmsd / 2)**2)) / 4
+        if (not 0 <= score <= 1 or not 0 <= plddt <= 100 or not 0 <= ipsae <= 1
+                or min(ligand_rmsd, backbone_rmsd) < 0 or not np.isclose(score, reconstructed, rtol=0, atol=1e-12)):
+            raise ValueError("RF3 initial_sample does not match the original four-term objective")
+        key = SampleKey(sample_id, int(match[1]))
+        # The retained native receipt qualifies this scalar, not unavailable
+        # confidence arrays that historical exports need not retain.
+        prediction = StatePrediction(assembly, (SamplePrediction(key, path, score_metrics(metrics, valid=True)),), key)
+        per_residue = _extract_per_residue_plddt_from_structure(path)
+        scores = Scores(
+            names=[assembly],
+            overall=OverallScores(),
+            per_residue=PerResidueScores(
+                metrics={"plddt": {assembly: Scores._maybe_scale_unit_interval_list([per_residue["overall"]])}},
+                units={"plddt": "fraction"},
+            ),
+            residue_pair=ResiduePairScores(),
+            artifacts=ScoreArtifacts(structures={assembly: path}),
+        )
+        receipt = {"sample_id": sample_id, "structure_path": str(path), "scores_path": str(scores_path),
+                   "structure_sha256": hashlib.sha256(coordinates).hexdigest(),
+                   "scores_sha256": hashlib.sha256(scores_path.read_bytes()).hexdigest(),
+                   "metrics": metrics, "inference_calls": 0}
+        with atomic_text_writer(archive / "retained_initial_sample.json") as stream:
+            stream.write(json.dumps(receipt, allow_nan=False, indent=2) + "\n")
+        logging.info("RF3 retained step 0: %s weighted_score=%.17g structure=%s (no inference)", sample_id, score, path)
+        return scores, (prediction,)
 
     def shutdown(self) -> None:
         shutdown_model_handles(self.model_runner)
@@ -1553,6 +1659,8 @@ class RoseTTAFold3Evaluator(Evaluator):
         template_override = base_overrides.pop("template_selection", None)
         if require_sequence and (template_override != [] or "sample_scoring" in base_overrides):
             raise ValueError("RF3 untemplated sequence handoff requires template_selection: [] and no sample_scoring")
+        base_overrides.pop("sample_scoring", None)
+        base_overrides.pop("initial_sample", None)
         conformer_override = base_overrides.pop("ground_truth_conformer_selection", None)
         for oligo_name, input_obj in inputs.items():
             jobname = f"step_{step:03d}_{oligo_name}"

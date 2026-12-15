@@ -353,17 +353,22 @@ def _scientific_contract(args, pipeline=None):
         if mutator_implementation(term) == "vdm_ligand":
             for name in ("python_bin", "cg_atommap", "database_path"):
                 weight_paths[f"mutator/{alias}/{name}"] = term[name]
-            from astrolabe.mutators.vdm_ligand_assets import configured_index, installation_files
+            from astrolabe.mutators.vdm_ligand_assets import configured_catalog_files
 
             import vdm_design
-            for source in sorted(Path(vdm_design.__file__).parent.glob("*.py")):
+            vdm_pkg = Path(vdm_design.__file__).resolve().parent
+            for source in sorted(vdm_pkg.glob("*.py")):
                 weight_paths[f"mutator/{alias}/vdm_design/{source.name}"] = source
-            index, reference = configured_index(term)
-            backend = term.repo_path if index is None else index["backend"]
-            weight_paths[f"mutator/{alias}/source"] = Path(backend) / "vdm_core"
-            if index is not None:
-                for role, selected in installation_files(index, reference).items():
-                    weight_paths[f"mutator/{alias}/{role}"] = selected
+            catalog_files, index_backend = configured_catalog_files(term)
+            bundled_core = vdm_pkg / "vdm_core"
+            backend_core = (
+                Path(index_backend) / "vdm_core"
+                if index_backend is not None
+                else bundled_core if bundled_core.is_dir() else Path(term.repo_path) / "vdm_core"
+            )
+            weight_paths[f"mutator/{alias}/source"] = backend_core
+            for role, selected in catalog_files.items():
+                weight_paths[f"mutator/{alias}/{role}"] = selected
         if mutator_implementation(term) == "rfd4":
             options = merge_component_config(args.mutator, ("rfd4",), term)
             weight_paths[f"mutator/{alias}/python_bin"] = options.python_bin

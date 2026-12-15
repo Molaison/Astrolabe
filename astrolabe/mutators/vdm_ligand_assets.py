@@ -20,3 +20,28 @@ def configured_index(term):
         return None, None
     return installed_index(*(Path(term[key]).expanduser().resolve(strict=True)
                              for key in ("database_path", "cg_atommap", "repo_path")))
+
+
+_TERM_CATALOG_RECEIPTS = {
+    "unified_catalog": "manifest.json",
+    "compiled_catalog": "catalog.json",
+    "compiled_pl_catalog": "catalog.json",
+    "pl_catalog": "build.json",
+    "pl_query_groups": None,
+    "goal_context": None,
+}
+
+
+def configured_catalog_files(term):
+    """Return immutable catalog receipt paths for an installed index or direct term options."""
+    index, reference = configured_index(term)
+    if index is not None:
+        return installation_files(index, reference), index["backend"]
+    files = {}
+    for key, receipt in _TERM_CATALOG_RECEIPTS.items():
+        raw = term.get(key)
+        if raw is None or raw == "":
+            continue
+        target = Path(raw).expanduser().resolve(strict=True)
+        files[key] = target / receipt if receipt is not None else target
+    return files, None
