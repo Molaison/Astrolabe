@@ -42,7 +42,10 @@ from astrolabe.evaluators.scores import ScoreArtifacts, Scores
 from astrolabe.core.generation import NativeGenerator
 from astrolabe.mutators.rfd4 import RFD4Mutator, structure_sequences
 from astrolabe.mutators.rfd4_types import (
+    AtomRef,
+    ChainSpec,
     ConditionPlan,
+    CovalentLink,
     GeneratedStructure,
     GenerationRequest,
     GenerationResult,
@@ -360,3 +363,489 @@ def test_rfd4_outer_runtime_rejects_asset_changes_before_serving_a_cached_propos
             with pytest.raises(ContractConflict):
                 runtime.call("propose", operation, request)
             assert len(setup.mutator.backend.calls) == 1
+
+
+_MINIMAL_ZBV_CCD = """\
+data_ZBV
+#
+_chem_comp.id ZBV
+_chem_comp.name ZBV
+_chem_comp.type NON-POLYMER
+_chem_comp.formula "C2 H1"
+_chem_comp.formula_weight 25.03
+#
+loop_
+_chem_comp_atom.comp_id
+_chem_comp_atom.atom_id
+_chem_comp_atom.type_symbol
+_chem_comp_atom.charge
+_chem_comp_atom.pdbx_leaving_atom_flag
+_chem_comp_atom.pdbx_model_Cartn_x_ideal
+_chem_comp_atom.pdbx_model_Cartn_y_ideal
+_chem_comp_atom.pdbx_model_Cartn_z_ideal
+ZBV CAB C 0 N 0.0 0.0 0.0
+ZBV CBB C 0 N 1.5 0.0 0.0
+ZBV HLNK H 0 Y -1.0 0.0 0.0
+#
+loop_
+_chem_comp_bond.comp_id
+_chem_comp_bond.atom_id_1
+_chem_comp_bond.atom_id_2
+_chem_comp_bond.value_order
+_chem_comp_bond.pdbx_aromatic_flag
+_chem_comp_bond.pdbx_stereo_config
+ZBV CAB CBB SING N N
+ZBV CAB HLNK SING N N
+#
+"""
+
+
+def _write_covalent_cif(
+    path: Path,
+    *,
+    conn_type: str = "covale",
+    value_order: str = "?",
+    ptnr1_label_seq: str = "2",
+    ptnr1_auth_seq: str | None = "2",
+    ptnr2_label_seq: str = ".",
+    ptnr2_auth_seq: str | None = "1",
+    ptnr1_transformation_id: str | None = None,
+    ptnr2_transformation_id: str | None = None,
+    atom_cys_label_seq: str = "2",
+    atom_zbv_label_seq: str = ".",
+    atom_zbv_auth_seq: str = "1",
+    include_chem_comp_bond: bool = False,
+    zbv_bond_order: str = "SING",
+    include_zbv_cbb: bool = True,
+    include_leaving_h: bool = False,
+):
+    conn_lines = [
+        f"_struct_conn.id covale1",
+        f"_struct_conn.conn_type_id {conn_type}",
+        f"_struct_conn.pdbx_value_order {value_order}",
+        "_struct_conn.ptnr1_label_asym_id A",
+        f"_struct_conn.ptnr1_label_seq_id {ptnr1_label_seq}",
+        "_struct_conn.ptnr1_label_comp_id CYS",
+        "_struct_conn.ptnr1_label_atom_id SG",
+        "_struct_conn.ptnr1_auth_asym_id A",
+        "_struct_conn.ptnr1_symmetry 1_555",
+        "_struct_conn.pdbx_ptnr1_PDB_ins_code ?",
+        "_struct_conn.pdbx_ptnr1_label_alt_id ?",
+        "_struct_conn.ptnr2_label_asym_id B",
+        f"_struct_conn.ptnr2_label_seq_id {ptnr2_label_seq}",
+        "_struct_conn.ptnr2_label_comp_id ZBV",
+        "_struct_conn.ptnr2_label_atom_id CAB",
+        "_struct_conn.ptnr2_auth_asym_id B",
+        "_struct_conn.ptnr2_symmetry 1_555",
+        "_struct_conn.pdbx_ptnr2_PDB_ins_code ?",
+        "_struct_conn.pdbx_ptnr2_label_alt_id ?",
+    ]
+    if ptnr1_auth_seq is not None:
+        conn_lines.append(f"_struct_conn.ptnr1_auth_seq_id {ptnr1_auth_seq}")
+    if ptnr2_auth_seq is not None:
+        conn_lines.append(f"_struct_conn.ptnr2_auth_seq_id {ptnr2_auth_seq}")
+    if ptnr1_transformation_id is not None:
+        conn_lines.append(f"_struct_conn.ptnr1_transformation_id {ptnr1_transformation_id}")
+    if ptnr2_transformation_id is not None:
+        conn_lines.append(f"_struct_conn.ptnr2_transformation_id {ptnr2_transformation_id}")
+
+    bond_section = ""
+    if include_chem_comp_bond:
+        bond_section = (
+            "#\n"
+            "loop_\n"
+            "_chem_comp_bond.comp_id\n"
+            "_chem_comp_bond.atom_id_1\n"
+            "_chem_comp_bond.atom_id_2\n"
+            "_chem_comp_bond.value_order\n"
+            "_chem_comp_bond.pdbx_aromatic_flag\n"
+            "_chem_comp_bond.pdbx_stereo_config\n"
+            f"ZBV CAB CBB {zbv_bond_order} N N\n"
+        )
+
+    atoms = [
+        ("ATOM", 1, "N", "N", ".", "ALA", "A", 1, "1", "?", 0.0, 0.0, 0.0, "1", "A"),
+        ("ATOM", 2, "C", "CA", ".", "ALA", "A", 1, "1", "?", 1.46, 0.0, 0.0, "1", "A"),
+        ("ATOM", 3, "C", "C", ".", "ALA", "A", 1, "1", "?", 2.0, 1.4, 0.0, "1", "A"),
+        ("ATOM", 4, "O", "O", ".", "ALA", "A", 1, "1", "?", 1.3, 2.4, 0.0, "1", "A"),
+        ("ATOM", 5, "C", "CB", ".", "ALA", "A", 1, "1", "?", 2.0, -0.8, 1.2, "1", "A"),
+        ("ATOM", 6, "N", "N", ".", "CYS", "A", 1, atom_cys_label_seq, "?", 3.3, 1.5, 0.0, "2", "A"),
+        ("ATOM", 7, "C", "CA", ".", "CYS", "A", 1, atom_cys_label_seq, "?", 4.0, 2.8, 0.0, "2", "A"),
+        ("ATOM", 8, "C", "C", ".", "CYS", "A", 1, atom_cys_label_seq, "?", 5.5, 2.7, 0.0, "2", "A"),
+        ("ATOM", 9, "O", "O", ".", "CYS", "A", 1, atom_cys_label_seq, "?", 6.1, 1.6, 0.0, "2", "A"),
+        ("ATOM", 10, "C", "CB", ".", "CYS", "A", 1, atom_cys_label_seq, "?", 3.5, 3.6, 1.2, "2", "A"),
+        ("ATOM", 11, "S", "SG", ".", "CYS", "A", 1, atom_cys_label_seq, "?", 4.3, 5.2, 1.5, "2", "A"),
+        ("HETATM", 12, "C", "CAB", ".", "ZBV", "B", 2, atom_zbv_label_seq, "?", 4.3, 6.8, 1.5, atom_zbv_auth_seq, "B"),
+    ]
+    if include_zbv_cbb:
+        atoms.append(("HETATM", 13, "C", "CBB", ".", "ZBV", "B", 2, atom_zbv_label_seq, "?", 5.8, 6.8, 1.5, atom_zbv_auth_seq, "B"))
+    if include_leaving_h:
+        atoms.append(("HETATM", 14, "H", "HLNK", ".", "ZBV", "B", 2, atom_zbv_label_seq, "?", 3.3, 6.8, 1.5, atom_zbv_auth_seq, "B"))
+
+    atom_lines = [
+        f"{g} {i} {el} {an} {alt} {comp} {asym} {ent} {lseq} {ins} {x:.3f} {y:.3f} {z:.3f} 1.00 80.00 {aseq} {aasym} 1"
+        for g, i, el, an, alt, comp, asym, ent, lseq, ins, x, y, z, aseq, aasym in atoms
+    ]
+    text = (
+        "data_test\n#\n"
+        + "\n".join(conn_lines)
+        + "\n"
+        + bond_section
+        + "#\nloop_\n"
+        "_atom_site.group_PDB\n"
+        "_atom_site.id\n"
+        "_atom_site.type_symbol\n"
+        "_atom_site.label_atom_id\n"
+        "_atom_site.label_alt_id\n"
+        "_atom_site.label_comp_id\n"
+        "_atom_site.label_asym_id\n"
+        "_atom_site.label_entity_id\n"
+        "_atom_site.label_seq_id\n"
+        "_atom_site.pdbx_PDB_ins_code\n"
+        "_atom_site.Cartn_x\n"
+        "_atom_site.Cartn_y\n"
+        "_atom_site.Cartn_z\n"
+        "_atom_site.occupancy\n"
+        "_atom_site.B_iso_or_equiv\n"
+        "_atom_site.auth_seq_id\n"
+        "_atom_site.auth_asym_id\n"
+        "_atom_site.pdbx_PDB_model_num\n"
+        + "\n".join(atom_lines)
+        + "\n#\n"
+    )
+    path.write_text(text)
+    return path
+
+
+def _af3_conn_columns(**overrides):
+    columns = {
+        "conn_type_id": ["covale"],
+        "pdbx_value_order": ["?"],
+        "ptnr1_label_asym_id": ["A"],
+        "ptnr1_label_seq_id": ["2"],
+        "ptnr1_label_comp_id": ["CYS"],
+        "ptnr1_label_atom_id": ["SG"],
+        "ptnr1_auth_seq_id": ["2"],
+        "ptnr1_symmetry": ["1_555"],
+        "pdbx_ptnr1_PDB_ins_code": ["?"],
+        "pdbx_ptnr1_label_alt_id": ["?"],
+        "ptnr2_label_asym_id": ["B"],
+        "ptnr2_label_seq_id": ["."],
+        "ptnr2_label_comp_id": ["ZBV"],
+        "ptnr2_label_atom_id": ["CAB"],
+        "ptnr2_auth_seq_id": ["1"],
+        "ptnr2_symmetry": ["1_555"],
+        "pdbx_ptnr2_PDB_ins_code": ["?"],
+        "pdbx_ptnr2_label_alt_id": ["?"],
+    }
+    for key, value in overrides.items():
+        if value is None:
+            columns.pop(key, None)
+        else:
+            columns[key] = value
+    return columns
+
+
+def test_covalent_link_verify_conn_accepts_af3_and_rf3_forms():
+    link = CovalentLink(AtomRef("A", 2, "SG"), AtomRef("B", 1, "CAB"), _MINIMAL_ZBV_CCD)
+    # AF3 form: unspecified order '?' and non-polymer label_seq_id '.' with auth_seq_id '1'.
+    link.verify_conn(_af3_conn_columns())
+    # AF3 form with '.' order and '?' ligand label_seq_id.
+    link.verify_conn(_af3_conn_columns(pdbx_value_order=["."], ptnr2_label_seq_id=["?"]))
+    # RF3 / native RFD4 form: explicit 'sing', numeric label_seq_id, identity transformation_id.
+    strict_cols = _af3_conn_columns(
+        pdbx_value_order=["SING"],
+        ptnr2_label_seq_id=["1"],
+        ptnr1_auth_seq_id=None,
+        ptnr2_auth_seq_id=None,
+        ptnr1_transformation_id=["1"],
+        ptnr2_transformation_id=["1"],
+    )
+    link.verify_conn(strict_cols)
+    link.verify_conn(strict_cols, strict_covalent_cif=True)
+    # Swapped partners (ptnr1 = ligand, ptnr2 = protein).
+    link.verify_conn({
+        "conn_type_id": ["covale"],
+        "pdbx_value_order": ["?"],
+        "ptnr1_label_asym_id": ["B"],
+        "ptnr1_label_seq_id": ["."],
+        "ptnr1_label_comp_id": ["ZBV"],
+        "ptnr1_label_atom_id": ["CAB"],
+        "ptnr1_auth_seq_id": ["1"],
+        "ptnr1_transformation_id": ["."],
+        "ptnr2_label_asym_id": ["A"],
+        "ptnr2_label_seq_id": ["2"],
+        "ptnr2_label_comp_id": ["CYS"],
+        "ptnr2_label_atom_id": ["SG"],
+        "ptnr2_transformation_id": ["?"],
+    })
+
+
+@pytest.mark.parametrize("overrides", [
+    {"pdbx_value_order": ["doub"]},
+    {"pdbx_value_order": ["trip"]},
+    {"pdbx_value_order": ["quad"]},
+    {"pdbx_value_order": ["arom"]},
+    {"pdbx_value_order": None},
+    {"conn_type_id": ["disulf"]},
+    {"conn_type_id": ["covale", "covale"], "pdbx_value_order": ["?", "?"]},
+    {"ptnr2_auth_seq_id": ["2"]},
+    {"ptnr2_auth_seq_id": None},
+    {"ptnr2_auth_seq_id": ["."]},
+    {"ptnr2_auth_seq_id": ["?"]},
+    {"ptnr1_label_seq_id": ["."], "ptnr1_auth_seq_id": ["2"]},
+    {"ptnr1_symmetry": ["2_555"]},
+    {"ptnr1_transformation_id": ["2"]},
+    {"ptnr2_transformation_id": ["2"]},
+    {"pdbx_ptnr1_PDB_ins_code": ["A"]},
+    {"pdbx_ptnr2_label_alt_id": ["A"]},
+    {"ptnr1_label_atom_id": ["CB"]},
+])
+def test_covalent_link_verify_conn_rejects_invalid_orders_and_endpoints(overrides):
+    link = CovalentLink(AtomRef("A", 2, "SG"), AtomRef("B", 1, "CAB"), _MINIMAL_ZBV_CCD)
+    with pytest.raises(ValueError):
+        link.verify_conn(_af3_conn_columns(**overrides))
+
+
+@pytest.mark.parametrize("overrides", [
+    {"pdbx_value_order": ["?"]},
+    {"pdbx_value_order": ["."]},
+    {"pdbx_value_order": ["sing"], "ptnr2_label_seq_id": ["."], "ptnr2_auth_seq_id": ["1"]},
+    {"pdbx_value_order": ["sing"], "ptnr2_label_seq_id": ["?"], "ptnr2_auth_seq_id": ["1"]},
+    {"pdbx_value_order": ["sing"], "ptnr2_label_seq_id": ["1"], "ptnr1_transformation_id": ["2"]},
+    {"pdbx_value_order": ["sing"], "ptnr2_label_seq_id": ["1"], "ptnr2_transformation_id": ["2"]},
+])
+def test_covalent_link_verify_conn_strict_rejects_af3_fallbacks(overrides):
+    link = CovalentLink(AtomRef("A", 2, "SG"), AtomRef("B", 1, "CAB"), _MINIMAL_ZBV_CCD)
+    with pytest.raises(ValueError):
+        link.verify_conn(_af3_conn_columns(**overrides), strict_covalent_cif=True)
+
+
+def test_covalent_link_verify_conn_rejects_missing_struct_conn():
+    link = CovalentLink(AtomRef("A", 2, "SG"), AtomRef("B", 1, "CAB"), _MINIMAL_ZBV_CCD)
+    with pytest.raises(ValueError):
+        link.verify_conn({})
+
+
+def test_structure_sequences_covalent_af3_accepts_and_rejects(tmp_path):
+    link = CovalentLink(AtomRef("A", 2, "SG"), AtomRef("B", 1, "CAB"), _MINIMAL_ZBV_CCD)
+    chains = (ChainSpec("A", "A", "AC"), ChainSpec("B", "B", "ZBV", kind="ligand"))
+
+    valid = _write_covalent_cif(tmp_path / "af3_valid.cif")
+    assert structure_sequences(valid, chains, topology=link) == {"A": "AC", "B": "ZBV"}
+
+    for name, kwargs in (
+        ("doub", {"value_order": "doub"}),
+        ("trip", {"value_order": "trip"}),
+        ("wrong_auth", {"ptnr2_auth_seq": "2", "atom_zbv_auth_seq": "2"}),
+        ("atom_wrong_auth", {"atom_zbv_auth_seq": "2"}),
+        ("missing_auth", {"ptnr2_auth_seq": None, "atom_zbv_auth_seq": "."}),
+        ("polymer_dot_conn", {"ptnr1_label_seq": "."}),
+        ("polymer_dot_atom", {"atom_cys_label_seq": "."}),
+    ):
+        bad = _write_covalent_cif(tmp_path / f"bad_{name}.cif", **kwargs)
+        with pytest.raises(ValueError):
+            structure_sequences(bad, chains, topology=link)
+
+
+def test_rfd4_worker_promotes_only_verified_covalent_any_bond():
+    biotite = pytest.importorskip("biotite")
+    from biotite.structure import Atom, AtomArray, BondList, BondType
+    from astrolabe.mutators.wrappers.rfd4_worker import _promote_covalent_any_bond
+
+    def _make_array(covalent_order):
+        arr = AtomArray(4)
+        arr[0] = Atom([0, 0, 0], chain_id="A", res_id=2, res_name="CYS", atom_name="CB", element="C")
+        arr[1] = Atom([1, 0, 0], chain_id="A", res_id=2, res_name="CYS", atom_name="SG", element="S")
+        arr[2] = Atom([2, 0, 0], chain_id="B", res_id=1, res_name="ZBV", atom_name="CAB", element="C")
+        arr[3] = Atom([3, 0, 0], chain_id="B", res_id=1, res_name="ZBV", atom_name="CBB", element="C")
+        arr.set_annotation("label_asym_id", np.array(["A", "A", "B", "B"], dtype=str))
+        arr.set_annotation("label_seq_id", np.array(["2", "2", ".", "."], dtype=str))
+        arr.set_annotation("auth_seq_id", np.array(["2", "2", "1", "1"], dtype=str))
+        bonds = BondList(4)
+        bonds.add_bond(0, 1, BondType.ANY)
+        bonds.add_bond(1, 2, covalent_order)
+        bonds.add_bond(2, 3, BondType.SINGLE)
+        arr.bonds = bonds
+        return arr
+
+    class _Col:
+        def __init__(self, values):
+            self._values = np.array(values, dtype=str)
+
+        def as_array(self, _dtype=str):
+            return self._values
+
+    link = CovalentLink(AtomRef("A", 2, "SG"), AtomRef("B", 1, "CAB"), _MINIMAL_ZBV_CCD)
+    arr = _make_array(BondType.ANY)
+    _promote_covalent_any_bond(arr, {"pdbx_value_order": _Col(["?"])}, link)
+    edges = {(int(a), int(b)): int(o) for a, b, o in arr.bonds.as_array()}
+    assert edges[(1, 2)] == int(BondType.SINGLE)
+    assert edges[(0, 1)] == int(BondType.ANY)
+
+    # Explicit 'sing' order or non-ANY bond order must not be promoted.
+    arr_sing = _make_array(BondType.ANY)
+    _promote_covalent_any_bond(arr_sing, {"pdbx_value_order": _Col(["sing"])}, link)
+    assert {(int(a), int(b)): int(o) for a, b, o in arr_sing.bonds.as_array()}[(1, 2)] == int(BondType.ANY)
+
+    arr_doub = _make_array(BondType.DOUBLE)
+    _promote_covalent_any_bond(arr_doub, {"pdbx_value_order": _Col(["?"])}, link)
+    assert {(int(a), int(b)): int(o) for a, b, o in arr_doub.bonds.as_array()}[(1, 2)] == int(BondType.DOUBLE)
+
+
+def test_rfd4_worker_parses_and_validates_af3_covalent_mmcif(tmp_path, monkeypatch):
+    ccd = pytest.importorskip("atomworks.io.utils.ccd")
+    if not hasattr(ccd, "_get_ccd_block") or not hasattr(ccd, "build_ccd_entries_from_cif_block"):
+        pytest.skip("RFD4 worker requires Proteina atomworks.io.utils.ccd helpers")
+    from biotite.structure import BondType
+    from biotite.structure.io import pdbx
+    from astrolabe.mutators.wrappers import rfd4_worker as worker
+
+    link = CovalentLink(AtomRef("A", 2, "SG"), AtomRef("B", 1, "CAB"), _MINIMAL_ZBV_CCD)
+    chains = (ChainSpec("A", "A", "AC"), ChainSpec("B", "B", "ZBV", kind="ligand"))
+    specs = {c.chain: asdict(c) for c in chains}
+
+    # Valid AF3 covalent CIF (order '?', ligand label_seq_id '.', auth_seq_id '1', no chem_comp_bond).
+    valid = _write_covalent_cif(tmp_path / "af3_valid.cif")
+    arr = worker._raw_structure(valid, ligand_codes={"ZBV"}, inverse=True, topology=link)
+    blocks = worker._inventory(arr, specs, link)
+    assert len(blocks) == 3
+    cab_idx, = np.flatnonzero((arr.res_name == "ZBV") & (arr.atom_name == "CAB"))
+    assert int(arr.charge[cab_idx]) == 0
+
+    # Valid RF3 covalent CIF (order 'sing', numeric label_seq_id '1', explicit chem_comp_bond).
+    rf3_valid = _write_covalent_cif(
+        tmp_path / "rf3_valid.cif",
+        value_order="sing",
+        ptnr1_auth_seq=None,
+        ptnr2_label_seq="1",
+        ptnr2_auth_seq=None,
+        atom_zbv_label_seq="1",
+        include_chem_comp_bond=True,
+    )
+    rf3_arr = worker._raw_structure(rf3_valid, ligand_codes={"ZBV"}, inverse=True, topology=link)
+    assert len(worker._inventory(rf3_arr, specs, link)) == 3
+
+    # Also accept when Biotite imports the verified covale/? edge as BondType.ANY (0).
+    orig_get_structure = pdbx.get_structure
+
+    def _get_structure_with_any(*args, **kwargs):
+        out = orig_get_structure(*args, **kwargs)
+        if kwargs.get("include_bonds") and out.bonds is not None:
+            sg, = np.flatnonzero((out.res_name == "CYS") & (out.atom_name == "SG"))
+            cab, = np.flatnonzero((out.res_name == "ZBV") & (out.atom_name == "CAB"))
+            out.bonds.add_bond(int(sg), int(cab), BondType.ANY)
+        return out
+
+    monkeypatch.setattr(pdbx, "get_structure", _get_structure_with_any)
+    arr_promoted = worker._raw_structure(valid, ligand_codes={"ZBV"}, inverse=True, topology=link)
+    worker._inventory(arr_promoted, specs, link)
+    monkeypatch.setattr(pdbx, "get_structure", orig_get_structure)
+
+    # Full prepare + validate round-trip on AF3 covalent source CIF paired with strict generated.cif.
+    request = {
+        "assembly": "AB",
+        "source_file": valid.name,
+        "mode": "inverse_folding",
+        "output_kind": "sequence_only",
+        "seed": 0,
+        "chains": [asdict(c) for c in chains],
+        "topology": asdict(link),
+        "plan": {
+            "released": [],
+            "fixed_coordinates": [{"chain": "B", "position": 1}],
+            "fixed_backbone": [{"chain": "A", "position": 1}, {"chain": "A", "position": 2}],
+            "fixed_sidechain": [{"chain": "A", "position": 2}],
+            "sequence_release": [{"chain": "A", "position": 1}],
+            "hbonds": [],
+            "excluded_amino_acids": [],
+            "feedback_json": "{}",
+            "reconstruction": None,
+            "conditions": [],
+            "movable_ligand_atoms": [],
+            "conformer_ccd": None,
+        },
+    }
+    payload = {"root": str(tmp_path), "request": request, "max_fixed_atom_rmsd": None}
+    prep = worker.prepare(payload)
+    assert prep["atom_count"] == 13
+    shutil.copyfile(tmp_path / "annotated_input.cif", tmp_path / "generated.cif")
+    val = worker.validate(payload)
+    assert val["covalent_link"]["order"] == "single"
+    assert val["covalent_link"]["ligand_product_charge"] == 0
+
+    # Strict generated.cif written directly also passes when paired with AF3 source.
+    _write_covalent_cif(
+        tmp_path / "generated.cif",
+        value_order="sing",
+        ptnr2_label_seq="1",
+        atom_zbv_label_seq="1",
+        include_chem_comp_bond=True,
+    )
+    assert worker.validate(payload)["covalent_link"]["order"] == "single"
+
+    # validate() must reject generated.cif using AF3 input fallbacks or non-identity transformation_id.
+    for name, kwargs in (
+        ("omitted_chem_comp_bond", {
+            "value_order": "sing",
+            "ptnr2_label_seq": "1",
+            "atom_zbv_label_seq": "1",
+            "include_chem_comp_bond": False,
+        }),
+        ("unspecified_order", {
+            "value_order": "?",
+            "ptnr2_label_seq": "1",
+            "atom_zbv_label_seq": "1",
+            "include_chem_comp_bond": True,
+        }),
+        ("dot_ligand_seq", {
+            "value_order": "sing",
+            "ptnr2_label_seq": ".",
+            "ptnr2_auth_seq": "1",
+            "atom_zbv_label_seq": "1",
+            "include_chem_comp_bond": True,
+        }),
+        ("dot_atom_site_ligand_seq", {
+            "value_order": "sing",
+            "ptnr2_label_seq": "1",
+            "atom_zbv_label_seq": ".",
+            "atom_zbv_auth_seq": "1",
+            "include_chem_comp_bond": True,
+        }),
+        ("non_identity_transform", {
+            "value_order": "sing",
+            "ptnr2_label_seq": "1",
+            "atom_zbv_label_seq": "1",
+            "ptnr1_transformation_id": "2",
+            "include_chem_comp_bond": True,
+        }),
+    ):
+        _write_covalent_cif(tmp_path / "generated.cif", **kwargs)
+        with pytest.raises(ValueError):
+            worker.validate(payload)
+
+    # Restore strict generated.cif and verify strict mode never promotes BondType.ANY.
+    shutil.copyfile(tmp_path / "annotated_input.cif", tmp_path / "generated.cif")
+    monkeypatch.setattr(pdbx, "get_structure", _get_structure_with_any)
+    with pytest.raises(ValueError):
+        worker.validate(payload)
+    monkeypatch.setattr(pdbx, "get_structure", orig_get_structure)
+
+    # Reject explicit non-single orders, wrong/missing ligand auth_seq_id, polymer label_seq_id '.',
+    # missing heavy ligand atom, leaving H present, and disagreeing chem_comp_bond when declared.
+    for name, kwargs in (
+        ("doub", {"value_order": "doub"}),
+        ("trip", {"value_order": "trip"}),
+        ("wrong_auth", {"ptnr2_auth_seq": "2", "atom_zbv_auth_seq": "2"}),
+        ("missing_auth", {"ptnr2_auth_seq": None, "atom_zbv_auth_seq": "."}),
+        ("non_identity_transform", {"ptnr2_transformation_id": "2"}),
+        ("polymer_dot", {"atom_cys_label_seq": "."}),
+        ("missing_cbb", {"include_zbv_cbb": False}),
+        ("leaving_h", {"include_leaving_h": True}),
+        ("bad_ccb_order", {"include_chem_comp_bond": True, "zbv_bond_order": "DOUB"}),
+    ):
+        bad = _write_covalent_cif(tmp_path / f"worker_bad_{name}.cif", **kwargs)
+        with pytest.raises(ValueError):
+            bad_arr = worker._raw_structure(bad, ligand_codes={"ZBV"}, inverse=True, topology=link)
+            worker._inventory(bad_arr, specs, link)
+

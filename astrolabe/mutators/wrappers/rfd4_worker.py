@@ -82,13 +82,87 @@ def _check_declared_stereo(block, ligand_codes, custom_block=None):
                     raise ValueError(f"Unsupported {code} CCD stereochemistry override")
 
 
-def _bound_zbv_template(custom_block, site_block, arr, link):
+def _ligand_seq_mask(arr, position, *, strict_covalent_cif=False):
+    """Match non-polymer residue sequence ID, allowing label_seq_id '.'/'?' via auth_seq_id only on non-strict inputs."""
+    import numpy as np
+    target = str(position)
+    mask = arr.label_seq_id == target
+    if not strict_covalent_cif and "auth_seq_id" in arr.get_annotation_categories():
+        mask = mask | (np.isin(arr.label_seq_id, [".", "?"]) & (arr.auth_seq_id == target))
+    return mask
+
+
+def _promote_covalent_any_bond(arr, links, link):
+    """Promote only the verified explicit CYS:SG–ZBV:CAB covale edge from ANY to SINGLE when pdbx_value_order is '?'/'.'."""
+    import numpy as np
+    if links is None or arr.bonds is None or "pdbx_value_order" not in links:
+        return
+    orders = [str(v).lower() for v in links["pdbx_value_order"].as_array(str)]
+    if len(orders) != 1 or orders[0] not in {"?", "."}:
+        return
+    sg_hits = np.flatnonzero((arr.label_asym_id == link.protein.chain)
+                             & (arr.res_name == "CYS") & (arr.atom_name == link.protein.atom)
+                             & (arr.label_seq_id == str(link.protein.position)))
+    cab_hits = np.flatnonzero((arr.label_asym_id == link.ligand.chain)
+                              & (arr.res_name == "ZBV") & (arr.atom_name == link.ligand.atom)
+                              & _ligand_seq_mask(arr, link.ligand.position))
+    if len(sg_hits) != 1 or len(cab_hits) != 1:
+        return
+    sg, cab = int(sg_hits[0]), int(cab_hits[0])
+    neighbors, bond_orders = arr.bonds.get_bonds(sg)
+    matched = bond_orders[neighbors == cab]
+    if len(matched) == 1 and int(matched[0]) == 0:
+        arr.bonds.add_bond(sg, cab, 1)
+
+
+def _attach_template_bonds(arr, code, template):
+    """Populate omitted intramolecular bonds for a custom CCD from its frozen USER_CCD template."""
+    import numpy as np
+    from biotite.structure import BondList
+    if template.bonds is None:
+        return
+    selected = np.flatnonzero(arr.res_name == code)
+    if len(selected) == 0:
+        return
+    selected_set = set(selected.tolist())
+    if arr.bonds is not None:
+        edges = arr.bonds.as_array()
+        if any(int(a) in selected_set and int(b) in selected_set for a, b, _ in edges):
+            raise ValueError(f"Unexpected pre-existing intramolecular bonds for {code} without chem_comp_bond")
+    else:
+        arr.bonds = BondList(len(arr))
+    has_auth = "auth_seq_id" in arr.get_annotation_categories()
+    by_residue = {}
+    for index in selected:
+        key = (str(arr.label_asym_id[index]), str(arr.label_seq_id[index]),
+               str(arr.auth_seq_id[index]) if has_auth else str(arr.res_id[index]),
+               str(arr.ins_code[index]))
+        residue_map = by_residue.setdefault(key, {})
+        name = str(arr.atom_name[index])
+        if name in residue_map:
+            raise ValueError(f"Duplicate ligand atom name {code}/{name}")
+        residue_map[name] = int(index)
+    template_edges = [(str(template.atom_name[a]), str(template.atom_name[b]), int(order))
+                      for a, b, order in template.bonds.as_array()]
+    for residue_map in by_residue.values():
+        for first, second, order in template_edges:
+            if first in residue_map and second in residue_map:
+                arr.bonds.add_bond(residue_map[first], residue_map[second], order)
+
+
+def _bound_zbv_template(custom_block, site_block, arr, link, *, strict_covalent_cif=False):
     """Return a per-file template. The free USER_CCD remains immutable."""
     import numpy as np
     from atomworks.io.utils.ccd import build_ccd_entries_from_cif_block
     declared_bonds = site_block.get("chem_comp_bond")
-    if declared_bonds is None or "ZBV" not in declared_bonds["comp_id"].as_array(str):
-        raise ValueError("Bound ZBV requires an explicit internal bond table")
+    has_declared_bonds = (declared_bonds is not None
+                          and "ZBV" in declared_bonds["comp_id"].as_array(str))
+    if not has_declared_bonds:
+        if strict_covalent_cif:
+            raise ValueError("Bound ZBV requires an explicit internal bond table")
+        declared_atoms = site_block.get("chem_comp_atom")
+        if declared_atoms is not None and "ZBV" in declared_atoms["comp_id"].as_array(str):
+            raise ValueError("Bound ZBV declares chem_comp_atom without an explicit internal bond table")
     template = build_ccd_entries_from_cif_block(custom_block, on_mismatch="ignore")["ZBV"]
     cab, = np.flatnonzero(template.atom_name == link.ligand.atom)
     leaving, = np.flatnonzero(template.is_leaving_atom)
@@ -100,16 +174,16 @@ def _bound_zbv_template(custom_block, site_block, arr, link):
     # every occurrence of a CCD/atom name. A missing CIF value is not -1.
     site, = np.flatnonzero((arr.label_asym_id == link.ligand.chain)
                            & (arr.res_name == "ZBV") & (arr.atom_name == link.ligand.atom)
-                           & (arr.label_seq_id == str(link.ligand.position)))
+                           & _ligand_seq_mask(arr, link.ligand.position, strict_covalent_cif=strict_covalent_cif))
     if np.any((arr.res_name == "ZBV") & (arr.atom_name == template.atom_name[leaving])):
         raise ValueError("Covalently bonded ZBV still contains its free CCD leaving hydrogen")
     charge = site_block["atom_site"].get("pdbx_formal_charge")
     if charge is not None and charge.as_array(str)[site] == "-1":
         template.charge[cab] = -1
-    return template
+    return template, has_declared_bonds
 
 
-def _raw_structure(path, *, ligand_codes=(), inverse=False, topology=None):
+def _raw_structure(path, *, ligand_codes=(), inverse=False, topology=None, strict_covalent_cif=False):
     import numpy as np
     from biotite.structure.io import pdb, pdbx
     from atomworks.io.utils.atom_array_plus import as_atom_array_plus
@@ -133,7 +207,10 @@ def _raw_structure(path, *, ligand_codes=(), inverse=False, topology=None):
             _check_declared_stereo(file.block, ligand_codes, custom_block)
             links = file.block.get("struct_conn")
             if topology is not None:
-                topology.verify_conn({k: links[k].as_array(str) for k in links} if links is not None else {})
+                topology.verify_conn(
+                    {k: links[k].as_array(str) for k in links} if links is not None else {},
+                    strict_covalent_cif=strict_covalent_cif,
+                )
             elif links is not None and any(str(v).lower().startswith(("covale", "disulf", "modres"))
                                          for v in links["conn_type_id"].as_array(str)):
                 raise ValueError("inverse_folding does not support declared covalent topology")
@@ -154,17 +231,25 @@ def _raw_structure(path, *, ligand_codes=(), inverse=False, topology=None):
         arr = pdbx.get_structure(file, model=1, altloc="first", use_author_fields=True,
                                  extra_fields=fields + ["charge", "b_factor", "occupancy"], include_bonds=True)
     arr = as_atom_array_plus(arr)
+    if topology is not None and not strict_covalent_cif:
+        _promote_covalent_any_bond(arr, file.block.get("struct_conn"), topology)
     if ligand_codes:
         from atomworks.io.utils.ccd import (atom_array_from_ccd_code,
                                           build_ccd_entries_from_cif_block, get_chem_comp_type)
         entries = (build_ccd_entries_from_cif_block(file.block, on_mismatch="ignore")
                    if path.suffix.lower() != ".pdb" else {})
         if custom_block is not None:
-            # RF3 typically writes the observed internal bonds but not chem_comp_atom.
-            # Keep its graph independent of the authoritative task CCD for comparison.
-            bound = _bound_zbv_template(custom_block, file.block, arr, topology)
+            # RF3 typically writes the observed internal bonds but not chem_comp_atom;
+            # AF3 omits both chem_comp_atom and chem_comp_bond, so fall back to the
+            # frozen USER_CCD internal graph only on non-strict input CIFs when
+            # chem_comp_bond is absent for ZBV.
+            bound, has_declared_bonds = _bound_zbv_template(
+                custom_block, file.block, arr, topology, strict_covalent_cif=strict_covalent_cif,
+            )
             if "ZBV" in entries and _ligand_chemistry(entries["ZBV"]) != _ligand_chemistry(bound):
                 raise ValueError("Structure and bound USER_CCD ligand chemistry disagree")
+            if not has_declared_bonds:
+                _attach_template_bonds(arr, "ZBV", bound)
             entries["ZBV"] = bound
         templates = {}
         for code in set(ligand_codes):
@@ -256,6 +341,8 @@ def _inventory(arr, chain_specs=None, topology=None):
             continue
         if name not in _AA1:
             raise ValueError(f"Noncanonical protein residue chemistry: {name}")
+        if "label_seq_id" in arr.get_annotation_categories() and np.any(np.isin(residue.label_seq_id, [".", "?"])):
+            raise ValueError(f"Polymer residue is missing explicit label_seq_id: {key}")
         heavy = residue[~np.isin(residue.element, ["H", "D"])]
         required = set(("N CA C O " + _SIDECHAINS[_AA1[name]]).split())
         actual = set(map(str, heavy.atom_name))
@@ -642,7 +729,8 @@ def validate(payload):
                     if chain.get("kind", "protein") == "ligand"}
     inverse = request.get("mode") == "inverse_folding"
     topology = _topology(request)
-    output = _raw_structure(root / "generated.cif", ligand_codes=ligand_codes, inverse=inverse, topology=topology)
+    output = _raw_structure(root / "generated.cif", ligand_codes=ligand_codes, inverse=inverse,
+                            topology=topology, strict_covalent_cif=True)
     if (inverse and "auth_atom_id" in output.get_annotation_categories()
             and not np.array_equal(output.auth_atom_id, output.label_atom_id)):
         raise ValueError("Native output author/label atom mapping disagrees")

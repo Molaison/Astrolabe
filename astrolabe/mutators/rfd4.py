@@ -93,6 +93,10 @@ def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = (), *,
             if chain in ligands:
                 if group != "HETATM" or name != ligands[chain]:
                     raise ValueError("RFD4 ligand chain must contain its declared CCD component only")
+                if topology is not None and chain == topology.ligand.chain:
+                    effective = author_position if position in {".", "?"} else position
+                    if effective != str(topology.ligand.position):
+                        raise ValueError("RFD4 covalent ligand residue numbering disagrees with declared topology")
                 position, token = author_position, name
             else:
                 token = polymer_token(chain, name)

@@ -44,20 +44,41 @@ class CovalentLink:
                 or l.position != 1 or l.atom != "CAB" or not self.user_ccd):
             raise ValueError("RFD4 covalent inverse folding requires a declared Cys SG–ZBV CAB single bond and USER_CCD")
 
-    def verify_conn(self, columns):
+    def verify_conn(self, columns, *, strict_covalent_cif: bool = False):
         """Verify the *recorded* CIF edge, not a distance, inferred bond or task intent."""
-        if (list(columns.get("conn_type_id", ())) != ["covale"]
-                or [v.lower() for v in columns.get("pdbx_value_order", ())] != ["sing"]):
-            raise ValueError("RFD4 requires exactly one explicit covale/sing struct_conn")
+        conn_types = [str(v) for v in columns.get("conn_type_id", ())]
+        orders = [str(v).lower() for v in columns.get("pdbx_value_order", ())]
+        allowed_orders = {"sing"} if strict_covalent_cif else {"sing", "?", "."}
+        if conn_types != ["covale"] or len(orders) != 1 or orders[0] not in allowed_orders:
+            message = ("RFD4 requires exactly one explicit covale/sing struct_conn" if strict_covalent_cif
+                       else "RFD4 requires exactly one explicit covale single/unspecified struct_conn")
+            raise ValueError(message)
         observed = set()
         for i in (1, 2):
             prefix = f"ptnr{i}_label_"
-            observed.add(tuple(columns[prefix + k][0] for k in ("asym_id", "seq_id", "comp_id", "atom_id")))
+            values = []
+            for k in ("asym_id", "seq_id", "comp_id", "atom_id"):
+                col = list(columns.get(prefix + k, ()))
+                if len(col) != 1:
+                    raise ValueError(f"RFD4 struct_conn is missing required column {prefix + k}")
+                values.append(str(col[0]))
+            asym, seq_id, comp, atom = values
+            if (not strict_covalent_cif
+                    and (asym, comp, atom) == (self.ligand.chain, "ZBV", self.ligand.atom)
+                    and seq_id in {".", "?"}):
+                auth_seq = list(columns.get(f"ptnr{i}_auth_seq_id", ()))
+                if len(auth_seq) != 1 or str(auth_seq[0]) in {".", "?"}:
+                    raise ValueError("RFD4 non-polymer covalent endpoint requires auth_seq_id when label_seq_id is absent")
+                seq_id = str(auth_seq[0])
+            observed.add((asym, seq_id, comp, atom))
             for key, allowed in ((f"ptnr{i}_symmetry", {"1_555", ".", "?"}),
+                                 (f"ptnr{i}_transformation_id", {"1", ".", "?"}),
                                  (f"pdbx_ptnr{i}_PDB_ins_code", {".", "?"}),
                                  (f"pdbx_ptnr{i}_label_alt_id", {".", "?"})):
-                if key in columns and columns[key][0] not in allowed:
-                    raise ValueError("RFD4 cannot bind symmetry, insertion-code or alternate covalent endpoints")
+                if key in columns:
+                    col = list(columns[key])
+                    if len(col) != 1 or str(col[0]) not in allowed:
+                        raise ValueError("RFD4 cannot bind symmetry, transformation, insertion-code or alternate covalent endpoints")
         expected = {(r.chain, str(r.position), name, r.atom)
                     for r, name in ((self.protein, "CYS"), (self.ligand, "ZBV"))}
         if observed != expected:
