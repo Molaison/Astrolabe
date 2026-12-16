@@ -21,7 +21,10 @@ from astrolabe.config.scoring_startup import validate_scoring_settings
 from astrolabe.config.component_config import merge_component_config
 from astrolabe.evaluators.evaluation_metric_reference import SCALAR_METRICS, inspect_score_expression, parse_score_expression
 from astrolabe.config.expression_typecheck import BOOLEAN, SCALAR, validate_score_expressions
-from astrolabe.config.loss_config import loss_needs_sample_evidence, loss_oligomers, loss_parameter_errors
+from astrolabe.config.loss_config import (
+    loss_needs_sample_evidence, loss_oligomers, loss_parameter_errors,
+    parse_region_position_ranges,
+)
 from astrolabe.config.loss_metadata import loss_index
 from astrolabe.config.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation, normalize_membrane_label_selectors, validate_mutator_entropy_cutoff
 from astrolabe.config.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
@@ -986,6 +989,39 @@ def validate_startup_config(
                         resolved, path=path, kind=kind, required=metadata.required_params,
                         optional=metadata.optional_params,
                     ))
+                if kind == "sequence_residue_fraction":
+                    positions = resolved.get("positions")
+                    if positions is not None and (
+                        resolve_environment
+                        or not (isinstance(positions, str) and ("${" in positions or positions == "???"))
+                    ):
+                        max_position = None
+                        protomer_name = None
+                        sequence_bounds = reference_info.get("sequence_bounds")
+                        included = resolved.get("included_protomers")
+                        if (
+                            isinstance(sequence_bounds, Mapping)
+                            and isinstance(included, str)
+                            and (resolve_environment or ("${" not in included and included != "???"))
+                        ):
+                            known_bounds = [
+                                (name, sequence_bounds[name])
+                                for name in (part.strip() for part in included.split(","))
+                                if name and type(sequence_bounds.get(name)) is int
+                            ]
+                            if known_bounds:
+                                protomer_name, max_position = min(
+                                    known_bounds, key=lambda item: item[1]
+                                )
+                        try:
+                            parse_region_position_ranges(
+                                positions,
+                                loss_name=kind,
+                                max_position=max_position,
+                                protomer_name=protomer_name,
+                            )
+                        except ValueError as exc:
+                            errors.append(f"{path}.positions: {exc}")
 
     if explicit_core_evaluator is not None and default_evaluator_kind != explicit_core_evaluator:
         errors.append(f"stages.default.evaluator: explicit_core requires the {explicit_core_evaluator} evaluator")

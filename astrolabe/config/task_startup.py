@@ -532,6 +532,7 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
             fail=fail)
         if reference_info is not None and inventory is not None:
             reference_info["segments"] = inventory[1]
+            reference_info["sequence_bounds"] = inventory[2]
     if errors:
         raise error_type("Startup configuration errors:\n- " + "\n- ".join(errors + required_errors))
     return required_errors

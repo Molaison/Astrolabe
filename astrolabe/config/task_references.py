@@ -223,7 +223,7 @@ def validate_references(values, *, check_paths, fail):
         elif any(not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip()
                  for k, v in ligand.items()):
             fail("ligand_resnames", "expected non-empty string keys and residue names")
-    return oligos, segments if "seqs" in values else None
+    return oligos, segments if "seqs" in values else None, bounds if "seqs" in values else None
 
 
 def validate_loss_references(options, *, path, oligos, segments, fail):

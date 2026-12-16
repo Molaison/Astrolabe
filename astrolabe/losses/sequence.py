@@ -3,6 +3,7 @@ from __future__ import annotations
 import itertools
 import re
 
+from astrolabe.config.loss_config import parse_region_positions as _parse_region_positions
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 
@@ -82,53 +83,6 @@ def _protein_sequence_for_fraction(protomer_name: str) -> str:
     )
 
 
-def _parse_region_positions(positions: str, *, loss_name: str) -> tuple[int, ...]:
-    if not isinstance(positions, str):
-        raise ValueError(f"{loss_name} positions must be a string.")
-
-    raw = positions.strip()
-    if not raw:
-        raise ValueError(f"{loss_name} requires at least one position.")
-
-    parsed: set[int] = set()
-    for token in re.split(r"[\s,]+", raw):
-        if not token:
-            continue
-        if "-" in token:
-            bounds = token.split("-", 1)
-            if len(bounds) != 2 or not bounds[0] or not bounds[1]:
-                raise ValueError(
-                    f"{loss_name} received malformed position range: {token!r}"
-                )
-            try:
-                lo = int(bounds[0])
-                hi = int(bounds[1])
-            except ValueError as exc:
-                raise ValueError(
-                    f"{loss_name} received non-integer position range: {token!r}"
-                ) from exc
-            if lo <= 0 or hi <= 0 or hi < lo:
-                raise ValueError(
-                    f"{loss_name} position ranges must be positive and increasing: {token!r}"
-                )
-            parsed.update(range(lo, hi + 1))
-            continue
-
-        try:
-            pos = int(token)
-        except ValueError as exc:
-            raise ValueError(
-                f"{loss_name} received non-integer position: {token!r}"
-            ) from exc
-        if pos <= 0:
-            raise ValueError(f"{loss_name} positions must be positive: {token!r}")
-        parsed.add(pos)
-
-    if not parsed:
-        raise ValueError(f"{loss_name} requires at least one position.")
-    return tuple(sorted(parsed))
-
-
 def _parse_directed_edges(edges: str, *, loss_name: str) -> tuple[tuple[str, str], ...]:
     if not isinstance(edges, str):
         raise ValueError(f"{loss_name} edges must be a string.")
@@ -178,38 +132,36 @@ def sequence_residue_fraction(
     loss_name = "sequence_residue_fraction"
     protomer_names = _parse_included_protomers(included_protomers, loss_name=loss_name)
     residue_codes = _parse_residue_codes(residues)
-    region_positions = (
-        _parse_region_positions(positions, loss_name=loss_name)
-        if positions is not None
-        else None
-    )
 
-    sequences = [
-        _protein_sequence_for_fraction(protomer_name)
+    protomer_sequences = [
+        (protomer_name, _protein_sequence_for_fraction(protomer_name))
         for protomer_name in protomer_names
     ]
 
-    if region_positions is None:
-        total_residues = sum(len(sequence) for sequence in sequences)
+    if positions is None:
+        total_residues = sum(len(sequence) for _, sequence in protomer_sequences)
         matched_residues = sum(
             residue in residue_codes
-            for sequence in sequences
+            for _, sequence in protomer_sequences
             for residue in sequence
         )
         return matched_residues / total_residues
 
-    for protomer_name, sequence in zip(protomer_names, sequences, strict=True):
-        out_of_range = [pos for pos in region_positions if pos > len(sequence)]
-        if out_of_range:
-            raise ValueError(
-                f"{loss_name} positions outside protomer {protomer_name!r} "
-                f"length {len(sequence)}: {out_of_range!r}"
-            )
+    shortest_name, shortest_sequence = min(
+        protomer_sequences,
+        key=lambda item: len(item[1]),
+    )
+    region_positions = _parse_region_positions(
+        positions,
+        loss_name=loss_name,
+        max_position=len(shortest_sequence),
+        protomer_name=shortest_name,
+    )
 
-    total_residues = len(region_positions) * len(sequences)
+    total_residues = len(region_positions) * len(protomer_sequences)
     matched_residues = sum(
         sequence[pos - 1] in residue_codes
-        for sequence in sequences
+        for _, sequence in protomer_sequences
         for pos in region_positions
     )
     return matched_residues / total_residues
@@ -231,7 +183,6 @@ def sequence_region_identity(
     if len(protomer_names) < 2:
         raise ValueError(f"{loss_name} requires at least two included protomers.")
 
-    region_positions = _parse_region_positions(positions, loss_name=loss_name)
     sequences = {
         protomer_name: _protein_sequence(protomer_name, loss_name=loss_name)
         for protomer_name in protomer_names
@@ -245,11 +196,11 @@ def sequence_region_identity(
         raise ValueError(f"{loss_name} requires equal-length protomers: {lengths}")
 
     sequence_length = next(iter(lengths.values()))
-    out_of_range = [pos for pos in region_positions if pos > sequence_length]
-    if out_of_range:
-        raise ValueError(
-            f"{loss_name} positions outside protomer length {sequence_length}: {out_of_range!r}"
-        )
+    region_positions = _parse_region_positions(
+        positions,
+        loss_name=loss_name,
+        max_position=sequence_length,
+    )
 
     matches = 0
     total = 0
@@ -278,8 +229,6 @@ def sequence_edge_region_identity(
     if len(set(directed_edges)) != len(directed_edges):
         raise ValueError(f"{loss_name} edges contains duplicates.")
 
-    m_region_positions = _parse_region_positions(m_positions, loss_name=loss_name)
-    n_region_positions = _parse_region_positions(n_positions, loss_name=loss_name)
     protomer_names = sorted({name for edge in directed_edges for name in edge})
     sequences = {
         protomer_name: _protein_sequence(protomer_name, loss_name=loss_name)
@@ -293,15 +242,16 @@ def sequence_edge_region_identity(
         raise ValueError(f"{loss_name} requires equal-length protomers: {lengths}")
 
     sequence_length = next(iter(lengths.values()))
-    out_of_range = [
-        pos
-        for pos in (*m_region_positions, *n_region_positions)
-        if pos > sequence_length
-    ]
-    if out_of_range:
-        raise ValueError(
-            f"{loss_name} positions outside protomer length {sequence_length}: {out_of_range!r}"
-        )
+    m_region_positions = _parse_region_positions(
+        m_positions,
+        loss_name=loss_name,
+        max_position=sequence_length,
+    )
+    n_region_positions = _parse_region_positions(
+        n_positions,
+        loss_name=loss_name,
+        max_position=sequence_length,
+    )
 
     edge_barcodes = []
     for src, dst in directed_edges:

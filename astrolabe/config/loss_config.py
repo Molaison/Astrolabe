@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from math import isfinite
 from numbers import Real
 from pathlib import Path
+import re
 
 from omegaconf.errors import OmegaConfBaseException
 
@@ -342,6 +343,92 @@ def loss_needs_sample_evidence(options, states):
         return False
     scoped = loss_oligomers(options)
     return scoped is None or bool(states.intersection(scoped))
+
+
+def parse_region_position_ranges(
+    positions: str,
+    *,
+    loss_name: str,
+    max_position: int | None = None,
+    protomer_name: str | None = None,
+) -> tuple[tuple[int, int], ...]:
+    if not isinstance(positions, str):
+        raise ValueError(f"{loss_name} positions must be a string.")
+
+    raw = positions.strip()
+    if not raw:
+        raise ValueError(f"{loss_name} requires at least one position.")
+
+    target = (
+        f"protomer {protomer_name!r} length {max_position}"
+        if protomer_name is not None
+        else f"protomer length {max_position}"
+    )
+
+    ranges: list[tuple[int, int]] = []
+    for token in re.split(r"[\s,]+", raw):
+        if not token:
+            continue
+        if "-" in token:
+            bounds = token.split("-", 1)
+            if len(bounds) != 2 or not bounds[0] or not bounds[1]:
+                raise ValueError(
+                    f"{loss_name} received malformed position range: {token!r}"
+                )
+            try:
+                lo = int(bounds[0])
+                hi = int(bounds[1])
+            except ValueError as exc:
+                raise ValueError(
+                    f"{loss_name} received non-integer position range: {token!r}"
+                ) from exc
+            if lo <= 0 or hi <= 0 or hi < lo:
+                raise ValueError(
+                    f"{loss_name} position ranges must be positive and increasing: {token!r}"
+                )
+            if max_position is not None and hi > max_position:
+                raise ValueError(
+                    f"{loss_name} positions outside {target}: {token!r}"
+                )
+            ranges.append((lo, hi))
+            continue
+
+        try:
+            pos = int(token)
+        except ValueError as exc:
+            raise ValueError(
+                f"{loss_name} received non-integer position: {token!r}"
+            ) from exc
+        if pos <= 0:
+            raise ValueError(f"{loss_name} positions must be positive: {token!r}")
+        if max_position is not None and pos > max_position:
+            raise ValueError(
+                f"{loss_name} positions outside {target}: {token!r}"
+            )
+        ranges.append((pos, pos))
+
+    if not ranges:
+        raise ValueError(f"{loss_name} requires at least one position.")
+    return tuple(ranges)
+
+
+def parse_region_positions(
+    positions: str,
+    *,
+    loss_name: str,
+    max_position: int | None = None,
+    protomer_name: str | None = None,
+) -> tuple[int, ...]:
+    ranges = parse_region_position_ranges(
+        positions,
+        loss_name=loss_name,
+        max_position=max_position,
+        protomer_name=protomer_name,
+    )
+    parsed: set[int] = set()
+    for lo, hi in ranges:
+        parsed.update(range(lo, hi + 1))
+    return tuple(sorted(parsed))
 
 
 def validate_biotite_sasa_pair(chain_a, chain_b):
