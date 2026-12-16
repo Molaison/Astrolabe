@@ -163,22 +163,54 @@ def _parse_directed_edges(edges: str, *, loss_name: str) -> tuple[tuple[str, str
     return tuple(parsed)
 
 
-@loss_registry.register(required_params=["included_protomers", "residues"],
-                        result_scope="aggregate", unit="fraction")
-def sequence_residue_fraction(eval_result, included_protomers: str, residues: str):
-    protomer_names = _parse_included_protomers(included_protomers)
+@loss_registry.register(
+    required_params=["included_protomers", "residues"],
+    optional_params=["positions"],
+    result_scope="aggregate",
+    unit="fraction",
+)
+def sequence_residue_fraction(
+    eval_result,
+    included_protomers: str,
+    residues: str,
+    positions: str | None = None,
+):
+    loss_name = "sequence_residue_fraction"
+    protomer_names = _parse_included_protomers(included_protomers, loss_name=loss_name)
     residue_codes = _parse_residue_codes(residues)
+    region_positions = (
+        _parse_region_positions(positions, loss_name=loss_name)
+        if positions is not None
+        else None
+    )
 
     sequences = [
         _protein_sequence_for_fraction(protomer_name)
         for protomer_name in protomer_names
     ]
 
-    total_residues = sum(len(sequence) for sequence in sequences)
+    if region_positions is None:
+        total_residues = sum(len(sequence) for sequence in sequences)
+        matched_residues = sum(
+            residue in residue_codes
+            for sequence in sequences
+            for residue in sequence
+        )
+        return matched_residues / total_residues
+
+    for protomer_name, sequence in zip(protomer_names, sequences, strict=True):
+        out_of_range = [pos for pos in region_positions if pos > len(sequence)]
+        if out_of_range:
+            raise ValueError(
+                f"{loss_name} positions outside protomer {protomer_name!r} "
+                f"length {len(sequence)}: {out_of_range!r}"
+            )
+
+    total_residues = len(region_positions) * len(sequences)
     matched_residues = sum(
-        residue in residue_codes
+        sequence[pos - 1] in residue_codes
         for sequence in sequences
-        for residue in sequence
+        for pos in region_positions
     )
     return matched_residues / total_residues
 
