@@ -1512,6 +1512,20 @@ class RoseTTAFold3Evaluator(Evaluator):
             configured_samples = _rf3_configured_sample_count(settings)
             if int(5 if scoring_samples is None else scoring_samples) != configured_samples:
                 raise ValueError("RF3 sample_scoring.sample_count must equal the actual native sample count")
+            from astrolabe.evaluators.ligand_sample_metrics import geometry_thresholds
+
+            limits = geometry_thresholds(scoring)
+            if limits:
+                regions = scoring.get("reference_regions") or {}
+                known = (
+                    {"ligand_pose_rmsd", "protein_backbone_rmsd", "pocket_contact_retention"}
+                    | {f"{label}_backbone_rmsd" for label in regions}
+                )
+                unknown = sorted(set(limits) - known)
+                if unknown:
+                    raise ValueError(
+                        f"RF3 sample_scoring.geometry_thresholds names unmeasured metrics: {unknown}"
+                    )
         execution = CoreExecution.DAEMON if getattr(model_runner, "python_bin", None) else CoreExecution.LOCAL
         self.core_contract = replace(type(self).core_contract, execution=execution)
         self._artifact_cache = StaticFileArtifactCache()

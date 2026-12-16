@@ -983,6 +983,141 @@ def ligand_sample_weighted_score(eval_result):
     return result
 
 
+def _rf3_sample_metrics_by_sample(eval_result, assembly, names):
+    """Ordered native sample metrics for one assembly, bound to original coordinates."""
+    from pathlib import Path
+    from astrolabe.evaluators.scores import Scores
+
+    evidence = getattr(eval_result, "sample_loss_evidence", {})
+    item = evidence.get(assembly)
+    if item is None:
+        raise ValueError(f"RF3 ligand objective requires native sample evidence for {assembly}")
+    prediction = item.prediction
+    if prediction.state != assembly:
+        raise ValueError(f"RF3 ligand objective received sample evidence for wrong state: {assembly!r}")
+    wanted = set(names)
+    records_by_sample = {}
+    if isinstance(eval_result, Scores):
+        item_input = getattr(item, "input", None)
+        if item_input is not None and item_input.oligomer != assembly:
+            raise ValueError(f"RF3 ligand objective received input evidence for wrong state: {assembly!r}")
+        for record in eval_result.overall.native:
+            if (record.subject == assembly and record.request_id == item.request_id
+                    and record.metric.name in wanted):
+                records_by_sample.setdefault(record.sample, []).append(record)
+    rows = []
+    for sample in prediction.samples:
+        if sample.structure is None:
+            raise ValueError(f"RF3 ligand score requires bound sample coordinates for {assembly}/{sample.key}")
+        if isinstance(eval_result, Scores):
+            records = tuple(records_by_sample.get(sample.key, ()))
+            identities = {
+                (record.producer_kind, record.producer, record.candidate_id, record.proposal_id)
+                for record in records
+            }
+            if len(identities) > 1:
+                raise ValueError(f"Ambiguous RF3 ligand sample producer or candidate for {assembly}/{sample.key}")
+            sample_path = Path(sample.structure).resolve()
+            metrics = {}
+            for record in records:
+                artifact = record.artifact
+                if (artifact is None or artifact.assembly != assembly or artifact.sample != sample.key
+                        or artifact.path.resolve() != sample_path):
+                    raise ValueError(
+                        f"RF3 ligand score is not bound to original sample coordinates for {assembly}/{sample.key}"
+                    )
+                name = record.metric.name
+                if name in metrics:
+                    raise ValueError(
+                        f"Duplicate RF3 ligand observation {name!r} for {assembly}/{sample.key}"
+                    )
+                if record.status == "present":
+                    metrics[name] = record.metric
+        else:
+            metrics = {metric.name: metric for metric in sample.metrics if metric.name in wanted}
+        rows.append((sample.key, metrics))
+    if not rows:
+        raise ValueError(f"No native RF3 ligand samples for {assembly}")
+    return rows
+
+
+@loss_registry.register(
+    result_scope="object", unit="fraction", name="ligand_sample_pass_fraction",
+    description="Fraction of native RF3 samples that are valid and pass every geometry threshold",
+    supports_oligomer_specific=True,
+)
+def ligand_sample_pass_fraction(eval_result):
+    from astrolabe.evaluators.ligand_sample_metrics import (
+        DEFINITION, GEOMETRY_PASS_METRIC, VALID_METRIC,
+    )
+
+    result = {}
+    for assembly in eval_result.names:
+        rows = _rf3_sample_metrics_by_sample(
+            eval_result, assembly, {VALID_METRIC, GEOMETRY_PASS_METRIC},
+        )
+        passed = 0
+        for sample_key, metrics in rows:
+            valid = metrics.get(VALID_METRIC)
+            geometry = metrics.get(GEOMETRY_PASS_METRIC)
+            if valid is None or valid.definition != DEFINITION or valid.unit != "boolean" or valid.axes:
+                raise ValueError(f"Missing qualified RF3 ligand validity for {assembly}/{sample_key}")
+            if geometry is None:
+                raise ValueError(
+                    f"RF3 ligand pass fraction requires sample geometry thresholds for {assembly}/{sample_key}"
+                )
+            if geometry.definition != DEFINITION or geometry.unit != "boolean" or geometry.axes:
+                raise ValueError(f"Malformed RF3 ligand geometry verdict for {assembly}/{sample_key}")
+            if bool(valid.values) and bool(geometry.values):
+                passed += 1
+        result[assembly] = passed / len(rows)
+    return result
+
+
+def _max_sample_geometry(eval_result, metric_name):
+    result = {}
+    for assembly in eval_result.names:
+        rows = _rf3_sample_metrics_by_sample(eval_result, assembly, {metric_name})
+        values = []
+        for sample_key, metrics in rows:
+            metric = metrics.get(metric_name)
+            if metric is None:
+                raise ValueError(
+                    f"Missing native RF3 ligand geometry {metric_name!r} for {assembly}/{sample_key}"
+                )
+            if metric.unit != "angstrom" or metric.axes or not np.isscalar(metric.values):
+                raise ValueError(f"Malformed RF3 ligand geometry {metric_name!r} for {assembly}/{sample_key}")
+            value = float(metric.values)
+            if not np.isfinite(value):
+                raise ValueError(
+                    f"Non-finite native RF3 ligand geometry {metric_name!r} for {assembly}/{sample_key}"
+                )
+            values.append(value)
+        result[assembly] = max(values)
+    return result
+
+
+@loss_registry.register(
+    result_scope="object", unit="angstrom", name="ligand_sample_max_protein_backbone_rmsd",
+    description="Largest native RF3 sample whole-protein C-alpha RMSD to the scoring reference",
+    supports_oligomer_specific=True,
+)
+def ligand_sample_max_protein_backbone_rmsd(eval_result):
+    return _max_sample_geometry(eval_result, "protein_backbone_rmsd")
+
+
+@loss_registry.register(
+    result_scope="object", unit="angstrom", name="ligand_sample_max_region_backbone_rmsd",
+    description="Largest native RF3 sample reference-region C-alpha RMSD for one named region",
+    required_params=["region"],
+    supports_oligomer_specific=True,
+)
+def ligand_sample_max_region_backbone_rmsd(eval_result, region):
+    if not isinstance(region, str) or not region.strip():
+        raise ValueError("ligand_sample_max_region_backbone_rmsd requires a nonempty region name")
+    return _max_sample_geometry(eval_result, f"{region.strip()}_backbone_rmsd")
+
+
 def _calc_d0_array(L) -> np.ndarray:
     """IPSAE d0(L) with minimum value 1.0.
 
