@@ -11,11 +11,11 @@ from tempfile import mkdtemp
 import numpy as np
 from Bio.PDB import MMCIFParser, PDBIO, PDBParser
 from Bio.PDB.Chain import Chain
-from Bio.SeqUtils import seq1
 
 from astrolabe.runtime.model_execution import record_native_proposal_receipt
 from astrolabe.mutators.nemo_assets import ALPHABET, option_errors, runtime_layout, sampling_temperatures
 from astrolabe.runtime.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
+from astrolabe.utils.constant import restype_1to3
 
 
 def _write_backbone(source, chain_id, destination, parent):
@@ -23,8 +23,10 @@ def _write_backbone(source, chain_id, destination, parent):
     model = next(parser(QUIET=True).get_structure("NeMO", source).get_models())
     if chain_id not in model:
         raise ValueError(f"NeMO chain {chain_id!r} is absent from {source}")
+    if not parent or set(parent) - set(ALPHABET[:-1]):
+        raise ValueError("NeMO parent must be a nonempty canonical amino-acid sequence")
     chain = Chain("A")
-    sites, sequence = [], []
+    sites = []
     for residue in model[chain_id]:
         hetero, number, insertion = residue.id
         if hetero != " ":
@@ -32,13 +34,22 @@ def _write_backbone(source, chain_id, destination, parent):
         site = f"{chain_id}{number}{insertion.strip()}"
         if not all(atom in residue for atom in ("N", "CA", "C", "O")):
             raise ValueError(f"NeMO needs N, CA, C and O at {site} in {source}")
+        if len(sites) >= len(parent):
+            raise ValueError(
+                f"NeMO coordinate chain {chain_id!r} has more residues than its parent sequence"
+            )
         sites.append(site)
-        sequence.append(seq1(residue.resname))
         normalized = residue.copy()
         normalized.id = (" ", len(sites), " ")
+        normalized.resname = restype_1to3[parent[len(sites) - 1]]
+        for atom_name in [atom.id for atom in normalized if atom.id not in {"N", "CA", "C", "O"}]:
+            normalized.detach_child(atom_name)
         chain.add(normalized)
-    if not sequence or "".join(sequence) != parent or set(sequence) - set(ALPHABET[:-1]):
-        raise ValueError(f"NeMO coordinate chain {chain_id!r} does not match the canonical parent sequence in {source}")
+    if len(sites) != len(parent):
+        raise ValueError(
+            f"NeMO coordinate chain {chain_id!r} has {len(sites)} residues, "
+            f"but its parent has {len(parent)}"
+        )
     writer = PDBIO()
     writer.set_structure(chain)
     writer.save(str(destination))

@@ -10,7 +10,7 @@ SOURCE_FILES = ("nemo.py", "nemo_run.py", "protein_mpnn_utils.py")
 OPTIONS = frozenset({
     "_type", "backend", "runtime_dir", "python_bin", "checkpoint", "device", "seed",
     "position_selector", "membrane_protein", "omit_AAs", "temperature", "number_of_batches",
-    "startup_timeout", "request_timeout",
+    "startup_timeout", "request_timeout", "supplemental_structures",
 })
 
 
@@ -78,4 +78,12 @@ def option_errors(options, *, allow_unresolved=False):
     device = options.get("device", "cuda")
     if not deferred(device) and device not in ("cpu", "cuda"):
         errors.append("device: expected cpu or cuda (the first GPU in the run's allocation)")
+    supplemental = options.get("supplemental_structures")
+    if supplemental is not None and not deferred(supplemental):
+        entries = [supplemental] if isinstance(supplemental, str) else supplemental
+        if (not isinstance(entries, (list, tuple))
+                or any(not isinstance(item, str) or not item.strip() for item in entries)):
+            errors.append(
+                "supplemental_structures: expected a structure-reference name or list of names"
+            )
     return errors

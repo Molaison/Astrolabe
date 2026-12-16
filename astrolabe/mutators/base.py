@@ -544,8 +544,13 @@ def _build_nemo_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir
 
     options = dict(term_conf)
     selector = options.pop("position_selector", None)
+    supplemental_structures = options.pop("supplemental_structures", None)
     runner = NeMORunner(options, output_dir=raw_model_results_dir / f"NeMO_{alias}")
-    return NeMOMutator(runner, position_selector=selector)
+    return NeMOMutator(
+        runner,
+        position_selector=selector,
+        supplemental_structures=supplemental_structures,
+    )
 
 
 @register_mutator_factory("grouped_ligandmpnn", initialization_from_structure=True)

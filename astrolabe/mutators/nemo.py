@@ -12,6 +12,10 @@ from astrolabe.mutators.mpnn_common import (
     resolve_single_designable_protein_chain,
     segment_use_counts,
 )
+from astrolabe.mutators.structure_inputs import (
+    normalize_supplemental_structures,
+    prepare_structure_input_scores,
+)
 from astrolabe.mutators.utils import prepare_exclude_sites
 from astrolabe.mutators.nemo_assets import ALPHABET
 
@@ -21,9 +25,12 @@ class NeMOMutator(Mutator):
     capabilities = MutatorCapabilities(supported_types=PROTEIN_ONLY, needs_structure=True)
     requires_exclusive_mutation = True
 
-    def __init__(self, runner, *, position_selector=None):
+    def __init__(self, runner, *, position_selector=None, supplemental_structures=None):
         self.runner = runner
         self.position_selector = position_selector
+        self.supplemental_structures = normalize_supplemental_structures(
+            supplemental_structures
+        )
 
     def shutdown(self):
         self.runner.close()
@@ -83,8 +90,28 @@ class NeMOMutator(Mutator):
             ):
                 raise ValueError("NeMO does not edit tied or shared Segment positions")
         source = scores.complex_paths.get(assembly)
+        if source is None and self.supplemental_structures:
+            prepared = prepare_structure_input_scores(
+                scores,
+                supplemental_structures=self.supplemental_structures,
+                mutator_name="NeMO",
+            )
+            matches = [
+                entry.scores.complex_paths[assembly]
+                for entry in prepared.supplemental
+                if assembly in entry.scores.complex_paths
+            ]
+            if len(matches) > 1:
+                raise ValueError(
+                    f"NeMO has ambiguous supplemental structures for {assembly!r}"
+                )
+            if matches:
+                source = matches[0]
         if not source:
-            raise ValueError(f"NeMO requires a parent coordinate for {assembly!r}")
+            raise ValueError(
+                f"NeMO requires a parent coordinate for {assembly!r}; "
+                "provide an evaluated structure or one supplemental structure reference"
+            )
         return {
             "source": str(source), "chain": chain, "protomer": name,
             "parent": str(protomer.sequence), "editable": sorted(editable), "budget": budget,
