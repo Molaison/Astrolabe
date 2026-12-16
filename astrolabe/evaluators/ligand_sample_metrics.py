@@ -24,6 +24,32 @@ from astrolabe.losses.interaction import (
 DEFINITION = "rf3_ligand_four_term_911290ce"
 WEIGHTED_METRIC = "ligand_sample_weighted_score"
 VALID_METRIC = "ligand_sample_valid"
+GEOMETRY_PASS_METRIC = "ligand_sample_geometry_pass"
+
+
+def geometry_thresholds(config):
+    """Validated per-sample geometry limits; each value is the maximum allowed."""
+    raw = config.get("geometry_thresholds")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError("RF3 sample_scoring.geometry_thresholds must be a nonempty mapping")
+    limits = {}
+    for name, value in raw.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError("RF3 sample_scoring.geometry_thresholds needs metric names")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value <= 0:
+            raise ValueError(f"RF3 sample_scoring.geometry_thresholds.{name} must be a positive finite number")
+        limits[name] = float(value)
+    return limits
+
+
+def geometry_metric_unit(name):
+    if name == "pocket_contact_retention":
+        return "fraction"
+    if name.endswith("_rmsd"):
+        return "angstrom"
+    return None
 
 
 def _metric(sample, name, rank, unit):
@@ -184,6 +210,17 @@ def ligand_sample_metrics(sample, *, config):
     weighted = (ligand_plddt / 100 + interface
                 + 1 / (1 + (ligand_rmsd / 5) ** 2)
                 + 1 / (1 + (backbone_rmsd / 2) ** 2)) / 4
+    limits = geometry_thresholds(config)
+    if limits:
+        failed = []
+        for name, limit in sorted(limits.items()):
+            if name not in geometry:
+                raise ValueError(
+                    f"RF3 sample_scoring.geometry_thresholds names an unmeasured geometry metric {name!r}"
+                )
+            if float(geometry[name]) > limit:
+                failed.append(f"{name}={float(geometry[name]):.3f}>{limit:g}")
+        geometry[GEOMETRY_PASS_METRIC] = not failed
     scores = {
         "ligand_plddt": ligand_plddt,
         "ligand_ipsae_min": interface,
@@ -195,6 +232,14 @@ def ligand_sample_metrics(sample, *, config):
 
 def score_metrics(values, *, valid):
     result = [Metric(VALID_METRIC, bool(valid), "boolean", definition=DEFINITION)]
+    for name, value in values.items():
+        unit = geometry_metric_unit(name)
+        if unit is None:
+            continue
+        result.append(Metric(name, float(value), unit, definition=DEFINITION))
+    if GEOMETRY_PASS_METRIC in values:
+        result.append(Metric(GEOMETRY_PASS_METRIC, bool(values[GEOMETRY_PASS_METRIC]), "boolean",
+                             definition=DEFINITION))
     if valid:
         result.append(Metric(WEIGHTED_METRIC, values["weighted_score"], "fraction", definition=DEFINITION))
     return tuple(result)
