@@ -85,20 +85,31 @@ class NeMO:
         ).to(self.device)
         self.model.load_state_dict(checkpoint["model_state_dict"])
         self.model.eval()
-        # Native main() seeds *before* model construction. Save the actual
-        # post-construction stream once rather than moving that seed boundary.
-        self.cpu_rng = torch.get_rng_state()
-        self.cuda_rng = torch.cuda.get_rng_state(self.device) if self.device.type == "cuda" else None
+        # Native main() seeds *before* model construction. Save the post-construction
+        # stream so request #1 starts from that exact boundary, then persist the
+        # advanced stream after each request instead of rewinding on request #2+.
+        self._save_rng_state()
+
+    def _save_rng_state(self):
+        self.cpu_rng = self.torch.get_rng_state().clone()
+        self.cuda_rng = (
+            self.torch.cuda.get_rng_state(self.device).clone()
+            if self.device.type == "cuda"
+            else None
+        )
         self.python_rng = random.getstate()
-        self.numpy_rng = np.random.get_state()
+        self.numpy_rng = self.np.random.get_state()
+
+    def _restore_rng_state(self):
+        self.torch.set_rng_state(self.cpu_rng)
+        if self.cuda_rng is not None:
+            self.torch.cuda.set_rng_state(self.cuda_rng, self.device)
+        random.setstate(self.python_rng)
+        self.np.random.set_state(self.numpy_rng)
 
     def sample(self, request):
         np, torch = self.np, self.torch
-        torch.set_rng_state(self.cpu_rng)
-        if self.cuda_rng is not None:
-            torch.cuda.set_rng_state(self.cuda_rng, self.device)
-        random.setstate(self.python_rng)
-        np.random.set_state(self.numpy_rng)
+        self._restore_rng_state()
         structure, = self.parse_PDB(request["pdb_path"])
         name = structure["name"]
         fixed = json.loads(Path(request["fixed_positions_jsonl"]).read_text())
@@ -157,6 +168,7 @@ class NeMO:
             parent=sequence.cpu().numpy(), temperatures=np.array(temperatures),
         )
         os.replace(temporary, target)
+        self._save_rng_state()
 
     def synchronize(self):
         if self.device.type == "cuda":

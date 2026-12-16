@@ -1444,9 +1444,54 @@ class LossEngine:
                 shared_selector_context["loaded"] = True
             return shared_selector_context["value"]
 
+        def _native_sample_loss_definitions(spec: str, scoped_eval_result) -> list[str]:
+            if spec not in {"ligand_sample_weighted_score", "ligand_sample_pass_fraction"}:
+                return []
+            from astrolabe.evaluators.ligand_sample_metrics import DEFINITION, VALID_METRIC
+            from astrolabe.evaluators.scores import Scores
+
+            evidence = getattr(scoped_eval_result, "sample_loss_evidence", None) or {}
+            bound_scores = isinstance(scoped_eval_result, Scores)
+            observed = set()
+            for assembly in getattr(scoped_eval_result, "names", None) or ():
+                item = evidence.get(assembly)
+                if item is None:
+                    continue
+                if bound_scores:
+                    for record in scoped_eval_result.overall.native:
+                        if (
+                            record.subject == assembly
+                            and record.request_id == item.request_id
+                            and record.status == "present"
+                            and record.metric.name == VALID_METRIC
+                            and record.metric.definition
+                        ):
+                            observed.add(record.metric.definition)
+                else:
+                    for sample in item.prediction.samples:
+                        for metric in sample.metrics:
+                            if metric.name == VALID_METRIC and metric.definition:
+                                observed.add(metric.definition)
+            if not observed or observed == {DEFINITION}:
+                return []
+            return sorted(observed)
+
         def _prepare_spec(index: int, loss_name: str, spec: str, loss_func, params):
             metadata = self.registry.get_metadata(spec)
             signature_params = inspect.signature(loss_func).parameters
+            # Never mutate `params`: `self.loss_specs` is reused across steps and
+            # this method is cached.
+            oligomer_specific = params.get("oligomer_specific", None)
+            requested_oligomers = (
+                [oligomer_specific] if isinstance(oligomer_specific, str)
+                else list(oligomer_specific) if oligomer_specific is not None
+                else list(eval_result.names)
+            )
+            this_eval_result = (
+                eval_result.filter_by_oligomer(oligomer_specific)
+                if oligomer_specific is not None
+                else eval_result
+            )
             definition = None
             if metadata.result_scope is not None:
                 effective_params = {
@@ -1456,29 +1501,20 @@ class LossEngine:
                     and name not in {"selector_context", "selector_protomers"}
                 }
                 effective_params.update(params)
-                definition = json.dumps({
+                definition_payload = {
                     "method": spec, "stage": stage,
                     "implementation": f"{loss_func.__module__}.{loss_func.__qualname__}",
                     "parameters": OmegaConf.to_container(OmegaConf.create(effective_params), resolve=True),
-                }, sort_keys=True)
-            # Never mutate `params`: `self.loss_specs` is reused across steps and
-            # this method is cached.
-            oligomer_specific = params.get("oligomer_specific", None)
-            requested_oligomers = (
-                [oligomer_specific] if isinstance(oligomer_specific, str)
-                else list(oligomer_specific) if oligomer_specific is not None
-                else list(eval_result.names)
-            )
+                }
+                native_definitions = _native_sample_loss_definitions(spec, this_eval_result)
+                if native_definitions:
+                    definition_payload["native_definitions"] = native_definitions
+                definition = json.dumps(definition_payload, sort_keys=True)
             call_params = {k: v for k, v in params.items() if k not in INTRINSIC_PARAMS}
             if tmscore_templates and loss_name in tmscore_templates:
                 call_params["_template_snapshots"] = tmscore_templates[loss_name]
             sample_loss = (spec in SAMPLE_SELECTOR_LOSSES
                            and resolve_sample_loss_selectors(spec, call_params)[0] == SAMPLE)
-            this_eval_result = (
-                eval_result.filter_by_oligomer(oligomer_specific)
-                if oligomer_specific is not None
-                else eval_result
-            )
             oligo_names = list(getattr(this_eval_result, "names", None) or [])
             no_matching_object = oligomer_specific is not None and not oligo_names
             oligo = summarize_event_items(oligo_names)

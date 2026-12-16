@@ -890,7 +890,9 @@ def _resolve_chain_indices_for_oligo(
 )
 def ligand_sample_weighted_score(eval_result):
     from pathlib import Path
-    from astrolabe.evaluators.ligand_sample_metrics import DEFINITION, VALID_METRIC, WEIGHTED_METRIC
+    from astrolabe.evaluators.ligand_sample_metrics import (
+        VALID_METRIC, WEIGHTED_METRIC, is_valid_metric_definition,
+    )
     from astrolabe.evaluators.scores import Scores
 
     evidence = getattr(eval_result, "sample_loss_evidence", {})
@@ -914,6 +916,7 @@ def ligand_sample_weighted_score(eval_result):
                     records_by_sample.setdefault(record.sample, []).append(record)
         values = []
         assembly_identity = None
+        assembly_definition = None
         seen_samples = set()
         for sample in prediction.samples:
             if sample.key in seen_samples:
@@ -967,12 +970,17 @@ def ligand_sample_weighted_score(eval_result):
                             )
                         metrics[metric.name] = metric
             valid = metrics.get(VALID_METRIC)
-            if valid is None or valid.definition != DEFINITION or valid.unit != "boolean" or valid.axes:
+            if (valid is None or not is_valid_metric_definition(valid.definition)
+                    or valid.unit != "boolean" or valid.axes):
                 raise ValueError(f"Missing qualified RF3 ligand validity for {assembly}/{sample.key}")
+            if assembly_definition is None:
+                assembly_definition = valid.definition
+            elif valid.definition != assembly_definition:
+                raise ValueError(f"Mixed RF3 ligand scoring definition across samples for {assembly}")
             if not valid.values:
                 continue
             metric = metrics.get(WEIGHTED_METRIC)
-            if (metric is None or metric.definition != DEFINITION or metric.unit != "fraction" or metric.axes
+            if (metric is None or metric.definition != assembly_definition or metric.unit != "fraction" or metric.axes
                     or not np.isscalar(metric.values) or not np.isfinite(metric.values)
                     or not 0 <= metric.values <= 1):
                 raise ValueError(f"Missing qualified RF3 ligand score for {assembly}/{sample.key}")
@@ -1048,7 +1056,7 @@ def _rf3_sample_metrics_by_sample(eval_result, assembly, names):
 )
 def ligand_sample_pass_fraction(eval_result):
     from astrolabe.evaluators.ligand_sample_metrics import (
-        DEFINITION, GEOMETRY_PASS_METRIC, VALID_METRIC,
+        GEOMETRY_PASS_METRIC, VALID_METRIC, is_valid_metric_definition,
     )
 
     result = {}
@@ -1057,16 +1065,22 @@ def ligand_sample_pass_fraction(eval_result):
             eval_result, assembly, {VALID_METRIC, GEOMETRY_PASS_METRIC},
         )
         passed = 0
+        assembly_definition = None
         for sample_key, metrics in rows:
             valid = metrics.get(VALID_METRIC)
             geometry = metrics.get(GEOMETRY_PASS_METRIC)
-            if valid is None or valid.definition != DEFINITION or valid.unit != "boolean" or valid.axes:
+            if (valid is None or not is_valid_metric_definition(valid.definition)
+                    or valid.unit != "boolean" or valid.axes):
                 raise ValueError(f"Missing qualified RF3 ligand validity for {assembly}/{sample_key}")
+            if assembly_definition is None:
+                assembly_definition = valid.definition
+            elif valid.definition != assembly_definition:
+                raise ValueError(f"Mixed RF3 ligand scoring definition across samples for {assembly}")
             if geometry is None:
                 raise ValueError(
                     f"RF3 ligand pass fraction requires sample geometry thresholds for {assembly}/{sample_key}"
                 )
-            if geometry.definition != DEFINITION or geometry.unit != "boolean" or geometry.axes:
+            if geometry.definition != assembly_definition or geometry.unit != "boolean" or geometry.axes:
                 raise ValueError(f"Malformed RF3 ligand geometry verdict for {assembly}/{sample_key}")
             if bool(valid.values) and bool(geometry.values):
                 passed += 1

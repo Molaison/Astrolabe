@@ -22,9 +22,109 @@ from astrolabe.losses.interaction import (
 
 
 DEFINITION = "rf3_ligand_four_term_911290ce"
+_NON_DEFAULT_DEFINITION_PREFIX = f"{DEFINITION}:covalent_bond_distance_range="
 WEIGHTED_METRIC = "ligand_sample_weighted_score"
 VALID_METRIC = "ligand_sample_valid"
 GEOMETRY_PASS_METRIC = "ligand_sample_geometry_pass"
+DEFAULT_COVALENT_BOND_DISTANCE_RANGE = (1.5, 2.5)
+
+
+def covalent_bond_distance_range(config):
+    """Validated inclusive [min, max] angstrom bounds for declared covalent bonds."""
+    raw = config.get("covalent_bond_distance_range")
+    if raw is None:
+        return DEFAULT_COVALENT_BOND_DISTANCE_RANGE
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        raise ValueError(
+            "RF3 sample_scoring.covalent_bond_distance_range must be a [min, max] pair of positive finite numbers"
+        )
+    bounds = []
+    for bound in raw:
+        if isinstance(bound, bool) or not isinstance(bound, (int, float)):
+            raise ValueError(
+                "RF3 sample_scoring.covalent_bond_distance_range bounds must be positive finite numbers"
+            )
+        try:
+            value = float(bound)
+        except OverflowError as exc:
+            raise ValueError(
+                "RF3 sample_scoring.covalent_bond_distance_range bounds must be positive finite numbers"
+            ) from exc
+        if not np.isfinite(value) or value <= 0:
+            raise ValueError(
+                "RF3 sample_scoring.covalent_bond_distance_range bounds must be positive finite numbers"
+            )
+        bounds.append(value)
+    low, high = bounds
+    if low >= high:
+        raise ValueError("RF3 sample_scoring.covalent_bond_distance_range requires min < max")
+    return (low, high)
+
+
+def metric_definition(bond_range=DEFAULT_COVALENT_BOND_DISTANCE_RANGE):
+    """Canonical definition string; preserves DEFINITION for the historical default."""
+    low, high = covalent_bond_distance_range({"covalent_bond_distance_range": list(bond_range)})
+    if (low, high) == DEFAULT_COVALENT_BOND_DISTANCE_RANGE:
+        return DEFINITION
+    return f"{_NON_DEFAULT_DEFINITION_PREFIX}[{low!r},{high!r}]"
+
+
+def is_valid_metric_definition(definition):
+    """Return True iff definition matches the default or canonical non-default bond policy."""
+    if definition == DEFINITION:
+        return True
+    if not isinstance(definition, str) or not definition.startswith(_NON_DEFAULT_DEFINITION_PREFIX):
+        return False
+    raw = definition[len(_NON_DEFAULT_DEFINITION_PREFIX):]
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list):
+            return False
+        bond_range = covalent_bond_distance_range({"covalent_bond_distance_range": parsed})
+    except (json.JSONDecodeError, ValueError):
+        return False
+    return bond_range != DEFAULT_COVALENT_BOND_DISTANCE_RANGE and definition == metric_definition(bond_range)
+
+
+def measure_covalent_bond_distances(model, bonded_atom_pairs, *, out=None):
+    """Measure finite Euclidean distances for declared covalent bond pairs."""
+    distances = [] if out is None else out
+    for first, second in bonded_atom_pairs:
+        endpoints = []
+        for chain, pos, atom in (first, second):
+            if chain not in model:
+                raise ValueError(
+                    f"Missing covalent bond endpoint chain {chain!r} (residue {pos}, atom {atom!r})"
+                )
+            matching_residues = [res for res in model[chain] if res.id[1] == pos]
+            if not matching_residues:
+                raise ValueError(
+                    f"Missing covalent bond endpoint residue {chain}:{pos} (atom {atom!r})"
+                )
+            atom_obj = next((res[atom] for res in matching_residues if atom in res), None)
+            if atom_obj is None:
+                raise ValueError(
+                    f"Missing covalent bond endpoint atom {chain}:{pos}:{atom}"
+                )
+            endpoints.append(atom_obj)
+        distance = float(np.linalg.norm(endpoints[0].coord - endpoints[1].coord))
+        if not np.isfinite(distance):
+            raise ValueError(
+                f"Predicted covalent bond distance for {first}--{second} is not finite"
+            )
+        distances.append(distance)
+    return distances
+
+
+def validate_covalent_bond_distances(distances, bond_range):
+    """Check that every measured covalent bond distance falls within inclusive bounds."""
+    bond_min, bond_max = bond_range
+    for distance in distances:
+        if not bond_min <= distance <= bond_max:
+            raise ValueError(
+                f"Predicted covalent bond distance {distance:.3f} angstrom "
+                f"is outside {bond_min:g}-{bond_max:g} angstrom"
+            )
 
 
 def geometry_thresholds(config):
@@ -89,6 +189,7 @@ def scoring_target_identity(config):
         "reference_ligand_chain": str(config.get("reference_ligand_chain", "B")),
         "ligand_ccd": normalized_ccd,
         "assemblies": normalized_assemblies,
+        "covalent_bond_distance_range": list(covalent_bond_distance_range(config)),
         "reference_structure_sha256": hashlib.sha256(ref_path.read_bytes()).hexdigest(),
         "atom_mappings": mappings,
         "reference_regions": regions,
@@ -230,18 +331,18 @@ def ligand_sample_metrics(sample, *, config):
     return scores
 
 
-def score_metrics(values, *, valid):
-    result = [Metric(VALID_METRIC, bool(valid), "boolean", definition=DEFINITION)]
+def score_metrics(values, *, valid, definition=DEFINITION):
+    result = [Metric(VALID_METRIC, bool(valid), "boolean", definition=definition)]
     for name, value in values.items():
         unit = geometry_metric_unit(name)
         if unit is None:
             continue
-        result.append(Metric(name, float(value), unit, definition=DEFINITION))
+        result.append(Metric(name, float(value), unit, definition=definition))
     if GEOMETRY_PASS_METRIC in values:
         result.append(Metric(GEOMETRY_PASS_METRIC, bool(values[GEOMETRY_PASS_METRIC]), "boolean",
-                             definition=DEFINITION))
+                             definition=definition))
     if valid:
-        result.append(Metric(WEIGHTED_METRIC, values["weighted_score"], "fraction", definition=DEFINITION))
+        result.append(Metric(WEIGHTED_METRIC, values["weighted_score"], "fraction", definition=definition))
     return tuple(result)
 
 
@@ -288,6 +389,9 @@ def score_prediction(prediction, summaries, fold, config, directory, *, expected
     if isinstance(raw_count, (bool, float)) or int(raw_count) < 1:
         raise ValueError("RF3 sample_scoring.sample_count must be a positive integer")
     sample_count = int(raw_count)
+    bond_range = covalent_bond_distance_range(config)
+    bond_min, bond_max = bond_range
+    definition = metric_definition(bond_range)
     target_seed = (
         int(expected_seed)
         if expected_seed is not None
@@ -306,21 +410,27 @@ def score_prediction(prediction, summaries, fold, config, directory, *, expected
                 raise ValueError("clash_present_or_unreported")
             if fold.bonded_atom_pairs:
                 model = _structure_model_from_file(sample.structure)
-                for first, second in fold.bonded_atom_pairs:
-                    endpoints = [next(res for res in model[chain] if res.id[1] == pos and atom in res)[atom]
-                                 for chain, pos, atom in (first, second)]
-                    if not 1.5 <= float(np.linalg.norm(endpoints[0].coord - endpoints[1].coord)) <= 2.5:
-                        raise ValueError("Predicted S-C distance is outside 1.5-2.5 angstrom")
+                bond_distances = []
+                try:
+                    measure_covalent_bond_distances(model, fold.bonded_atom_pairs, out=bond_distances)
+                finally:
+                    if bond_distances:
+                        record["covalent_bond_distances"] = bond_distances
+                validate_covalent_bond_distances(bond_distances, bond_range)
             record["valid"] = True
-        except (OSError, ValueError, KeyError, TypeError, StopIteration) as error:
+        except (OSError, ValueError, KeyError, TypeError) as error:
             record["reason"] = f"{type(error).__name__}: {error}"
         records.append(record)
-        samples.append(replace(sample, metrics=sample.metrics + score_metrics(record["metrics"], valid=record["valid"])))
+        samples.append(replace(
+            sample,
+            metrics=sample.metrics + score_metrics(record["metrics"], valid=record["valid"], definition=definition),
+        ))
     receipt = {
         "oligo": prediction.state,
         "protein_sequences": {chain.id: chain.sequence for chain in fold.protein_chains},
         "samples": records,
-        "definition": DEFINITION,
+        "definition": definition,
+        "covalent_bond_distance_range": [bond_min, bond_max],
         "scoring_target": scoring_target_identity(config),
     }
     path = directory / "ligand_sample_scores.json"

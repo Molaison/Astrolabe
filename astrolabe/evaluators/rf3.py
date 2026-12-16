@@ -1512,8 +1512,12 @@ class RoseTTAFold3Evaluator(Evaluator):
             configured_samples = _rf3_configured_sample_count(settings)
             if int(5 if scoring_samples is None else scoring_samples) != configured_samples:
                 raise ValueError("RF3 sample_scoring.sample_count must equal the actual native sample count")
-            from astrolabe.evaluators.ligand_sample_metrics import geometry_thresholds
+            from astrolabe.evaluators.ligand_sample_metrics import (
+                covalent_bond_distance_range,
+                geometry_thresholds,
+            )
 
+            covalent_bond_distance_range(scoring)
             limits = geometry_thresholds(scoring)
             if limits:
                 regions = scoring.get("reference_regions") or {}
@@ -1654,9 +1658,14 @@ class RoseTTAFold3Evaluator(Evaluator):
         """Import the retained native root through the normal Core evidence path."""
         from Bio.SeqUtils import seq1
         from astrolabe.evaluators.ligand_sample_metrics import (
+            DEFAULT_COVALENT_BOND_DISTANCE_RANGE,
+            covalent_bond_distance_range,
             ligand_sample_geometry_metrics,
+            measure_covalent_bond_distances,
+            metric_definition,
             score_metrics,
             scoring_target_identity,
+            validate_covalent_bond_distances,
         )
         from astrolabe.evaluators.rf3_ccd import validate_custom_prediction
         from astrolabe.runtime.runtime_support import atomic_text_writer
@@ -1718,13 +1727,72 @@ class RoseTTAFold3Evaluator(Evaluator):
                 or min(ligand_rmsd, backbone_rmsd) < 0 or not np.isclose(score, reconstructed, rtol=0, atol=1e-12)):
             raise ValueError("RF3 initial_sample does not match the original four-term objective")
         scoring_cfg = config["sample_scoring"]
+        expected_bond_range = covalent_bond_distance_range(scoring_cfg)
+        expected_definition = metric_definition(expected_bond_range)
+        if "covalent_bond_distance_range" in record:
+            if record["covalent_bond_distance_range"] is None:
+                raise ValueError("RF3 initial_sample receipt has invalid covalent_bond_distance_range")
+            recorded_bond_range = covalent_bond_distance_range(record)
+        elif (
+            isinstance(record.get("scoring_target"), dict)
+            and "covalent_bond_distance_range" in record["scoring_target"]
+        ):
+            if record["scoring_target"]["covalent_bond_distance_range"] is None:
+                raise ValueError("RF3 initial_sample receipt has invalid covalent_bond_distance_range")
+            recorded_bond_range = covalent_bond_distance_range(record["scoring_target"])
+        else:
+            recorded_bond_range = DEFAULT_COVALENT_BOND_DISTANCE_RANGE
+        if recorded_bond_range != expected_bond_range:
+            raise ValueError(
+                "RF3 initial_sample receipt was scored with a different covalent_bond_distance_range"
+            )
+        if "definition" in record and record["definition"] != expected_definition:
+            raise ValueError(
+                "RF3 initial_sample receipt definition does not match the current sample_scoring policy"
+            )
         if "scoring_target" in record:
             recorded_target = record["scoring_target"]
             if isinstance(recorded_target, dict):
-                recorded_target = {"ligand_ccd": None, "assemblies": None, **recorded_target}
-            expected_target = {"ligand_ccd": None, "assemblies": None, **scoring_target_identity(scoring_cfg)}
+                if (
+                    "covalent_bond_distance_range" in recorded_target
+                    and recorded_target["covalent_bond_distance_range"] is None
+                ):
+                    raise ValueError("RF3 initial_sample receipt has invalid covalent_bond_distance_range")
+                recorded_target = {
+                    "ligand_ccd": None,
+                    "assemblies": None,
+                    "covalent_bond_distance_range": list(DEFAULT_COVALENT_BOND_DISTANCE_RANGE),
+                    **recorded_target,
+                }
+                recorded_target["covalent_bond_distance_range"] = list(
+                    covalent_bond_distance_range(recorded_target)
+                )
+            expected_target = {
+                "ligand_ccd": None,
+                "assemblies": None,
+                "covalent_bond_distance_range": list(DEFAULT_COVALENT_BOND_DISTANCE_RANGE),
+                **scoring_target_identity(scoring_cfg),
+            }
             if recorded_target != expected_target:
                 raise ValueError("RF3 initial_sample receipt was scored with a different sample_scoring target")
+        if fold.bonded_atom_pairs:
+            measured_bonds = measure_covalent_bond_distances(model, fold.bonded_atom_pairs)
+            validate_covalent_bond_distances(measured_bonds, expected_bond_range)
+            if "covalent_bond_distances" in row:
+                recorded_bonds = row["covalent_bond_distances"]
+                if (
+                    not isinstance(recorded_bonds, list)
+                    or len(recorded_bonds) != len(measured_bonds)
+                    or any(
+                        type(val) not in (int, float)
+                        or not np.isfinite(val)
+                        or not math.isclose(val, measured, rel_tol=0.0, abs_tol=1e-6)
+                        for val, measured in zip(recorded_bonds, measured_bonds)
+                    )
+                ):
+                    raise ValueError(
+                        "RF3 initial_sample recorded covalent_bond_distances do not match the retained structure"
+                    )
         geometry = ligand_sample_geometry_metrics(path, config=scoring_cfg)
         if (
             not math.isclose(ligand_rmsd, geometry["ligand_pose_rmsd"], rel_tol=0.0, abs_tol=1e-6)
@@ -1757,7 +1825,11 @@ class RoseTTAFold3Evaluator(Evaluator):
         key = SampleKey(sample_id, int(match[1]))
         # The retained native receipt qualifies this scalar, not unavailable
         # confidence arrays that historical exports need not retain.
-        prediction = StatePrediction(assembly, (SamplePrediction(key, path, score_metrics(metrics, valid=True)),), key)
+        prediction = StatePrediction(
+            assembly,
+            (SamplePrediction(key, path, score_metrics(metrics, valid=True, definition=expected_definition)),),
+            key,
+        )
         per_residue = _extract_per_residue_plddt_from_structure(path)
         scores = Scores(
             names=[assembly],

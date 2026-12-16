@@ -1231,3 +1231,605 @@ def test_explicit_core_interpolated_bare_interchain_pae_raises_startup_validatio
     })
     with pytest.raises(StartupValidationError, match="interchain_pae"):
         validate_startup_config(cfg, check_dependencies=False, resolve_environment=False)
+
+
+def _write_synthetic_covalent_cif(
+    path: Path,
+    *,
+    bond_distance: float,
+    second_bond_distance: float | None = None,
+    include_struct_conn: bool = False,
+) -> Path:
+    base_cif = _write_synthetic_complex_cif(path)
+    sg_x = 6.0 - float(bond_distance)
+    out = []
+    for line in base_cif.read_text(encoding="utf-8").splitlines():
+        if line.startswith("ATOM 13 "):
+            out.append(line.replace(" ALA ", " CYS "))
+            out.append(
+                f"ATOM 130 S SG . CYS A 1 13 ? {sg_x:.3f} 0.000 10.000 1.00 85.00 13 CYS A SG 1"
+            )
+        elif second_bond_distance is not None and line.startswith("ATOM 14 "):
+            sg2_y = float(second_bond_distance)
+            out.append(line.replace(" ALA ", " CYS "))
+            out.append(
+                f"ATOM 140 S SG . CYS A 1 14 ? 7.500 {sg2_y:.3f} 10.000 1.00 85.00 14 CYS A SG 1"
+            )
+        else:
+            out.append(line)
+    if include_struct_conn:
+        out.extend([
+            "loop_",
+            "_struct_conn.id",
+            "_struct_conn.conn_type_id",
+            "_struct_conn.pdbx_value_order",
+            "_struct_conn.ptnr1_label_asym_id",
+            "_struct_conn.ptnr1_label_comp_id",
+            "_struct_conn.ptnr1_label_seq_id",
+            "_struct_conn.ptnr1_label_atom_id",
+            "_struct_conn.ptnr2_label_asym_id",
+            "_struct_conn.ptnr2_label_comp_id",
+            "_struct_conn.ptnr2_label_seq_id",
+            "_struct_conn.ptnr2_label_atom_id",
+            "covale1 covale sing A CYS 13 SG B LIG 1 C1",
+        ])
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    return path
+
+
+def test_covalent_bond_distance_range_defaults_custom_bounds_and_receipt(tmp_path):
+    from astrolabe.evaluators.ligand_sample_metrics import (
+        DEFINITION,
+        covalent_bond_distance_range,
+        metric_definition,
+        score_prediction,
+    )
+
+    ref_cif = _write_synthetic_covalent_cif(tmp_path / "ref.cif", bond_distance=1.63)
+    short_cif = _write_synthetic_covalent_cif(tmp_path / "short.cif", bond_distance=1.45)
+    ok_cif = _write_synthetic_covalent_cif(tmp_path / "ok.cif", bond_distance=1.80)
+    too_short_cif = _write_synthetic_covalent_cif(tmp_path / "too_short.cif", bond_distance=1.25)
+    too_long_cif = _write_synthetic_covalent_cif(tmp_path / "too_long.cif", bond_distance=2.70)
+
+    fold = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 12 + "C" + "A" * 9, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7,),
+        bonded_atom_pairs=((("A", 13, "SG"), ("B", 1, "C1")),),
+    )
+    base_scoring = {
+        "reference_structure_path": str(ref_cif),
+        "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+        "sample_count": 4,
+    }
+    assert covalent_bond_distance_range(base_scoring) == (1.5, 2.5)
+    assert covalent_bond_distance_range({**base_scoring, "covalent_bond_distance_range": None}) == (1.5, 2.5)
+    assert covalent_bond_distance_range({**base_scoring, "covalent_bond_distance_range": [1.5, 10**20]}) == (1.5, 1e20)
+
+    samples = (
+        SamplePrediction(SampleKey("seed-7_sample-0", 7), short_cif, _synthetic_sample_metrics(short_cif)),
+        SamplePrediction(SampleKey("seed-7_sample-1", 7), ok_cif, _synthetic_sample_metrics(ok_cif)),
+        SamplePrediction(SampleKey("seed-7_sample-2", 7), too_short_cif, _synthetic_sample_metrics(too_short_cif)),
+        SamplePrediction(SampleKey("seed-7_sample-3", 7), too_long_cif, _synthetic_sample_metrics(too_long_cif)),
+    )
+    summaries = {sample.key: {"has_clash": False} for sample in samples}
+
+    # Default [1.5, 2.5] rejects 1.45 A, 1.25 A, and 2.70 A; accepts 1.80 A; records measured distances.
+    default_dir = tmp_path / "default_bounds"
+    default_dir.mkdir()
+    default_scored = score_prediction(
+        StatePrediction("AB", samples, samples[1].key),
+        summaries,
+        fold,
+        base_scoring,
+        default_dir,
+        expected_seed=7,
+    )
+    default_receipt = json.loads((default_dir / "ligand_sample_scores.json").read_text())
+    assert default_receipt["definition"] == DEFINITION
+    assert default_receipt["covalent_bond_distance_range"] == [1.5, 2.5]
+    assert default_receipt["scoring_target"]["covalent_bond_distance_range"] == [1.5, 2.5]
+    assert [row["valid"] for row in default_receipt["samples"]] == [False, True, False, False]
+    assert default_receipt["samples"][0]["covalent_bond_distances"] == [pytest.approx(1.45, abs=1e-3)]
+    assert default_receipt["samples"][1]["covalent_bond_distances"] == [pytest.approx(1.80, abs=1e-3)]
+    assert default_receipt["samples"][2]["covalent_bond_distances"] == [pytest.approx(1.25, abs=1e-3)]
+    assert default_receipt["samples"][3]["covalent_bond_distances"] == [pytest.approx(2.70, abs=1e-3)]
+    assert "outside 1.5-2.5 angstrom" in default_receipt["samples"][0]["reason"]
+    assert "outside 1.5-2.5 angstrom" in default_receipt["samples"][3]["reason"]
+    assert ligand_sample_weighted_score(_score_input(default_scored.samples))["AB"] == pytest.approx(
+        default_receipt["samples"][1]["metrics"]["weighted_score"]
+    )
+
+    # Custom [1.35, 2.5] accepts 1.45 A and 1.80 A while still rejecting 1.25 A and 2.70 A.
+    custom_dir = tmp_path / "custom_bounds"
+    custom_dir.mkdir()
+    custom_scoring = {**base_scoring, "covalent_bond_distance_range": [1.35, 2.5]}
+    custom_scored = score_prediction(
+        StatePrediction("AB", samples, samples[1].key),
+        summaries,
+        fold,
+        custom_scoring,
+        custom_dir,
+        expected_seed=7,
+    )
+    custom_receipt = json.loads((custom_dir / "ligand_sample_scores.json").read_text())
+    assert custom_receipt["definition"] == metric_definition((1.35, 2.5))
+    assert custom_receipt["covalent_bond_distance_range"] == [1.35, 2.5]
+    assert custom_receipt["scoring_target"]["covalent_bond_distance_range"] == [1.35, 2.5]
+    assert [row["valid"] for row in custom_receipt["samples"]] == [True, True, False, False]
+    assert custom_receipt["samples"][0]["covalent_bond_distances"] == [pytest.approx(1.45, abs=1e-3)]
+    assert "outside 1.35-2.5 angstrom" in custom_receipt["samples"][2]["reason"]
+    assert "outside 1.35-2.5 angstrom" in custom_receipt["samples"][3]["reason"]
+    assert ligand_sample_weighted_score(_score_input(custom_scored.samples))["AB"] == pytest.approx(
+        np.mean([
+            custom_receipt["samples"][0]["metrics"]["weighted_score"],
+            custom_receipt["samples"][1]["metrics"]["weighted_score"],
+        ])
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_range",
+    [
+        "1.5-2.5",
+        [1.5],
+        [1.5, 2.0, 2.5],
+        {"min": 1.5, "max": 2.5},
+        [2.5, 1.5],
+        [1.5, 1.5],
+        [0, 2.5],
+        [-1.0, 2.5],
+        [True, 2.5],
+        [1.5, False],
+        [float("nan"), 2.5],
+        [1.5, float("inf")],
+        [10**20, 2.5],
+        [-10**20, 2.5],
+        [1.5, 10**400],
+        [10**400, 10**401],
+    ],
+)
+def test_covalent_bond_distance_range_rejects_invalid_config(tmp_path, bad_range):
+    from astrolabe.evaluators.ligand_sample_metrics import covalent_bond_distance_range
+
+    ref_cif = _write_synthetic_complex_cif(tmp_path / "ref.cif")
+    scoring = {
+        "reference_structure_path": str(ref_cif),
+        "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+        "sample_count": 1,
+        "covalent_bond_distance_range": bad_range,
+    }
+    with pytest.raises(ValueError, match="covalent_bond_distance_range"):
+        covalent_bond_distance_range(scoring)
+    with pytest.raises(ValueError, match="covalent_bond_distance_range"):
+        RoseTTAFold3Evaluator(object(), tmp_path / "rf3_bad_bond", {"diffusion_batch_size": 1, "sample_scoring": scoring})
+
+
+def test_covalent_bond_inclusive_bounds_multibond_missing_endpoint_and_nonfinite(tmp_path, monkeypatch):
+    from astrolabe.evaluators import ligand_sample_metrics as lsm
+
+    ref_cif = _write_synthetic_covalent_cif(tmp_path / "ref.cif", bond_distance=1.80)
+    exact_min_cif = _write_synthetic_covalent_cif(tmp_path / "exact_min.cif", bond_distance=1.500)
+    exact_max_cif = _write_synthetic_covalent_cif(tmp_path / "exact_max.cif", bond_distance=2.500)
+
+    fold_single = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 12 + "C" + "A" * 9, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7,),
+        bonded_atom_pairs=((("A", 13, "SG"), ("B", 1, "C1")),),
+    )
+    scoring_two = {
+        "reference_structure_path": str(ref_cif),
+        "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+        "sample_count": 2,
+    }
+    exact_samples = (
+        SamplePrediction(SampleKey("seed-7_sample-0", 7), exact_min_cif, _synthetic_sample_metrics(exact_min_cif)),
+        SamplePrediction(SampleKey("seed-7_sample-1", 7), exact_max_cif, _synthetic_sample_metrics(exact_max_cif)),
+    )
+    exact_dir = tmp_path / "exact_bounds"
+    exact_dir.mkdir()
+    lsm.score_prediction(
+        StatePrediction("AB", exact_samples, exact_samples[0].key),
+        {s.key: {"has_clash": False} for s in exact_samples},
+        fold_single,
+        scoring_two,
+        exact_dir,
+        expected_seed=7,
+    )
+    exact_receipt = json.loads((exact_dir / "ligand_sample_scores.json").read_text())
+    assert [row["valid"] for row in exact_receipt["samples"]] == [True, True]
+    assert exact_receipt["samples"][0]["covalent_bond_distances"] == [pytest.approx(1.5, abs=1e-6)]
+    assert exact_receipt["samples"][1]["covalent_bond_distances"] == [pytest.approx(2.5, abs=1e-6)]
+
+    # Multi-bond: first bond valid (1.80 A), second bond out of range (2.75 A) -> rejected, both distances recorded.
+    multi_bad_cif = _write_synthetic_covalent_cif(
+        tmp_path / "multi_bad.cif", bond_distance=1.80, second_bond_distance=2.75
+    )
+    multi_ok_cif = _write_synthetic_covalent_cif(
+        tmp_path / "multi_ok.cif", bond_distance=1.80, second_bond_distance=2.10
+    )
+    fold_multi = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 12 + "CC" + "A" * 8, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7,),
+        bonded_atom_pairs=(
+            (("A", 13, "SG"), ("B", 1, "C1")),
+            (("A", 14, "SG"), ("B", 1, "C2")),
+        ),
+    )
+    multi_samples = (
+        SamplePrediction(SampleKey("seed-7_sample-0", 7), multi_bad_cif, _synthetic_sample_metrics(multi_bad_cif)),
+        SamplePrediction(SampleKey("seed-7_sample-1", 7), multi_ok_cif, _synthetic_sample_metrics(multi_ok_cif)),
+    )
+    multi_dir = tmp_path / "multi_bond"
+    multi_dir.mkdir()
+    lsm.score_prediction(
+        StatePrediction("AB", multi_samples, multi_samples[1].key),
+        {s.key: {"has_clash": False} for s in multi_samples},
+        fold_multi,
+        scoring_two,
+        multi_dir,
+        expected_seed=7,
+    )
+    multi_receipt = json.loads((multi_dir / "ligand_sample_scores.json").read_text())
+    assert [row["valid"] for row in multi_receipt["samples"]] == [False, True]
+    assert multi_receipt["samples"][0]["covalent_bond_distances"] == [
+        pytest.approx(1.80, abs=1e-3),
+        pytest.approx(2.75, abs=1e-3),
+    ]
+    assert "outside 1.5-2.5 angstrom" in multi_receipt["samples"][0]["reason"]
+
+    # Missing endpoint on second bond -> descriptive ValueError (not StopIteration) and first bond distance retained.
+    fold_missing_atom = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 12 + "CC" + "A" * 8, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7,),
+        bonded_atom_pairs=(
+            (("A", 13, "SG"), ("B", 1, "C1")),
+            (("A", 14, "SG"), ("B", 1, "C2")),
+        ),
+    )
+    missing_samples = (
+        SamplePrediction(SampleKey("seed-7_sample-0", 7), exact_min_cif, _synthetic_sample_metrics(exact_min_cif)),
+        SamplePrediction(SampleKey("seed-7_sample-1", 7), multi_ok_cif, _synthetic_sample_metrics(multi_ok_cif)),
+    )
+    missing_dir = tmp_path / "missing_endpoint"
+    missing_dir.mkdir()
+    lsm.score_prediction(
+        StatePrediction("AB", missing_samples, missing_samples[1].key),
+        {s.key: {"has_clash": False} for s in missing_samples},
+        fold_missing_atom,
+        scoring_two,
+        missing_dir,
+        expected_seed=7,
+    )
+    missing_receipt = json.loads((missing_dir / "ligand_sample_scores.json").read_text())
+    assert [row["valid"] for row in missing_receipt["samples"]] == [False, True]
+    assert missing_receipt["samples"][0]["reason"].startswith("ValueError:")
+    assert "A:14:SG" in missing_receipt["samples"][0]["reason"]
+    assert "StopIteration" not in missing_receipt["samples"][0]["reason"]
+    assert missing_receipt["samples"][0]["covalent_bond_distances"] == [pytest.approx(1.5, abs=1e-6)]
+
+    # Direct endpoint error checks for missing chain and missing residue.
+    model = _structure_model_from_file(exact_min_cif)
+    with pytest.raises(ValueError, match="Missing covalent bond endpoint chain 'Z'"):
+        lsm.measure_covalent_bond_distances(model, ((("Z", 1, "CA"), ("B", 1, "C1")),))
+    with pytest.raises(ValueError, match="Missing covalent bond endpoint residue A:999"):
+        lsm.measure_covalent_bond_distances(model, ((("A", 999, "SG"), ("B", 1, "C1")),))
+
+    # Non-finite bond distance -> ValueError and receipt serializes cleanly with allow_nan=False.
+    real_loader = lsm._structure_model_from_file
+
+    class _NaNAtom:
+        coord = np.array([np.nan, 0.0, 0.0])
+
+    class _NaNResidue:
+        id = (" ", 13, " ")
+
+        def __contains__(self, name):
+            return name == "SG"
+
+        def __getitem__(self, name):
+            return _NaNAtom()
+
+    class _NaNModel:
+        def __init__(self, real_model):
+            self._real = real_model
+
+        def __contains__(self, chain):
+            return chain in self._real
+
+        def __getitem__(self, chain):
+            if chain == "A":
+                return [_NaNResidue()]
+            return self._real[chain]
+
+    nan_cif = _write_synthetic_covalent_cif(tmp_path / "nan_bond.cif", bond_distance=1.80)
+    real_model_for_nan = real_loader(nan_cif)
+    nan_load_count = {"count": 0}
+
+    def _patched_loader(path):
+        if Path(path) == nan_cif:
+            nan_load_count["count"] += 1
+            if nan_load_count["count"] >= 2:
+                return _NaNModel(real_model_for_nan)
+        return real_loader(path)
+
+    nan_samples = (
+        SamplePrediction(SampleKey("seed-7_sample-0", 7), nan_cif, _synthetic_sample_metrics(nan_cif)),
+        SamplePrediction(SampleKey("seed-7_sample-1", 7), exact_min_cif, _synthetic_sample_metrics(exact_min_cif)),
+    )
+    nan_dir = tmp_path / "nan_dir"
+    nan_dir.mkdir()
+    monkeypatch.setattr(lsm, "_structure_model_from_file", _patched_loader)
+    lsm.score_prediction(
+        StatePrediction("AB", nan_samples, nan_samples[1].key),
+        {s.key: {"has_clash": False} for s in nan_samples},
+        fold_single,
+        scoring_two,
+        nan_dir,
+        expected_seed=7,
+    )
+    nan_receipt = json.loads((nan_dir / "ligand_sample_scores.json").read_text())
+    assert [row["valid"] for row in nan_receipt["samples"]] == [False, True]
+    assert "not finite" in nan_receipt["samples"][0]["reason"]
+    assert "covalent_bond_distances" not in nan_receipt["samples"][0]
+
+
+def test_initial_sample_enforces_covalent_bond_distance_range_and_legacy_compat(tmp_path):
+    from astrolabe.evaluators.ligand_sample_metrics import metric_definition, score_prediction
+
+    ref_cif = _write_synthetic_covalent_cif(
+        tmp_path / "ref.cif", bond_distance=1.80, include_struct_conn=True
+    )
+    fold = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 12 + "C" + "A" * 9, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7,),
+        user_ccd=_SYNTHETIC_CCD,
+        bonded_atom_pairs=((("A", 13, "SG"), ("B", 1, "C1")),),
+    )
+
+    state = global_config.RuntimeState()
+    state.get_owner("current_run_state").step = 0
+    state.get_owner("runtime_resources").out_dir = tmp_path / "run_out"
+    runner = NoInference()
+
+    # 1. Legacy receipt (no covalent_bond_distance_range, no scoring_target) with a 2.20 A bond.
+    legacy_req_dir = tmp_path / "step_000_AB_legacy"
+    sample_id = "seed-7_sample-0"
+    legacy_cif = _write_synthetic_covalent_cif(
+        legacy_req_dir / legacy_req_dir.name / sample_id / f"{legacy_req_dir.name}_{sample_id}_model.cif",
+        bond_distance=2.20,
+        include_struct_conn=True,
+    )
+    plddt, ipsae, lig_rmsd, bb_rmsd = 85.0, 0.9, 0.0, 0.0
+    weighted = (plddt / 100.0 + ipsae + 1.0 + 1.0) / 4.0
+    (legacy_req_dir / "ligand_sample_scores.json").write_text(json.dumps({
+        "oligo": "AB",
+        "protein_sequences": {"A": "A" * 12 + "C" + "A" * 9},
+        "definition": "rf3_ligand_four_term_911290ce",
+        "samples": [{
+            "sample_id": sample_id,
+            "valid": True,
+            "structure_path": str(legacy_cif.resolve()),
+            "metrics": {
+                "ligand_plddt": plddt,
+                "ligand_ipsae_min": ipsae,
+                "ligand_pose_rmsd": lig_rmsd,
+                "protein_backbone_rmsd": bb_rmsd,
+                "weighted_score": weighted,
+            },
+        }],
+    }))
+    legacy_scoring = {
+        "reference_structure_path": str(ref_cif),
+        "atom_mappings": [{"C1": "C1", "C2": "C2", "O1": "O1"}],
+        "sample_count": 1,
+    }
+    legacy_cfg = {
+        "diffusion_batch_size": 1,
+        "sample_scoring": legacy_scoring,
+        "initial_sample": {
+            "structure_path": str(legacy_cif),
+            "request_dir": str(legacy_req_dir),
+            "sample_id": sample_id,
+        },
+    }
+
+    with use_runtime_context(ActiveRuntimeContext.from_runtime_context(state)):
+        # Default [1.5, 2.5] accepts the legacy receipt (2.20 A is inside [1.5, 2.5]).
+        ev_default = RoseTTAFold3Evaluator(runner, tmp_path / "ev_legacy_ok", legacy_cfg)
+        scores = ev_default.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+        assert ligand_sample_weighted_score(scores) == {"AB": pytest.approx(weighted)}
+
+        # Tighter [1.5, 2.0] rejects the legacy receipt even though it had no covalent_bond_distance_range field.
+        tight_cfg = {
+            **legacy_cfg,
+            "sample_scoring": {**legacy_scoring, "covalent_bond_distance_range": [1.5, 2.0]},
+        }
+        ev_tight = RoseTTAFold3Evaluator(runner, tmp_path / "ev_legacy_tight", tight_cfg)
+        with pytest.raises(ValueError, match="different covalent_bond_distance_range"):
+            ev_tight.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+
+        # 2. New receipt produced via score_prediction under custom [1.35, 2.5] (1.45 A bond).
+        custom_req_dir = tmp_path / "step_000_AB_custom"
+        custom_cif = _write_synthetic_covalent_cif(
+            custom_req_dir / custom_req_dir.name / sample_id / f"{custom_req_dir.name}_{sample_id}_model.cif",
+            bond_distance=1.45,
+            include_struct_conn=True,
+        )
+        custom_sample = SamplePrediction(SampleKey(sample_id, 7), custom_cif, _synthetic_sample_metrics(custom_cif))
+        custom_scoring = {**legacy_scoring, "covalent_bond_distance_range": [1.35, 2.5]}
+        score_prediction(
+            StatePrediction("AB", (custom_sample,), custom_sample.key),
+            {custom_sample.key: {"has_clash": False}},
+            fold,
+            custom_scoring,
+            custom_req_dir,
+            expected_seed=7,
+        )
+        custom_receipt = json.loads((custom_req_dir / "ligand_sample_scores.json").read_text())
+        custom_weighted = custom_receipt["samples"][0]["metrics"]["weighted_score"]
+        custom_cfg = {
+            "diffusion_batch_size": 1,
+            "sample_scoring": custom_scoring,
+            "initial_sample": {
+                "structure_path": str(custom_cif),
+                "request_dir": str(custom_req_dir),
+                "sample_id": sample_id,
+            },
+        }
+
+        # Matching custom [1.35, 2.5] succeeds and propagates non-default Metric.definition.
+        ev_custom_ok = RoseTTAFold3Evaluator(runner, tmp_path / "ev_custom_ok", custom_cfg)
+        custom_scores = ev_custom_ok.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+        assert ligand_sample_weighted_score(custom_scores) == {"AB": pytest.approx(custom_weighted)}
+        emitted_defs = {
+            m.definition for m in custom_scores.sample_loss_evidence["AB"].prediction.samples[0].metrics
+        }
+        assert emitted_defs == {metric_definition((1.35, 2.5))}
+
+        # Importing the [1.35, 2.5] receipt under default [1.5, 2.5] fails loudly.
+        ev_custom_as_default = RoseTTAFold3Evaluator(
+            runner,
+            tmp_path / "ev_custom_as_default",
+            {**custom_cfg, "sample_scoring": legacy_scoring},
+        )
+        with pytest.raises(ValueError, match="different covalent_bond_distance_range"):
+            ev_custom_as_default.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+
+        # 3. Receipt claiming valid=True under default [1.5, 2.5] whose CIF actually violates 2.5 A is rejected.
+        bad_cif_req_dir = tmp_path / "step_000_AB_bad_cif"
+        bad_cif = _write_synthetic_covalent_cif(
+            bad_cif_req_dir / bad_cif_req_dir.name / sample_id / f"{bad_cif_req_dir.name}_{sample_id}_model.cif",
+            bond_distance=2.80,
+            include_struct_conn=True,
+        )
+        (bad_cif_req_dir / "ligand_sample_scores.json").write_text(json.dumps({
+            "oligo": "AB",
+            "protein_sequences": {"A": "A" * 12 + "C" + "A" * 9},
+            "definition": "rf3_ligand_four_term_911290ce",
+            "covalent_bond_distance_range": [1.5, 2.5],
+            "samples": [{
+                "sample_id": sample_id,
+                "valid": True,
+                "structure_path": str(bad_cif.resolve()),
+                "metrics": {
+                    "ligand_plddt": plddt,
+                    "ligand_ipsae_min": ipsae,
+                    "ligand_pose_rmsd": lig_rmsd,
+                    "protein_backbone_rmsd": bb_rmsd,
+                    "weighted_score": weighted,
+                },
+            }],
+        }))
+        ev_bad_cif = RoseTTAFold3Evaluator(
+            runner,
+            tmp_path / "ev_bad_cif",
+            {
+                "diffusion_batch_size": 1,
+                "sample_scoring": legacy_scoring,
+                "initial_sample": {
+                    "structure_path": str(bad_cif),
+                    "request_dir": str(bad_cif_req_dir),
+                    "sample_id": sample_id,
+                },
+            },
+        )
+        with pytest.raises(ValueError, match="outside 1.5-2.5 angstrom"):
+            ev_bad_cif.evaluate_for_sample_loss(EvaluationRequest({"AB": fold}))
+        assert runner.calls == 0
+
+
+def test_covalent_bond_policy_distinguishes_loss_history_and_rejects_mixed_definitions(tmp_path):
+    from astrolabe.design.decision_context import history_conflicts, history_definitions
+    from astrolabe.evaluators.ligand_sample_metrics import DEFINITION, metric_definition
+    from astrolabe.losses.base import LossEngine
+    from astrolabe.losses.confidence import ligand_sample_pass_fraction
+
+    fold = CoreInput(
+        name="AB",
+        chains=(ProteinChain(id="A", sequence="A" * 22, ptms=()), Ligand(id="B", ccd_ids=("LIG",))),
+        rng_seeds=(7,),
+    )
+    cif = _write_synthetic_complex_cif(tmp_path / "s.cif")
+
+    def _bound_scores(definition: str, request_id: str) -> Scores:
+        metrics = score_metrics(
+            {"weighted_score": 0.75, "ligand_sample_geometry_pass": True},
+            valid=True,
+            definition=definition,
+        )
+        sample = SamplePrediction(SampleKey("seed-7_sample-0", 7), cif, metrics)
+        prediction = StatePrediction("AB", (sample,), sample.key)
+        scores = Scores(
+            names=["AB"],
+            overall=OverallScores(),
+            per_residue=PerResidueScores(),
+            residue_pair=ResiduePairScores(),
+            artifacts=ScoreArtifacts(structures={"AB": cif}),
+        )
+        scores.bind_producer("rf3", request_id)
+        return bind_sample_loss_evidence(
+            CoreEvaluation(request_id, scores, (prediction,), ()),
+            observe_evaluation_inputs({"AB": fold}),
+        )
+
+    def _measure(definition: str, request_id: str):
+        state = global_config.RuntimeState()
+        ctx = ActiveRuntimeContext.from_runtime_context(state)
+        with use_runtime_context(ctx):
+            engine = LossEngine(
+                {
+                    "loss_terms": {
+                        "lig_score": {"_type": "ligand_sample_weighted_score"},
+                        "lig_pass": {"_type": "ligand_sample_pass_fraction"},
+                    },
+                    "expression_terms": {},
+                },
+                runtime_context=ctx,
+            )
+            engine.setup("lig_score", None, None)
+            _, env = engine.compute_loss(_bound_scores(definition, request_id), {})
+            return history_definitions(env)
+
+    default_defs = _measure(DEFINITION, "req-default")
+    default_defs_2 = _measure(DEFINITION, "req-default-2")
+    loose_defs = _measure(metric_definition((1.35, 2.5)), "req-loose")
+    loose_defs_2 = _measure(metric_definition((1.35, 2.5)), "req-loose-2")
+    tight_defs = _measure(metric_definition((1.5, 2.0)), "req-tight")
+
+    # Default policy keeps the historical definition payload (no native_definitions key) and never self-conflicts.
+    assert "native_definitions" not in json.loads(default_defs["lig_score"])
+    assert history_conflicts(default_defs, default_defs_2) == set()
+    assert history_conflicts(loose_defs, loose_defs_2) == set()
+
+    # Changing covalent_bond_distance_range triggers history conflicts for both loss terms.
+    conflicts_default_vs_loose = history_conflicts(loose_defs, default_defs)
+    assert {"lig_score", "lig_pass"} <= conflicts_default_vs_loose
+    conflicts_loose_vs_tight = history_conflicts(tight_defs, loose_defs)
+    assert {"lig_score", "lig_pass"} <= conflicts_loose_vs_tight
+
+    # Mixed scoring definitions across samples within one assembly are rejected by both losses.
+    mixed_samples = (
+        SamplePrediction(
+            SampleKey("seed-7_sample-0", 7),
+            cif,
+            score_metrics({"weighted_score": 0.7, "ligand_sample_geometry_pass": True}, valid=True, definition=DEFINITION),
+        ),
+        SamplePrediction(
+            SampleKey("seed-7_sample-1", 7),
+            cif,
+            score_metrics(
+                {"weighted_score": 0.8, "ligand_sample_geometry_pass": True},
+                valid=True,
+                definition=metric_definition((1.35, 2.5)),
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="Mixed RF3 ligand scoring definition"):
+        ligand_sample_weighted_score(_score_input(mixed_samples))
+    with pytest.raises(ValueError, match="Mixed RF3 ligand scoring definition"):
+        ligand_sample_pass_fraction(_score_input(mixed_samples))
