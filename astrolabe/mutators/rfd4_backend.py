@@ -17,6 +17,7 @@ import uuid
 
 from astrolabe.core.generation import NativeGenerator
 from astrolabe.mutators.rfd4_types import GeneratedStructure, GenerationRequest, ResidueRef
+from astrolabe.mutators.wrappers.rfd4_peptide_input import peptide_reference_snapshot_name
 
 _PROTOCOL = "astrolabe-rfd4-native-v2"
 _WORKER = Path(__file__).parent / "wrappers" / "rfd4_worker.py"
@@ -263,7 +264,9 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
         self.python_bin = str(Path(python_bin).absolute())
         self.source_dir = Path(source_dir).resolve()
         self.model_dir = Path(model_dir).resolve()
-        self.peptide_reference = peptide_reference
+        if peptide_reference is not None:
+            peptide_reference_snapshot_name(peptide_reference)
+        self.peptide_reference = dict(peptide_reference) if peptide_reference is not None else None
         self.cache_dir = Path(cache_dir).resolve()
         self.generation = validate_generation(generation)
         self.max_fixed_atom_rmsd = None if max_fixed_atom_rmsd is None else float(max_fixed_atom_rmsd)
@@ -452,11 +455,17 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                 raise ValueError("Cache scientific identity mismatch")
             _check_native_run(record, identity, manifest["native_run"])
             expected = {record["source_file"], "request.json", "annotated_input.cif", "generated.cif"}
-            if set(manifest["checksums"]) != expected:
+            snapshot_name = (peptide_reference_snapshot_name(record["peptide_reference"])
+                             if "peptide_reference" in record and record["peptide_reference"] is not None else None)
+            actual_keys = set(manifest["checksums"])
+            if actual_keys != expected and (snapshot_name is None or actual_keys != (expected | {snapshot_name})):
                 raise ValueError("Incomplete cache artifact inventory")
             for name, checksum in manifest["checksums"].items():
                 if _sha(root / name) != checksum:
                     raise ValueError(f"Cache checksum mismatch: {name}")
+            if snapshot_name is not None and snapshot_name in manifest["checksums"]:
+                if manifest["checksums"][snapshot_name] != record["peptide_reference"]["sha256"]:
+                    raise ValueError("Cache peptide reference content identity mismatch")
             if _sha(root / record["source_file"]) != record["source_sha256"]:
                 raise ValueError("Cache source content identity mismatch")
             if json.loads((root / "request.json").read_text()) != record:
@@ -556,8 +565,16 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                 for i, (record, _) in enumerate(members):
                     child = staging / locations[i]
                     _check_native_run(record, identity, result["provenance"], require_provenance=True)
-                    checksums = {name: _sha(child / name) for name in
-                                 (record["source_file"], "request.json", "annotated_input.cif", "generated.cif")}
+                    files = [record["source_file"], "request.json", "annotated_input.cif", "generated.cif"]
+                    snapshot_name = None
+                    if "peptide_reference" in record and record["peptide_reference"] is not None:
+                        snapshot_name = peptide_reference_snapshot_name(record["peptide_reference"])
+                        if (child / snapshot_name).exists() or (child / snapshot_name).is_symlink():
+                            files.append(snapshot_name)
+                    checksums = {name: _sha(child / name) for name in files}
+                    if snapshot_name is not None and snapshot_name in checksums:
+                        if checksums[snapshot_name] != record["peptide_reference"]["sha256"]:
+                            raise RuntimeError("RFD4 peptide reference snapshot checksum mismatch")
                     manifest = {"request_digest": digests[i], "request": record, "backend_config": identity,
                                 "structure_status": self.structure_status, "validation": validations[i],
                                 "checksums": checksums, "native_run": result["provenance"]}

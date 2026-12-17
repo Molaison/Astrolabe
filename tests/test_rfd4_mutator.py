@@ -1721,22 +1721,21 @@ def _write_tetrapeptide_cif(path, *, stretch_c2=False):
 
 def test_rfd4_worker_validate_reapplies_peptide_input_repair(tmp_path):
     pytest.importorskip("atomworks")
-    pytest.importorskip("rfproteina")
-    import shutil
+    from atomworks.io.utils.io_utils import to_cif_file
     from astrolabe.mutators.state_protocol import file_reference
     from astrolabe.mutators.wrappers import rfd4_worker as worker
 
     ref_cif = _write_tetrapeptide_cif(tmp_path / "reference.cif", stretch_c2=False)
+    ref_spec = file_reference(ref_cif)
 
-    def _make_request(source_name):
-        return {
+    def _make_request(source_name, *, peptide_reference=ref_spec):
+        request = {
             "assembly": "A",
             "source_file": source_name,
             "mode": "inverse_folding",
             "output_kind": "sequence_only",
             "seed": 0,
             "chains": [asdict(ChainSpec("A", "A", "AAAA"))],
-            "peptide_reference": file_reference(ref_cif),
             "plan": {
                 "released": [],
                 "fixed_coordinates": [],
@@ -1752,17 +1751,34 @@ def test_rfd4_worker_validate_reapplies_peptide_input_repair(tmp_path):
                 "conformer_ccd": None,
             },
         }
+        if peptide_reference is not None:
+            request["peptide_reference"] = peptide_reference
+        return request
 
-    # 1. Stretched peptide bond (>2.0 A) repaired by prepare() must pass validate().
+    # 1. Stretched peptide bond (>2.0 A) repaired by prepare() must pass validate(),
+    # snapshot the verified reference, and preserve fixed-atom coordinates exactly.
     repaired_dir = tmp_path / "repaired"
     repaired_dir.mkdir()
     _write_tetrapeptide_cif(repaired_dir / "source.cif", stretch_c2=True)
-    payload = {"root": str(repaired_dir), "request": _make_request("source.cif"), "max_fixed_atom_rmsd": None}
+    request = _make_request("source.cif")
+    payload = {"root": str(repaired_dir), "request": request, "max_fixed_atom_rmsd": None}
+
+    raw_arr, _ = worker._normalize(repaired_dir, request)
+    _, _, fixed_mask = worker._masks(raw_arr, request)
+    fixed_coords_before = raw_arr.coord[fixed_mask].copy()
+    assert fixed_coords_before.shape == (8, 3)
+
+    prepared_arr, _ = worker._prepare_input_array(repaired_dir, request, record_repairs=False)
+    assert np.allclose(prepared_arr.coord[fixed_mask], fixed_coords_before, atol=0.0, rtol=0.0)
+    assert not np.allclose(prepared_arr.coord[7], raw_arr.coord[7], atol=0.05, rtol=0.0)
 
     prep = worker.prepare(payload)
     assert prep["atom_count"] == 20
     repairs_path = repaired_dir / "peptide_input_repairs.json"
+    snapshot_path = repaired_dir / "peptide_reference.cif"
     assert repairs_path.is_file()
+    assert snapshot_path.is_file()
+    assert file_reference(snapshot_path)["sha256"] == ref_spec["sha256"]
     repairs = json.loads(repairs_path.read_text())
     assert len(repairs) == 1
     assert repairs[0]["chain"] == "A"
@@ -1771,21 +1787,28 @@ def test_rfd4_worker_validate_reapplies_peptide_input_repair(tmp_path):
     assert repairs[0]["before"] > 2.0
     assert 1.2 <= repairs[0]["after"] <= 1.5
 
+    repaired_annotated = worker._annotated(repaired_dir / "annotated_input.cif")
+    assert np.allclose(repaired_annotated.coord[fixed_mask], fixed_coords_before, atol=0.001, rtol=0.0)
+
     shutil.copyfile(repaired_dir / "annotated_input.cif", repaired_dir / "generated.cif")
     validated = worker.validate(payload)
     assert validated["sequences"] == [["A", "AAAA"]]
     assert validated["fixed_heavy_atom_count"] == 8
 
-    # Cache replay works read-only even when optional peptide_input_repairs.json is absent.
+    # Cache replay works read-only when optional peptide_input_repairs.json is absent.
     repairs_path.unlink()
     revalidated = worker.validate(payload)
     assert revalidated == validated
     assert not repairs_path.exists()
 
-    # 2. Tampering with annotated_input.cif beyond deterministic repair must still be rejected.
-    from atomworks.io.utils.io_utils import to_cif_file
+    # Tampering the local peptide_reference snapshot must be rejected rather than falling back.
+    snapshot_bytes = snapshot_path.read_bytes()
+    snapshot_path.write_bytes(snapshot_bytes + b"# tampered\n")
+    with pytest.raises(ValueError, match="Scientific structure reference changed"):
+        worker.validate(payload)
+    snapshot_path.write_bytes(snapshot_bytes)
 
-    repaired_annotated = worker._annotated(repaired_dir / "annotated_input.cif")
+    # 2. Tampering with annotated_input.cif beyond deterministic repair must still be rejected.
     # 2a. Arbitrary perturbation on the repaired atom.
     tampered = repaired_annotated.copy()
     tampered.coord[7, 0] += 0.1
@@ -1802,15 +1825,210 @@ def test_rfd4_worker_validate_reapplies_peptide_input_repair(tmp_path):
     with pytest.raises(ValueError, match="Annotated CIF changed input coordinates"):
         worker.validate(payload)
 
-    # 3. Clean input with peptide_reference set produces no repairs and passes prepare() + validate().
+    # Restore valid annotated_input.cif for external-reference removal check below.
+    to_cif_file(repaired_annotated, repaired_dir / "annotated_input.cif", save_standard_annotations=True,
+                chain_disambiguation="chain_iid")
+
+    # 3. Clean input with peptide_reference set produces no repairs or snapshot and passes prepare() + validate().
     clean_dir = tmp_path / "clean"
     clean_dir.mkdir()
     _write_tetrapeptide_cif(clean_dir / "source.cif", stretch_c2=False)
     clean_payload = {"root": str(clean_dir), "request": _make_request("source.cif"), "max_fixed_atom_rmsd": None}
     worker.prepare(clean_payload)
     assert not (clean_dir / "peptide_input_repairs.json").exists()
+    assert not (clean_dir / "peptide_reference.cif").exists()
     shutil.copyfile(clean_dir / "annotated_input.cif", clean_dir / "generated.cif")
     assert worker.validate(clean_payload)["sequences"] == [["A", "AAAA"]]
 
+    # 4. Empty dict peptide_reference={} must fail validation rather than being treated as absent.
+    for target_dir in (repaired_dir, clean_dir):
+        empty_payload = {
+            "root": str(target_dir),
+            "request": _make_request("source.cif", peptide_reference={}),
+            "max_fixed_atom_rmsd": None,
+        }
+        with pytest.raises(ValueError, match="Invalid scientific state fields"):
+            worker.prepare(empty_payload)
+        with pytest.raises(ValueError, match="Invalid scientific state fields"):
+            worker.validate(empty_payload)
+
+    # 5. Removing external peptide_reference still allows read-only validate() on both repaired and clean entries.
+    ref_cif.unlink()
+    assert worker.validate(payload) == validated
+    assert worker.validate(clean_payload)["sequences"] == [["A", "AAAA"]]
 
 
+def test_rfd4_backend_cache_replay_survives_external_peptide_reference_removal(tmp_path):
+    pytest.importorskip("atomworks")
+    from astrolabe.mutators.rfd4_backend import RFD4Backend, record_digest
+    from astrolabe.mutators.state_protocol import file_reference
+    from astrolabe.mutators.wrappers import rfd4_worker as worker
+
+    source_dir = tmp_path / "rfd4_src"
+    (source_dir / "src/rfproteina").mkdir(parents=True)
+    (source_dir / "configs").mkdir(parents=True)
+    (source_dir / "src/rfproteina/generate.py").write_text("")
+    (source_dir / "configs/inference.yaml").write_text("")
+    model_dir = tmp_path / "rfd4_model"
+    model_dir.mkdir()
+    (model_dir / "model.safetensors").write_bytes(b"")
+    (model_dir / "config.json").write_text("{}")
+
+    ref_cif = _write_tetrapeptide_cif(tmp_path / "reference.cif", stretch_c2=False)
+    ref_spec = file_reference(ref_cif)
+
+    # Empty dict peptide_reference={} is rejected at backend construction.
+    with pytest.raises(ValueError, match="Invalid scientific state fields"):
+        RFD4Backend(
+            python_bin=sys.executable,
+            source_dir=source_dir,
+            model_dir=model_dir,
+            cache_dir=tmp_path / "bad_cache",
+            generation={"mode": "inverse_folding", "output_kind": "sequence_only"},
+            max_fixed_atom_rmsd=None,
+            peptide_reference={},
+        )
+
+    backend = RFD4Backend(
+        python_bin=sys.executable,
+        source_dir=source_dir,
+        model_dir=model_dir,
+        cache_dir=tmp_path / "cache",
+        generation={"mode": "inverse_folding", "output_kind": "sequence_only"},
+        max_fixed_atom_rmsd=None,
+        peptide_reference=ref_spec,
+    )
+
+    class _NativePrepareValidateClient:
+        def request(self, payload):
+            root = Path(payload["root"])
+            worker.prepare(payload)
+            shutil.copyfile(root / "annotated_input.cif", root / "generated.cif")
+            validation = worker.validate(payload)
+            return {
+                "member_validations": [validation],
+                "provenance": {
+                    "mode": "inverse_folding",
+                    "structure_status": "sequence_evidence_only",
+                    "effective_config": {
+                        "seed": payload["request"]["seed"],
+                        "hf_ckpt_path": str(model_dir),
+                        "generation": {
+                            "args": {
+                                "inverse_folding": True,
+                                "inverse_folding_method": "resampled_forward_marginal",
+                            },
+                        },
+                    },
+                },
+            }
+
+    backend._client = _NativePrepareValidateClient()
+    backend._client_identity = record_digest(backend.execution_settings())
+
+    def _make_gen_request(cif_path, *, seed):
+        return GenerationRequest(
+            assembly="A",
+            structure_path=str(cif_path),
+            chains=(ChainSpec("A", "A", "AAAA"),),
+            plan=ConditionPlan(
+                released=(),
+                fixed_coordinates=(),
+                fixed_backbone=(ResidueRef("A", 1), ResidueRef("A", 4)),
+                sequence_release=(ResidueRef("A", 2), ResidueRef("A", 3)),
+            ),
+            seed=seed,
+            mode="inverse_folding",
+            output_kind="sequence_only",
+        )
+
+    stretched_src = _write_tetrapeptide_cif(tmp_path / "stretched_source.cif", stretch_c2=True)
+    clean_src = _write_tetrapeptide_cif(tmp_path / "clean_source.cif", stretch_c2=False)
+    stretched_req = _make_gen_request(stretched_src, seed=1)
+    clean_req = _make_gen_request(clean_src, seed=2)
+
+    repaired_out = backend.generate_sibling((stretched_req,), 0)
+    clean_out = backend.generate_sibling((clean_req,), 0)
+    assert not repaired_out.cache_hit
+    assert not clean_out.cache_hit
+
+    repaired_entry = Path(repaired_out.manifest_path).parent
+    clean_entry = Path(clean_out.manifest_path).parent
+    repaired_manifest = json.loads(Path(repaired_out.manifest_path).read_text())
+    clean_manifest = json.loads(Path(clean_out.manifest_path).read_text())
+
+    # Repaired entry snapshots peptide_reference into the cache and checksums it.
+    assert (repaired_entry / "peptide_reference.cif").is_file()
+    assert repaired_manifest["checksums"]["peptide_reference.cif"] == ref_spec["sha256"]
+    assert set(repaired_manifest["checksums"]) == {
+        "source.cif", "request.json", "annotated_input.cif", "generated.cif", "peptide_reference.cif",
+    }
+
+    # Clean entry keeps the exact 4-file legacy cache inventory with no snapshot file.
+    assert not (clean_entry / "peptide_reference.cif").exists()
+    assert set(clean_manifest["checksums"]) == {
+        "source.cif", "request.json", "annotated_input.cif", "generated.cif",
+    }
+
+    # Replace client with a failing sentinel so replay must go exclusively through _read().
+    class _MustNotInferClient:
+        def request(self, payload):
+            raise AssertionError("Cache replay must not invoke inference")
+
+    backend._client = _MustNotInferClient()
+
+    # Delete external peptide_reference: real RFD4Backend._read() must replay both entries cleanly,
+    # including from a freshly constructed backend instance via read_sequence_evidence().
+    ref_cif.unlink()
+    repaired_hit = backend.generate_sibling((stretched_req,), 0)
+    clean_hit = backend.generate_sibling((clean_req,), 0)
+    assert repaired_hit.cache_hit and repaired_hit.sequences == (("A", "AAAA"),)
+    assert repaired_hit.request_digest == repaired_out.request_digest
+    assert clean_hit.cache_hit and clean_hit.sequences == (("A", "AAAA"),)
+    assert clean_hit.request_digest == clean_out.request_digest
+
+    fresh_backend = RFD4Backend(
+        python_bin=sys.executable,
+        source_dir=source_dir,
+        model_dir=model_dir,
+        cache_dir=tmp_path / "cache",
+        generation={"mode": "inverse_folding", "output_kind": "sequence_only"},
+        max_fixed_atom_rmsd=None,
+        peptide_reference=ref_spec,
+    )
+    replayed_repaired = fresh_backend.read_sequence_evidence(
+        stretched_req,
+        repaired_manifest["backend_config"],
+        repaired_out.request_digest,
+        cache_hit=True,
+        cache_session=repaired_manifest["request"]["cache_session"],
+    )
+    replayed_clean = fresh_backend.read_sequence_evidence(
+        clean_req,
+        clean_manifest["backend_config"],
+        clean_out.request_digest,
+        cache_hit=True,
+        cache_session=clean_manifest["request"]["cache_session"],
+    )
+    assert replayed_repaired.sequences == (("A", "AAAA"),)
+    assert replayed_clean.sequences == (("A", "AAAA"),)
+
+    # Overwriting external peptide_reference with different content must also not break replay.
+    ref_cif.write_text("data_modified\n#\n")
+    assert backend.generate_sibling((stretched_req,), 0).cache_hit
+    assert backend.generate_sibling((clean_req,), 0).cache_hit
+
+    # Tampering the cached peptide_reference snapshot must be rejected by _read().
+    snapshot_path = repaired_entry / "peptide_reference.cif"
+    snapshot_bytes = snapshot_path.read_bytes()
+    snapshot_path.write_bytes(snapshot_bytes + b"# corrupt\n")
+    with pytest.raises(RuntimeError, match="Cache checksum mismatch: peptide_reference.cif"):
+        backend.generate_sibling((stretched_req,), 0)
+
+    # Forging manifest checksums for the tampered snapshot must still fail content identity binding.
+    forged_manifest = dict(repaired_manifest)
+    forged_manifest["checksums"] = dict(repaired_manifest["checksums"])
+    forged_manifest["checksums"]["peptide_reference.cif"] = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
+    (repaired_entry / "manifest.json").write_text(json.dumps(forged_manifest))
+    with pytest.raises(RuntimeError, match="Cache peptide reference content identity mismatch"):
+        backend.generate_sibling((stretched_req,), 0)

@@ -715,17 +715,47 @@ def _check_annotations(expected, actual):
 
 def _prepare_input_array(root, request, *, record_repairs=False):
     arr, mapping = _normalize(root, request)
-    if ref := request.get("peptide_reference"):
-        from astrolabe.mutators.state_protocol import validate_reference
-        from astrolabe.mutators.wrappers.rfd4_peptide_input import repair_peptide_inputs
-        reference = _raw_structure(Path(validate_reference(ref)), inverse=True,
-                                   ligand_codes={c["sequence"] for c in request["chains"] if c.get("kind") == "ligand"},
-                                   topology=_topology(request))
+    if "peptide_reference" in request and request["peptide_reference"] is not None:
+        from astrolabe.mutators.state_protocol import validate_reference, validate_reference_content
+        from astrolabe.mutators.wrappers.rfd4_peptide_input import (
+            needs_peptide_input_repair,
+            peptide_reference_snapshot_name,
+            repair_peptide_inputs,
+        )
+        ref = request["peptide_reference"]
+        snapshot_path = root / peptide_reference_snapshot_name(ref)
         proteins = {c["chain"] for c in request["chains"] if c.get("kind", "protein") == "protein"}
-        _, _, fixed = _masks(arr, request)
-        repairs = repair_peptide_inputs(arr, reference, proteins, fixed)
-        if record_repairs and repairs:
-            (root / "peptide_input_repairs.json").write_text(json.dumps(repairs, indent=2))
+        needs_repair = needs_peptide_input_repair(arr, proteins)
+        if record_repairs:
+            ref_path = Path(validate_reference(ref))
+        if needs_repair:
+            try:
+                if record_repairs:
+                    if snapshot_path.is_symlink():
+                        snapshot_path.unlink()
+                    snapshot_path.write_bytes(ref_path.read_bytes())
+                    verified = Path(validate_reference_content(ref, snapshot_path))
+                elif snapshot_path.exists() or snapshot_path.is_symlink():
+                    verified = Path(validate_reference_content(ref, snapshot_path))
+                else:
+                    verified = Path(validate_reference(ref))
+                reference = _raw_structure(
+                    verified,
+                    inverse=True,
+                    ligand_codes={c["sequence"] for c in request["chains"] if c.get("kind") == "ligand"},
+                    topology=_topology(request),
+                )
+                _, _, fixed = _masks(arr, request)
+                repairs = repair_peptide_inputs(arr, reference, proteins, fixed)
+            except Exception:
+                if record_repairs:
+                    snapshot_path.unlink(missing_ok=True)
+                raise
+            if record_repairs:
+                if repairs:
+                    (root / "peptide_input_repairs.json").write_text(json.dumps(repairs, indent=2))
+                else:
+                    snapshot_path.unlink(missing_ok=True)
     return _condition(arr, request), mapping
 
 

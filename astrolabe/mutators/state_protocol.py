@@ -42,11 +42,27 @@ def file_reference(path):
     return {"path": str(path), "sha256": checksum.hexdigest()}
 
 
-def validate_reference(ref):
+def reference_fields(ref):
     fields(ref, ("path", "sha256"))
-    if not isinstance(ref["path"], str) or file_reference(ref["path"]) != ref:
+    if (not isinstance(ref["path"], str) or not ref["path"]
+            or not isinstance(ref["sha256"], str) or not ref["sha256"]):
         raise ValueError("Scientific structure reference changed")
-    return ref["path"]
+    return ref["path"], ref["sha256"]
+
+
+def validate_reference(ref):
+    path, _ = reference_fields(ref)
+    if file_reference(path) != ref:
+        raise ValueError("Scientific structure reference changed")
+    return path
+
+
+def validate_reference_content(ref, path):
+    _, sha256 = reference_fields(ref)
+    resolved = file_reference(path)
+    if resolved["sha256"] != sha256:
+        raise ValueError("Scientific structure reference changed")
+    return resolved["path"]
 
 
 @dataclass(frozen=True)
