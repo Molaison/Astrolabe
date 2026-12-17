@@ -713,8 +713,10 @@ def _check_annotations(expected, actual):
             raise ValueError(f"Unexpected inherited condition in CIF: {condition.name}")
 
 
-def _prepare_input_array(root, request, *, record_repairs=False):
+def _prepare_input_array(root, request, *, record_repairs=False,
+                         snapshot_bound=False, declared_snapshot=None):
     arr, mapping = _normalize(root, request)
+    written_snapshot = None
     if "peptide_reference" in request and request["peptide_reference"] is not None:
         from astrolabe.mutators.state_protocol import validate_reference, validate_reference_content
         from astrolabe.mutators.wrappers.rfd4_peptide_input import (
@@ -723,40 +725,69 @@ def _prepare_input_array(root, request, *, record_repairs=False):
             repair_peptide_inputs,
         )
         ref = request["peptide_reference"]
-        snapshot_path = root / peptide_reference_snapshot_name(ref)
+        expected_snapshot = peptide_reference_snapshot_name(ref)
+        snapshot_path = root / expected_snapshot
         proteins = {c["chain"] for c in request["chains"] if c.get("kind", "protein") == "protein"}
         needs_repair = needs_peptide_input_repair(arr, proteins)
+        ligand_codes = {c["sequence"] for c in request["chains"] if c.get("kind") == "ligand"}
+        topology = _topology(request)
+
+        def _apply_repair(verified_path):
+            reference = _raw_structure(
+                verified_path,
+                inverse=True,
+                ligand_codes=ligand_codes,
+                topology=topology,
+            )
+            _, _, fixed = _masks(arr, request)
+            return repair_peptide_inputs(arr, reference, proteins, fixed)
+
         if record_repairs:
             ref_path = Path(validate_reference(ref))
-        if needs_repair:
-            try:
-                if record_repairs:
-                    if snapshot_path.is_symlink():
-                        snapshot_path.unlink()
+            if snapshot_path.is_symlink():
+                raise ValueError(f"Peptide reference snapshot must not be a symlink: {expected_snapshot}")
+            if needs_repair:
+                try:
                     snapshot_path.write_bytes(ref_path.read_bytes())
-                    verified = Path(validate_reference_content(ref, snapshot_path))
-                elif snapshot_path.exists() or snapshot_path.is_symlink():
+                    repairs = _apply_repair(Path(validate_reference_content(ref, snapshot_path)))
+                except Exception:
+                    snapshot_path.unlink(missing_ok=True)
+                    raise
+                if repairs:
+                    (root / "peptide_input_repairs.json").write_text(json.dumps(repairs, indent=2))
+                    written_snapshot = expected_snapshot
+                else:
+                    snapshot_path.unlink(missing_ok=True)
+        elif snapshot_bound:
+            verified = None
+            if declared_snapshot is not None:
+                if declared_snapshot != expected_snapshot:
+                    raise ValueError(f"Unexpected peptide reference snapshot name: {declared_snapshot}")
+                if snapshot_path.is_symlink():
+                    raise ValueError(f"Peptide reference snapshot must not be a symlink: {expected_snapshot}")
+                if not snapshot_path.is_file():
+                    raise ValueError(f"Missing peptide reference snapshot: {expected_snapshot}")
+                verified = Path(validate_reference_content(ref, snapshot_path))
+                if not needs_repair:
+                    raise ValueError("Unexpected peptide reference snapshot for input requiring no repair")
+            if needs_repair:
+                if verified is None:
+                    raise ValueError("Peptide input repair requires a manifest-declared peptide reference snapshot")
+                _apply_repair(verified)
+        else:
+            if snapshot_path.is_symlink():
+                raise ValueError(f"Peptide reference snapshot must not be a symlink: {expected_snapshot}")
+            if needs_repair:
+                if snapshot_path.exists():
+                    if not snapshot_path.is_file():
+                        raise ValueError(f"Peptide reference snapshot must be a regular file: {expected_snapshot}")
                     verified = Path(validate_reference_content(ref, snapshot_path))
                 else:
                     verified = Path(validate_reference(ref))
-                reference = _raw_structure(
-                    verified,
-                    inverse=True,
-                    ligand_codes={c["sequence"] for c in request["chains"] if c.get("kind") == "ligand"},
-                    topology=_topology(request),
-                )
-                _, _, fixed = _masks(arr, request)
-                repairs = repair_peptide_inputs(arr, reference, proteins, fixed)
-            except Exception:
-                if record_repairs:
-                    snapshot_path.unlink(missing_ok=True)
-                raise
-            if record_repairs:
-                if repairs:
-                    (root / "peptide_input_repairs.json").write_text(json.dumps(repairs, indent=2))
-                else:
-                    snapshot_path.unlink(missing_ok=True)
-    return _condition(arr, request), mapping
+                _apply_repair(verified)
+    elif snapshot_bound and declared_snapshot is not None:
+        raise ValueError(f"Unexpected peptide reference snapshot: {declared_snapshot}")
+    return _condition(arr, request), mapping, written_snapshot
 
 
 def prepare(payload):
@@ -764,11 +795,14 @@ def prepare(payload):
         return _unindexed_worker().prepare(payload, sys.modules[__name__])
     from atomworks.io.utils.io_utils import to_cif_file
     root, request = Path(payload["root"]), payload["request"]
-    arr, mapping = _prepare_input_array(root, request, record_repairs=True)
+    arr, mapping, written_snapshot = _prepare_input_array(root, request, record_repairs=True)
     path = root / "annotated_input.cif"
     to_cif_file(arr, path, save_standard_annotations=True, chain_disambiguation="chain_iid")
     _check_annotations(arr, _annotated(path))
-    return {"mapping": mapping, "atom_count": len(arr), "projection": _projection(mapping, len(arr))}
+    result = {"mapping": mapping, "atom_count": len(arr), "projection": _projection(mapping, len(arr))}
+    if written_snapshot is not None:
+        result["peptide_reference_snapshot"] = written_snapshot
+    return result
 
 
 def validate(payload):
@@ -783,7 +817,13 @@ def validate(payload):
         return _unindexed_worker().validate(payload, sys.modules[__name__])
     import numpy as np
     root, request = Path(payload["root"]), payload["request"]
-    arr, mapping = _prepare_input_array(root, request, record_repairs=False)
+    arr, mapping, _ = _prepare_input_array(
+        root,
+        request,
+        record_repairs=False,
+        snapshot_bound="peptide_reference_snapshot" in payload,
+        declared_snapshot=payload.get("peptide_reference_snapshot"),
+    )
     _check_annotations(arr, _annotated(root / "annotated_input.cif"))
     ligand_codes = {chain["sequence"] for chain in request["chains"]
                     if chain.get("kind", "protein") == "ligand"}
@@ -1144,7 +1184,8 @@ def _load(settings):
             if not path.is_file() or not path.resolve().is_relative_to(run_root.resolve()):
                 raise RuntimeError(f"Missing or misplaced RFD4 output: {name}")
             shutil.copyfile(path, Path(member["root"]) / "generated.cif")
-            validation = validate(member)
+            validate_member = {**member, "peptide_reference_snapshot": expected.get("peptide_reference_snapshot")}
+            validation = validate(validate_member)
             if validation["mapping"] != expected["mapping"]:
                 raise RuntimeError(f"Input mapping changed during generation: {name}")
             validations.append(validation)

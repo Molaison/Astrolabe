@@ -1721,6 +1721,7 @@ def _write_tetrapeptide_cif(path, *, stretch_c2=False):
 
 def test_rfd4_worker_validate_reapplies_peptide_input_repair(tmp_path):
     pytest.importorskip("atomworks")
+    pytest.importorskip("rfproteina.conditions")
     from atomworks.io.utils.io_utils import to_cif_file
     from astrolabe.mutators.state_protocol import file_reference
     from astrolabe.mutators.wrappers import rfd4_worker as worker
@@ -1768,12 +1769,13 @@ def test_rfd4_worker_validate_reapplies_peptide_input_repair(tmp_path):
     fixed_coords_before = raw_arr.coord[fixed_mask].copy()
     assert fixed_coords_before.shape == (8, 3)
 
-    prepared_arr, _ = worker._prepare_input_array(repaired_dir, request, record_repairs=False)
+    prepared_arr, _, _ = worker._prepare_input_array(repaired_dir, request, record_repairs=False)
     assert np.allclose(prepared_arr.coord[fixed_mask], fixed_coords_before, atol=0.0, rtol=0.0)
     assert not np.allclose(prepared_arr.coord[7], raw_arr.coord[7], atol=0.05, rtol=0.0)
 
     prep = worker.prepare(payload)
     assert prep["atom_count"] == 20
+    assert prep["peptide_reference_snapshot"] == "peptide_reference.cif"
     repairs_path = repaired_dir / "peptide_input_repairs.json"
     snapshot_path = repaired_dir / "peptide_reference.cif"
     assert repairs_path.is_file()
@@ -1806,7 +1808,20 @@ def test_rfd4_worker_validate_reapplies_peptide_input_repair(tmp_path):
     snapshot_path.write_bytes(snapshot_bytes + b"# tampered\n")
     with pytest.raises(ValueError, match="Scientific structure reference changed"):
         worker.validate(payload)
+
+    # Replacing the local snapshot with a symlink must be rejected in both direct and manifest-bound modes.
+    snapshot_path.unlink()
+    snapshot_path.symlink_to(ref_cif)
+    with pytest.raises(ValueError, match="symlink"):
+        worker.validate(payload)
+    with pytest.raises(ValueError, match="symlink"):
+        worker.validate({**payload, "peptide_reference_snapshot": "peptide_reference.cif"})
+    snapshot_path.unlink()
     snapshot_path.write_bytes(snapshot_bytes)
+
+    # Manifest-bound validate() must refuse repair when no snapshot is declared in the manifest.
+    with pytest.raises(ValueError, match="manifest-declared"):
+        worker.validate({**payload, "peptide_reference_snapshot": None})
 
     # 2. Tampering with annotated_input.cif beyond deterministic repair must still be rejected.
     # 2a. Arbitrary perturbation on the repaired atom.
@@ -1834,32 +1849,39 @@ def test_rfd4_worker_validate_reapplies_peptide_input_repair(tmp_path):
     clean_dir.mkdir()
     _write_tetrapeptide_cif(clean_dir / "source.cif", stretch_c2=False)
     clean_payload = {"root": str(clean_dir), "request": _make_request("source.cif"), "max_fixed_atom_rmsd": None}
-    worker.prepare(clean_payload)
+    clean_prep = worker.prepare(clean_payload)
+    assert "peptide_reference_snapshot" not in clean_prep
     assert not (clean_dir / "peptide_input_repairs.json").exists()
     assert not (clean_dir / "peptide_reference.cif").exists()
     shutil.copyfile(clean_dir / "annotated_input.cif", clean_dir / "generated.cif")
     assert worker.validate(clean_payload)["sequences"] == [["A", "AAAA"]]
 
-    # 4. Empty dict peptide_reference={} must fail validation rather than being treated as absent.
+    # 4. Empty dict peptide_reference={} and malformed non-hex sha256 must fail prepare() and validate().
+    bad_digest_ref = {"path": str(ref_cif), "sha256": "not-a-digest"}
     for target_dir in (repaired_dir, clean_dir):
-        empty_payload = {
-            "root": str(target_dir),
-            "request": _make_request("source.cif", peptide_reference={}),
-            "max_fixed_atom_rmsd": None,
-        }
-        with pytest.raises(ValueError, match="Invalid scientific state fields"):
-            worker.prepare(empty_payload)
-        with pytest.raises(ValueError, match="Invalid scientific state fields"):
-            worker.validate(empty_payload)
+        for bad_ref, pattern in (({}, "Invalid scientific state fields"),
+                                 (bad_digest_ref, "Scientific structure reference changed")):
+            bad_payload = {
+                "root": str(target_dir),
+                "request": _make_request("source.cif", peptide_reference=bad_ref),
+                "max_fixed_atom_rmsd": None,
+            }
+            with pytest.raises(ValueError, match=pattern):
+                worker.prepare(bad_payload)
+            with pytest.raises(ValueError, match=pattern):
+                worker.validate(bad_payload)
 
     # 5. Removing external peptide_reference still allows read-only validate() on both repaired and clean entries.
     ref_cif.unlink()
     assert worker.validate(payload) == validated
+    assert worker.validate({**payload, "peptide_reference_snapshot": "peptide_reference.cif"}) == validated
     assert worker.validate(clean_payload)["sequences"] == [["A", "AAAA"]]
+    assert worker.validate({**clean_payload, "peptide_reference_snapshot": None})["sequences"] == [["A", "AAAA"]]
 
 
 def test_rfd4_backend_cache_replay_survives_external_peptide_reference_removal(tmp_path):
     pytest.importorskip("atomworks")
+    pytest.importorskip("rfproteina.conditions")
     from astrolabe.mutators.rfd4_backend import RFD4Backend, record_digest
     from astrolabe.mutators.state_protocol import file_reference
     from astrolabe.mutators.wrappers import rfd4_worker as worker
@@ -1877,17 +1899,20 @@ def test_rfd4_backend_cache_replay_survives_external_peptide_reference_removal(t
     ref_cif = _write_tetrapeptide_cif(tmp_path / "reference.cif", stretch_c2=False)
     ref_spec = file_reference(ref_cif)
 
-    # Empty dict peptide_reference={} is rejected at backend construction.
-    with pytest.raises(ValueError, match="Invalid scientific state fields"):
-        RFD4Backend(
-            python_bin=sys.executable,
-            source_dir=source_dir,
-            model_dir=model_dir,
-            cache_dir=tmp_path / "bad_cache",
-            generation={"mode": "inverse_folding", "output_kind": "sequence_only"},
-            max_fixed_atom_rmsd=None,
-            peptide_reference={},
-        )
+    # Empty dict peptide_reference={} and non-hex sha256 are rejected at backend construction.
+    for bad_ref, pattern in (({}, "Invalid scientific state fields"),
+                             ({"path": str(ref_cif), "sha256": "not-a-digest"},
+                              "Scientific structure reference changed")):
+        with pytest.raises(ValueError, match=pattern):
+            RFD4Backend(
+                python_bin=sys.executable,
+                source_dir=source_dir,
+                model_dir=model_dir,
+                cache_dir=tmp_path / "bad_cache",
+                generation={"mode": "inverse_folding", "output_kind": "sequence_only"},
+                max_fixed_atom_rmsd=None,
+                peptide_reference=bad_ref,
+            )
 
     backend = RFD4Backend(
         python_bin=sys.executable,
@@ -1902,9 +1927,12 @@ def test_rfd4_backend_cache_replay_survives_external_peptide_reference_removal(t
     class _NativePrepareValidateClient:
         def request(self, payload):
             root = Path(payload["root"])
-            worker.prepare(payload)
+            prep = worker.prepare(payload)
             shutil.copyfile(root / "annotated_input.cif", root / "generated.cif")
-            validation = worker.validate(payload)
+            validation = worker.validate({
+                **payload,
+                "peptide_reference_snapshot": prep.get("peptide_reference_snapshot"),
+            })
             return {
                 "member_validations": [validation],
                 "provenance": {
@@ -2032,3 +2060,42 @@ def test_rfd4_backend_cache_replay_survives_external_peptide_reference_removal(t
     (repaired_entry / "manifest.json").write_text(json.dumps(forged_manifest))
     with pytest.raises(RuntimeError, match="Cache peptide reference content identity mismatch"):
         backend.generate_sibling((stretched_req,), 0)
+
+    # Restore valid external peptide_reference and valid local snapshot bytes.
+    _write_tetrapeptide_cif(ref_cif, stretch_c2=False)
+    assert file_reference(ref_cif) == ref_spec
+    snapshot_path.write_bytes(snapshot_bytes)
+
+    # Removing the snapshot entry from manifest["checksums"] on a repaired cache entry must fail _read(),
+    # both when the unlisted snapshot file still exists on disk and when it is deleted while external ref exists.
+    manifest_without_snapshot = dict(repaired_manifest)
+    manifest_without_snapshot["checksums"] = {
+        k: v for k, v in repaired_manifest["checksums"].items() if k != "peptide_reference.cif"
+    }
+    (repaired_entry / "manifest.json").write_text(json.dumps(manifest_without_snapshot))
+    assert snapshot_path.is_file()
+    with pytest.raises(RuntimeError, match="manifest-declared"):
+        backend.generate_sibling((stretched_req,), 0)
+    snapshot_path.unlink()
+    assert ref_cif.is_file()
+    with pytest.raises(RuntimeError, match="manifest-declared"):
+        backend.generate_sibling((stretched_req,), 0)
+
+    # Replacing the cached snapshot with a symlink to the valid external reference must fail _read().
+    (repaired_entry / "manifest.json").write_text(json.dumps(repaired_manifest))
+    snapshot_path.symlink_to(ref_cif)
+    with pytest.raises(RuntimeError, match="symlink"):
+        backend.generate_sibling((stretched_req,), 0)
+
+    # Restoring a regular-file snapshot makes replay succeed again.
+    snapshot_path.unlink()
+    snapshot_path.write_bytes(snapshot_bytes)
+    assert backend.generate_sibling((stretched_req,), 0).cache_hit
+
+    # Adding a manifest-declared snapshot to a clean entry that requires no repair must also fail _read().
+    (clean_entry / "peptide_reference.cif").write_bytes(snapshot_bytes)
+    clean_with_snapshot = dict(clean_manifest)
+    clean_with_snapshot["checksums"] = {**clean_manifest["checksums"], "peptide_reference.cif": ref_spec["sha256"]}
+    (clean_entry / "manifest.json").write_text(json.dumps(clean_with_snapshot))
+    with pytest.raises(RuntimeError, match="requiring no repair"):
+        backend.generate_sibling((clean_req,), 0)

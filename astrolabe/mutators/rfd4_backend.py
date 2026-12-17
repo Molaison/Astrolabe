@@ -461,17 +461,28 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
             if actual_keys != expected and (snapshot_name is None or actual_keys != (expected | {snapshot_name})):
                 raise ValueError("Incomplete cache artifact inventory")
             for name, checksum in manifest["checksums"].items():
-                if _sha(root / name) != checksum:
+                artifact = root / name
+                if artifact.is_symlink():
+                    raise ValueError(f"Cache artifact must not be a symlink: {name}")
+                if not artifact.is_file():
+                    raise ValueError(f"Cache artifact must be a regular file: {name}")
+                if _sha(artifact) != checksum:
                     raise ValueError(f"Cache checksum mismatch: {name}")
-            if snapshot_name is not None and snapshot_name in manifest["checksums"]:
-                if manifest["checksums"][snapshot_name] != record["peptide_reference"]["sha256"]:
+            manifest_snapshot = (snapshot_name
+                                 if snapshot_name is not None and snapshot_name in manifest["checksums"] else None)
+            if manifest_snapshot is not None:
+                if manifest["checksums"][manifest_snapshot] != record["peptide_reference"]["sha256"]:
                     raise ValueError("Cache peptide reference content identity mismatch")
             if _sha(root / record["source_file"]) != record["source_sha256"]:
                 raise ValueError("Cache source content identity mismatch")
             if json.loads((root / "request.json").read_text()) != record:
                 raise ValueError("Cache request mismatch")
-            validation = self._cpu("validate", {"root": str(root), "request": record,
-                                                "max_fixed_atom_rmsd": self.max_fixed_atom_rmsd})
+            validation = self._cpu("validate", {
+                "root": str(root),
+                "request": record,
+                "max_fixed_atom_rmsd": self.max_fixed_atom_rmsd,
+                "peptide_reference_snapshot": manifest_snapshot,
+            })
             if validation != manifest["validation"]:
                 raise ValueError("Cache semantic validation mismatch")
             return GeneratedStructure(str(root / "generated.cif"), str(root / "annotated_input.cif"),
@@ -569,8 +580,15 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                     snapshot_name = None
                     if "peptide_reference" in record and record["peptide_reference"] is not None:
                         snapshot_name = peptide_reference_snapshot_name(record["peptide_reference"])
-                        if (child / snapshot_name).exists() or (child / snapshot_name).is_symlink():
+                        snapshot_path = child / snapshot_name
+                        if snapshot_path.is_symlink() or snapshot_path.exists():
                             files.append(snapshot_name)
+                    for name in files:
+                        artifact = child / name
+                        if artifact.is_symlink():
+                            raise RuntimeError(f"RFD4 cache artifact must not be a symlink: {name}")
+                        if not artifact.is_file():
+                            raise RuntimeError(f"RFD4 cache artifact must be a regular file: {name}")
                     checksums = {name: _sha(child / name) for name in files}
                     if snapshot_name is not None and snapshot_name in checksums:
                         if checksums[snapshot_name] != record["peptide_reference"]["sha256"]:
