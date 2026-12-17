@@ -436,7 +436,27 @@ def validate_biotite_sasa_pair(chain_a, chain_b):
         raise ValueError("biotite_interface_delta_sasa needs two distinct physical chain IDs")
 
 
-def loss_parameter_errors(options, *, path, kind, required, optional):
+LIGAND_REFERENCE_POSE_DISTANCE_MODES = ("centroid", "atom_rmsd")
+
+
+def normalize_ligand_reference_pose_distance_mode(distance_mode: object) -> str:
+    if not isinstance(distance_mode, str):
+        raise ValueError(
+            "ligand_aligned_reference_pose_distance distance_mode must be a string "
+            f"in {LIGAND_REFERENCE_POSE_DISTANCE_MODES!r}, got {distance_mode!r}."
+        )
+    normalized = distance_mode.strip().lower()
+    if normalized not in LIGAND_REFERENCE_POSE_DISTANCE_MODES:
+        raise ValueError(
+            f"ligand_aligned_reference_pose_distance unknown distance_mode={distance_mode!r} "
+            f"(expected one of {', '.join(LIGAND_REFERENCE_POSE_DISTANCE_MODES)})."
+        )
+    return normalized
+
+
+def loss_parameter_errors(
+    options, *, path, kind, required, optional, allow_unresolved=False
+):
     required = set(required or ())
     optional = set(optional or ())
     for key in sorted(required):
@@ -460,3 +480,14 @@ def loss_parameter_errors(options, *, path, kind, required, optional):
         has_selector = options.get("selector") is not None
         if (has_mask and has_selector) or (kind == "ph_binding_endpoint" and not (has_mask or has_selector)):
             yield f"{path}: specify {'exactly one' if kind == 'ph_binding_endpoint' else 'at most one'} of local_residues and selector"
+    if kind == "ligand_aligned_reference_pose_distance" and "distance_mode" in options:
+        raw_mode = options.get("distance_mode")
+        if not (
+            allow_unresolved
+            and isinstance(raw_mode, str)
+            and ("${" in raw_mode or raw_mode == "???")
+        ):
+            try:
+                normalize_ligand_reference_pose_distance_mode(raw_mode)
+            except ValueError as exc:
+                yield f"{path}.distance_mode: {exc}"

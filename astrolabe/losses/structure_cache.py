@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator, Mapping
 import copy
 from dataclasses import dataclass
 import gzip
+import io
 import os
 from pathlib import Path
 import threading
@@ -334,6 +335,25 @@ def _parse_biopdb_structure(
             with gzip.open(resolved, "rt", encoding="utf-8") as handle:
                 return parser.get_structure("complex", handle)
         return parser.get_structure("complex", str(resolved))
+
+
+def parse_readonly_model_from_text(
+    text: str,
+    *,
+    format_name: str,
+) -> ReadOnlyModel:
+    """Parse in-memory PDB/mmCIF text under the Bio.PDB lock and return frozen model 0."""
+    if not text.strip():
+        return ReadOnlyModel(chains=(), _chain_map=MappingProxyType({}))
+    from Bio.PDB import MMCIFParser, PDBParser
+
+    parser = MMCIFParser(QUIET=True) if format_name == "cif" else PDBParser(QUIET=True)
+    with _BIOPDB_PARSING_LOCK:
+        structure = parser.get_structure("complex", io.StringIO(text))
+    models = list(structure)
+    if not models:
+        return ReadOnlyModel(chains=(), _chain_map=MappingProxyType({}))
+    return freeze_biopdb_model(models[0])
 
 
 class _BiopdbStructureBundle:

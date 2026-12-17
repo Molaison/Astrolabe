@@ -985,9 +985,24 @@ def validate_startup_config(
                     metadata = losses_module.loss_registry.get_metadata(kind)
                 if metadata is not None:
                     loss_result_scopes[alias] = metadata.result_scope
+                    allow_unresolved_loss = False
+                    loss_options = resolved
+                    if (
+                        kind == "ligand_aligned_reference_pose_distance"
+                        and not resolve_environment
+                        and OmegaConf.is_config(selected_term_cfg)
+                        and "distance_mode" in resolved
+                    ):
+                        try:
+                            resolved_mode = selected_term_cfg["distance_mode"]
+                        except (InterpolationResolutionError, MissingMandatoryValue):
+                            allow_unresolved_loss = True
+                        else:
+                            loss_options = {**resolved, "distance_mode": resolved_mode}
                     errors.extend(loss_parameter_errors(
-                        resolved, path=path, kind=kind, required=metadata.required_params,
+                        loss_options, path=path, kind=kind, required=metadata.required_params,
                         optional=metadata.optional_params,
+                        allow_unresolved=allow_unresolved_loss,
                     ))
                 if kind == "sequence_residue_fraction":
                     positions = resolved.get("positions")

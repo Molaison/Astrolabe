@@ -1,3 +1,4 @@
+import gzip
 import itertools
 import logging
 import math
@@ -34,6 +35,9 @@ from astrolabe.core.chain_resolution import (
     resolve_single_chain_id,
 )
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
+from astrolabe.config.loss_config import (
+    normalize_ligand_reference_pose_distance_mode as _normalize_ligand_reference_pose_distance_mode,
+)
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 from astrolabe.losses.structure_cache import (
@@ -42,6 +46,7 @@ from astrolabe.losses.structure_cache import (
     load_heavy_atom_coords as _load_cached_heavy_atom_coords,
     load_readonly_model as _load_cached_readonly_model,
     load_residue_structure as _load_cached_residue_structure,
+    parse_readonly_model_from_text as _parse_readonly_model_from_text,
 )
 from astrolabe.utils.mmcif_fallback import (
     ensure_centered_pdb_fallback,
@@ -1103,16 +1108,30 @@ def _model_chain_by_id(model) -> dict[str, Any]:
     return {str(chain.id).strip(): chain for chain in model}
 
 
-def _chain_id_from_model_selector(model, selector: str, *, context: str) -> str:
+def _canonical_chain_selector_id(selector: str) -> str:
     token = str(selector).strip()
     if token.lower().startswith("chain:"):
         token = token.split(":", 1)[1].strip().upper()
-    chains = _model_chain_by_id(model)
+    return token
+
+
+def _resolve_chain_selector_id(
+    available_chains: Iterable[str],
+    selector: str,
+    *,
+    context: str,
+) -> str:
+    token = _canonical_chain_selector_id(selector)
+    chains = set(available_chains)
     if token in chains:
         return token
     raise ValueError(
         f"{context}: chain selector {selector!r} did not match chains {sorted(chains)}."
     )
+
+
+def _chain_id_from_model_selector(model, selector: str, *, context: str) -> str:
+    return _resolve_chain_selector_id(_model_chain_by_id(model), selector, context=context)
 
 
 def _chain_ids_from_pose(pose) -> set[str]:
@@ -1710,6 +1729,821 @@ def _all_heavy_atom_coordinates_from_structure_file(path) -> np.ndarray:
     )
 
 
+_HYDROGEN_ELEMENTS = frozenset({"H", "D"})
+_TWO_LETTER_HD_ELEMENTS = frozenset({"HE", "HF", "HG", "HO", "HS", "DB", "DS", "DY"})
+_MIN_CA_RANK_SINGULAR_VALUE = 1e-6
+
+
+def _is_hydrogen_element(element: str) -> bool:
+    return element.strip().upper() in _HYDROGEN_ELEMENTS
+
+
+def _normalize_icode(raw: Any) -> str:
+    if raw is None:
+        return ""
+    text = str(raw).replace("\x00", "").strip()
+    return "" if text in {"", ".", "?"} else text
+
+
+def _cif_optional(raw: Any) -> str:
+    if raw is None:
+        return ""
+    text = str(raw).strip()
+    return "" if text in {"", ".", "?"} else text
+
+
+def _structure_format_from_path(path: str | pathlib.Path) -> tuple[str, bool]:
+    name = pathlib.Path(path).name.lower()
+    compressed = name.endswith(".gz")
+    stem_name = name[:-3] if compressed else name
+    if stem_name.endswith(".cif") or stem_name.endswith(".mmcif"):
+        return "cif", compressed
+    return "pdb", compressed
+
+
+def _infer_pdb_element(raw_element: str, raw_atom_name: str) -> str:
+    elem = raw_element.strip().upper()
+    if elem:
+        return elem
+    stripped = raw_atom_name.strip()
+    if not stripped:
+        return ""
+    raw_two = raw_atom_name[:2].strip().upper()
+    if raw_atom_name[:1] != " " and len(stripped) <= 2 and raw_two in _TWO_LETTER_HD_ELEMENTS:
+        return raw_two
+    alpha = stripped.lstrip("0123456789")
+    return alpha[:1].upper() if alpha else ""
+
+
+def _infer_cif_element(raw_element: str, atom_name: str) -> str:
+    elem = raw_element.strip().upper()
+    if elem:
+        return elem
+    stripped = atom_name.strip()
+    if not stripped:
+        return ""
+    if len(stripped) <= 2 and stripped.upper() in _TWO_LETTER_HD_ELEMENTS:
+        return stripped.upper()
+    alpha = stripped.lstrip("0123456789")
+    return alpha[:1].upper() if alpha else ""
+
+
+def _format_ligand_residue_key(res_key: tuple[str, int, str]) -> str:
+    chain_id, resseq, icode = res_key
+    chain_label = chain_id or "<blank>"
+    return f"{chain_label}:{resseq}{icode}"
+
+
+def _parse_finite_xyz(
+    x_str: str,
+    y_str: str,
+    z_str: str,
+    *,
+    context: str,
+    res_key: tuple[str, int, str],
+    atom_name: str,
+) -> np.ndarray:
+    try:
+        x = float(x_str)
+        y = float(y_str)
+        z = float(z_str)
+    except ValueError as exc:
+        raise ValueError(
+            f"{context} has invalid coordinate ({x_str!r}, {y_str!r}, {z_str!r}) "
+            f"for heavy atom {atom_name!r} in ligand residue {_format_ligand_residue_key(res_key)}."
+        ) from exc
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+        raise ValueError(
+            f"{context} has non-finite coordinate ({x!r}, {y!r}, {z!r}) "
+            f"for heavy atom {atom_name!r} in ligand residue {_format_ligand_residue_key(res_key)}."
+        )
+    return np.asarray([x, y, z], dtype=float)
+
+
+class _LigandResidueAtomAccumulator:
+    """Strict raw-record accumulator for ligand heavy atoms keyed by (chain, resseq, icode)."""
+
+    def __init__(self, *, context: str) -> None:
+        self._context = context
+        self._residues: dict[tuple[str, int, str], dict[str, np.ndarray]] = {}
+        self._physical_ids: dict[tuple[str, int, str], tuple[Any, ...]] = {}
+        self._resnames: dict[tuple[str, int, str], str] = {}
+        self._atom_altlocs: dict[tuple[str, int, str], dict[str, list[str]]] = {}
+        self._nonblank_altlocs: dict[tuple[str, int, str], dict[str, list[str]]] = {}
+
+    def begin_residue_record(
+        self,
+        *,
+        chain_id: str,
+        resseq: int,
+        icode: str,
+        resname: str,
+        physical_id: tuple[Any, ...],
+    ) -> tuple[str, int, str]:
+        res_key = (chain_id, resseq, icode)
+        prev_physical_id = self._physical_ids.get(res_key)
+        if prev_physical_id is None:
+            self._physical_ids[res_key] = physical_id
+            self._resnames[res_key] = resname
+        elif prev_physical_id != physical_id:
+            prev_resname = self._resnames.get(res_key, "")
+            if resname and prev_resname and resname != prev_resname:
+                raise ValueError(
+                    f"{self._context} has duplicate ligand residue identity "
+                    f"{_format_ligand_residue_key(res_key)} with conflicting residue names "
+                    f"{prev_resname!r} and {resname!r}."
+                )
+            raise ValueError(
+                f"{self._context} has duplicate ligand residue identity "
+                f"{_format_ligand_residue_key(res_key)} "
+                f"(conflicting physical residue keys {prev_physical_id!r} and {physical_id!r})."
+            )
+        return res_key
+
+    def add_heavy_atom(
+        self,
+        *,
+        res_key: tuple[str, int, str],
+        atom_name: str,
+        altloc: str,
+        coord: np.ndarray,
+    ) -> None:
+        if not atom_name:
+            raise ValueError(
+                f"{self._context} encountered a heavy atom with an empty name "
+                f"in ligand residue {_format_ligand_residue_key(res_key)}."
+            )
+        if not np.all(np.isfinite(coord)):
+            raise ValueError(
+                f"{self._context} has non-finite coordinate for heavy atom {atom_name!r} "
+                f"in ligand residue {_format_ligand_residue_key(res_key)}."
+            )
+        res_altlocs = self._atom_altlocs.setdefault(res_key, {})
+        if atom_name in res_altlocs:
+            existing_alts = res_altlocs[atom_name]
+            if altloc in existing_alts:
+                raise ValueError(
+                    f"{self._context} has duplicate heavy-atom name {atom_name!r} "
+                    f"in ligand residue {_format_ligand_residue_key(res_key)}."
+                )
+            seen_alts = sorted(set(existing_alts) | {altloc})
+            raise ValueError(
+                f"{self._context} has ambiguous multi-conformer altlocs {seen_alts!r} "
+                f"for heavy atom {atom_name!r} in ligand residue "
+                f"{_format_ligand_residue_key(res_key)}."
+            )
+        res_altlocs[atom_name] = [altloc]
+        self._residues.setdefault(res_key, {})[atom_name] = coord
+
+        if altloc:
+            nonblank = self._nonblank_altlocs.setdefault(res_key, {})
+            nonblank.setdefault(altloc, []).append(atom_name)
+            if len(nonblank) > 1:
+                alts = sorted(nonblank)
+                atom_summary = ", ".join(
+                    f"{name}({alt})"
+                    for alt in alts
+                    for name in nonblank[alt][:2]
+                )
+                raise ValueError(
+                    f"{self._context} has conflicting multi-conformer altlocs {alts!r} "
+                    f"across heavy atoms ({atom_summary}) in ligand residue "
+                    f"{_format_ligand_residue_key(res_key)}."
+                )
+
+    def finalize(self) -> dict[tuple[str, int, str], dict[str, np.ndarray]]:
+        if not self._residues:
+            raise ValueError(f"{self._context} has no heavy atom coordinates.")
+        return self._residues
+
+
+_MMCIF_ATOM_SITE_COLUMNS = (
+    ("id", "_atom_site.id"),
+    ("x", "_atom_site.Cartn_x"),
+    ("y", "_atom_site.Cartn_y"),
+    ("z", "_atom_site.Cartn_z"),
+    ("group", "_atom_site.group_PDB"),
+    ("model", "_atom_site.pdbx_PDB_model_num"),
+    ("auth_asym", "_atom_site.auth_asym_id"),
+    ("label_asym", "_atom_site.label_asym_id"),
+    ("auth_seq", "_atom_site.auth_seq_id"),
+    ("label_seq", "_atom_site.label_seq_id"),
+    ("icode", "_atom_site.pdbx_PDB_ins_code"),
+    ("label_atom", "_atom_site.label_atom_id"),
+    ("auth_atom", "_atom_site.auth_atom_id"),
+    ("label_comp", "_atom_site.label_comp_id"),
+    ("auth_comp", "_atom_site.auth_comp_id"),
+    ("alt", "_atom_site.label_alt_id"),
+    ("type", "_atom_site.type_symbol"),
+    ("occupancy", "_atom_site.occupancy"),
+    ("b_factor", "_atom_site.B_iso_or_equiv"),
+)
+
+_MMCIF_RESERVED_TOKENS = frozenset({"loop_", "data_", "save_", "stop_", "global_"})
+_MMCIF_LEADING_SPECIAL = frozenset({"'", '"', "#", ";", "_", "$", "[", "]"})
+
+
+def _format_mmcif_token(value: str) -> str:
+    text = str(value)
+    if "\n" in text or "\r" in text or ("'" in text and '"' in text):
+        cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+        return f"\n;{cleaned}\n;\n"
+    lowered = text.lower()
+    needs_quote = (
+        not text
+        or text[0] in _MMCIF_LEADING_SPECIAL
+        or any(ch.isspace() for ch in text)
+        or "'" in text
+        or '"' in text
+        or lowered in _MMCIF_RESERVED_TOKENS
+        or lowered.startswith(("data_", "save_"))
+    )
+    if not needs_quote:
+        return text
+    if '"' not in text:
+        return f'"{text}"'
+    return f"'{text}'"
+
+
+def _iter_pdb_model0_lines(handle: Iterable[str]) -> Iterable[tuple[int, str]]:
+    """Yield (line_no, line) belonging to the first PDB model, dropping MODEL/ENDMDL."""
+    model_count = 0
+    for line_no, line in enumerate(handle, start=1):
+        record = line[:6].strip()
+        if record == "MODEL":
+            model_count += 1
+            if model_count > 1:
+                break
+            continue
+        if record in {"ENDMDL", "END"}:
+            break
+        yield line_no, line
+
+
+def _mmcif_model0_row_indices(
+    atom_site: Mapping[str, tuple[str, ...] | None],
+) -> list[int]:
+    """Return _atom_site row indices belonging to the first pdbx_PDB_model_num."""
+    col_x = atom_site["x"]
+    assert col_x is not None
+    n_rows = len(col_x)
+    col_group = atom_site["group"]
+    col_model = atom_site["model"]
+    indices: list[int] = []
+    first_model: str | None = None
+    for idx in range(n_rows):
+        if col_group is not None and col_group[idx].strip().upper() not in {"ATOM", "HETATM"}:
+            continue
+        if col_model is not None:
+            model_val = _cif_optional(col_model[idx])
+            if first_model is None:
+                first_model = model_val
+            elif model_val != first_model:
+                continue
+        indices.append(idx)
+    return indices
+
+
+def _load_cached_mmcif_atom_site(
+    path: str | pathlib.Path,
+    *,
+    compressed: bool,
+) -> Mapping[str, tuple[str, ...] | None]:
+    def _loader(resolved_path: pathlib.Path) -> dict[str, list[str] | None]:
+        from Bio.PDB.MMCIF2Dict import MMCIF2Dict
+
+        if compressed:
+            with gzip.open(resolved_path, "rt", encoding="utf-8") as handle:
+                cif = MMCIF2Dict(handle)
+        else:
+            cif = MMCIF2Dict(str(resolved_path))
+
+        def _as_column(key: str) -> list[str] | None:
+            value = cif.get(key)
+            if value is None:
+                return None
+            return [value] if isinstance(value, str) else list(value)
+
+        columns = {
+            short_key: _as_column(cif_key)
+            for short_key, cif_key in _MMCIF_ATOM_SITE_COLUMNS
+        }
+        col_x = columns["x"]
+        col_y = columns["y"]
+        col_z = columns["z"]
+        if col_x is None or col_y is None or col_z is None:
+            raise ValueError(f"{resolved_path} has no _atom_site coordinate records.")
+        n_rows = len(col_x)
+        if len(col_y) != n_rows or len(col_z) != n_rows:
+            raise ValueError(
+                f"{resolved_path} has mismatched _atom_site coordinate column lengths."
+            )
+        for short_key, col in columns.items():
+            if col is not None and len(col) != n_rows:
+                raise ValueError(
+                    f"{resolved_path} has mismatched _atom_site column length for {short_key!r}."
+                )
+        return columns
+
+    return _cache_get_or_compute(
+        path,
+        "raw_mmcif_atom_site",
+        _loader,
+        extra_key=(compressed,),
+        freeze=True,
+    )
+
+
+def _parse_raw_pdb_ligand_heavy_atoms(
+    resolved_path: pathlib.Path,
+    *,
+    compressed: bool,
+    allowed_chains: set[str] | None,
+    context: str,
+) -> dict[tuple[str, int, str], dict[str, np.ndarray]]:
+    accumulator = _LigandResidueAtomAccumulator(context=context)
+    opener = gzip.open if compressed else open
+    segment_id = 0
+    with opener(resolved_path, "rt", encoding="utf-8") as handle:
+        for line_no, line in _iter_pdb_model0_lines(handle):
+            record = line[:6].strip()
+            if record == "TER":
+                segment_id += 1
+                continue
+            if record not in {"ATOM", "HETATM"}:
+                continue
+            chain_id = line[21:22].strip()
+            if allowed_chains is not None and chain_id not in allowed_chains:
+                continue
+            if len(line) < 54:
+                raise ValueError(
+                    f"{context} has truncated PDB {record} record on line {line_no}."
+                )
+            resseq_str = line[22:26].strip()
+            try:
+                resseq = int(resseq_str)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{context} has invalid residue sequence number {resseq_str!r} "
+                    f"on PDB line {line_no} for chain {chain_id!r}."
+                ) from exc
+            icode = _normalize_icode(line[26:27])
+            resname = line[17:20].strip()
+            res_key = accumulator.begin_residue_record(
+                chain_id=chain_id,
+                resseq=resseq,
+                icode=icode,
+                resname=resname,
+                physical_id=(segment_id, resname),
+            )
+            raw_atom_name = line[12:16]
+            atom_name = raw_atom_name.strip()
+            element = _infer_pdb_element(line[76:78], raw_atom_name)
+            if _is_hydrogen_element(element):
+                continue
+            altloc = line[16:17].strip()
+            coord = _parse_finite_xyz(
+                line[30:38].strip(),
+                line[38:46].strip(),
+                line[46:54].strip(),
+                context=context,
+                res_key=res_key,
+                atom_name=atom_name,
+            )
+            accumulator.add_heavy_atom(
+                res_key=res_key,
+                atom_name=atom_name,
+                altloc=altloc,
+                coord=coord,
+            )
+    return accumulator.finalize()
+
+
+def _parse_raw_mmcif_ligand_heavy_atoms(
+    resolved_path: pathlib.Path,
+    *,
+    compressed: bool,
+    allowed_chains: set[str] | None,
+    context: str,
+) -> dict[tuple[str, int, str], dict[str, np.ndarray]]:
+    atom_site = _load_cached_mmcif_atom_site(resolved_path, compressed=compressed)
+    col_x = atom_site["x"]
+    col_y = atom_site["y"]
+    col_z = atom_site["z"]
+    assert col_x is not None and col_y is not None and col_z is not None
+
+    col_auth_asym = atom_site["auth_asym"]
+    col_label_asym = atom_site["label_asym"]
+    col_auth_seq = atom_site["auth_seq"]
+    col_label_seq = atom_site["label_seq"]
+    col_icode = atom_site["icode"]
+    col_label_atom = atom_site["label_atom"]
+    col_auth_atom = atom_site["auth_atom"]
+    col_label_comp = atom_site["label_comp"]
+    col_auth_comp = atom_site["auth_comp"]
+    col_alt = atom_site["alt"]
+    col_type = atom_site["type"]
+
+    accumulator = _LigandResidueAtomAccumulator(context=context)
+    for idx in _mmcif_model0_row_indices(atom_site):
+        label_asym_id = _cif_optional(col_label_asym[idx]) if col_label_asym is not None else ""
+        chain_id = _cif_optional(col_auth_asym[idx]) if col_auth_asym is not None else ""
+        if not chain_id:
+            chain_id = label_asym_id
+        if allowed_chains is not None and chain_id not in allowed_chains:
+            continue
+        label_seq_id = _cif_optional(col_label_seq[idx]) if col_label_seq is not None else ""
+        resseq_str = _cif_optional(col_auth_seq[idx]) if col_auth_seq is not None else ""
+        if not resseq_str:
+            resseq_str = label_seq_id
+        try:
+            resseq = int(resseq_str)
+        except ValueError as exc:
+            raise ValueError(
+                f"{context} has invalid residue sequence number {resseq_str!r} "
+                f"in _atom_site row {idx + 1} for chain {chain_id!r}."
+            ) from exc
+        icode = _normalize_icode(col_icode[idx]) if col_icode is not None else ""
+        label_comp_id = _cif_optional(col_label_comp[idx]) if col_label_comp is not None else ""
+        resname = label_comp_id or (
+            _cif_optional(col_auth_comp[idx]) if col_auth_comp is not None else ""
+        )
+        res_key = accumulator.begin_residue_record(
+            chain_id=chain_id,
+            resseq=resseq,
+            icode=icode,
+            resname=resname,
+            physical_id=(label_asym_id, label_seq_id, resname),
+        )
+        atom_name = _cif_optional(col_label_atom[idx]) if col_label_atom is not None else ""
+        if not atom_name and col_auth_atom is not None:
+            atom_name = _cif_optional(col_auth_atom[idx])
+        raw_elem = _cif_optional(col_type[idx]) if col_type is not None else ""
+        element = _infer_cif_element(raw_elem, atom_name)
+        if _is_hydrogen_element(element):
+            continue
+        altloc = _cif_optional(col_alt[idx]) if col_alt is not None else ""
+        coord = _parse_finite_xyz(
+            col_x[idx].strip(),
+            col_y[idx].strip(),
+            col_z[idx].strip(),
+            context=context,
+            res_key=res_key,
+            atom_name=atom_name,
+        )
+        accumulator.add_heavy_atom(
+            res_key=res_key,
+            atom_name=atom_name,
+            altloc=altloc,
+            coord=coord,
+        )
+    return accumulator.finalize()
+
+
+def _parse_raw_mmcif_model0_ca_by_chain(
+    resolved_path: pathlib.Path,
+    *,
+    compressed: bool,
+    context: str,
+) -> dict[str, np.ndarray]:
+    atom_site = _load_cached_mmcif_atom_site(resolved_path, compressed=compressed)
+    col_x = atom_site["x"]
+    col_y = atom_site["y"]
+    col_z = atom_site["z"]
+    assert col_x is not None and col_y is not None and col_z is not None
+    n_rows = len(col_x)
+
+    col_group = atom_site["group"]
+    col_model = atom_site["model"]
+    col_auth_asym = atom_site["auth_asym"]
+    col_label_asym = atom_site["label_asym"]
+    col_auth_seq = atom_site["auth_seq"]
+    col_label_seq = atom_site["label_seq"]
+    col_icode = atom_site["icode"]
+    col_label_atom = atom_site["label_atom"]
+    col_auth_atom = atom_site["auth_atom"]
+    col_label_comp = atom_site["label_comp"]
+    col_auth_comp = atom_site["auth_comp"]
+    col_occupancy = atom_site["occupancy"]
+
+    residues_by_chain: dict[
+        str,
+        dict[tuple[str, int, str, str, str, str, str], tuple[float, np.ndarray] | None],
+    ] = {}
+    first_model: str | None = None
+    for idx in range(n_rows):
+        group = col_group[idx].strip().upper() if col_group is not None else "ATOM"
+        if group not in {"ATOM", "HETATM"}:
+            continue
+        if col_model is not None:
+            model_val = _cif_optional(col_model[idx])
+            if first_model is None:
+                first_model = model_val
+            elif model_val != first_model:
+                continue
+        label_asym_id = _cif_optional(col_label_asym[idx]) if col_label_asym is not None else ""
+        chain_id = _cif_optional(col_auth_asym[idx]) if col_auth_asym is not None else ""
+        if not chain_id:
+            chain_id = label_asym_id
+        chain_residues = residues_by_chain.setdefault(chain_id, {})
+        atom_name = _cif_optional(col_label_atom[idx]) if col_label_atom is not None else ""
+        if not atom_name and col_auth_atom is not None:
+            atom_name = _cif_optional(col_auth_atom[idx])
+        is_ca = atom_name == "CA"
+        label_seq_id = _cif_optional(col_label_seq[idx]) if col_label_seq is not None else ""
+        resseq_str = _cif_optional(col_auth_seq[idx]) if col_auth_seq is not None else ""
+        if not resseq_str:
+            resseq_str = label_seq_id
+        if not resseq_str:
+            continue
+        try:
+            resseq = int(resseq_str)
+        except ValueError as exc:
+            if is_ca:
+                raise ValueError(
+                    f"{context} has invalid CA residue sequence number {resseq_str!r} "
+                    f"in _atom_site row {idx + 1} for chain {chain_id!r}."
+                ) from exc
+            continue
+        icode = _normalize_icode(col_icode[idx]) if col_icode is not None else ""
+        resname = _cif_optional(col_label_comp[idx]) if col_label_comp is not None else ""
+        if not resname and col_auth_comp is not None:
+            resname = _cif_optional(col_auth_comp[idx])
+        res_id = (chain_id, resseq, icode, label_asym_id, label_seq_id, resname, group)
+        chain_residues.setdefault(res_id, None)
+        if not is_ca:
+            continue
+        x_str = col_x[idx].strip()
+        y_str = col_y[idx].strip()
+        z_str = col_z[idx].strip()
+        try:
+            coord = np.asarray([float(x_str), float(y_str), float(z_str)], dtype=float)
+        except ValueError as exc:
+            raise ValueError(
+                f"{context} has invalid CA coordinate ({x_str!r}, {y_str!r}, {z_str!r}) "
+                f"in _atom_site row {idx + 1} for chain {chain_id!r}."
+            ) from exc
+        occ = 1.0
+        if col_occupancy is not None:
+            occ_str = _cif_optional(col_occupancy[idx])
+            if occ_str:
+                try:
+                    occ = float(occ_str)
+                except ValueError:
+                    occ = 1.0
+        prev = chain_residues.get(res_id)
+        if prev is None or occ > prev[0]:
+            chain_residues[res_id] = (occ, coord)
+
+    result: dict[str, np.ndarray] = {}
+    for chain_id, res_map in residues_by_chain.items():
+        ca_coords = [entry[1] for entry in res_map.values() if entry is not None]
+        result[chain_id] = (
+            np.vstack(ca_coords) if ca_coords else np.empty((0, 3), dtype=float)
+        )
+    return result
+
+
+def _parse_raw_pdb_model0_ca_by_chain(
+    resolved_path: pathlib.Path,
+    *,
+    compressed: bool,
+    context: str,
+) -> dict[str, np.ndarray]:
+    residues_by_chain: dict[
+        str,
+        dict[tuple[int, str, int, str, str, str], tuple[float, np.ndarray] | None],
+    ] = {}
+    opener = gzip.open if compressed else open
+    model_count = 0
+    segment_id = 0
+    with opener(resolved_path, "rt", encoding="utf-8") as handle:
+        for line_no, line in enumerate(handle, start=1):
+            record = line[:6].strip()
+            if record == "MODEL":
+                model_count += 1
+                if model_count > 1:
+                    break
+                continue
+            if record == "ENDMDL":
+                break
+            if record == "TER":
+                segment_id += 1
+                continue
+            if record not in {"ATOM", "HETATM"}:
+                continue
+            chain_id = line[21:22].strip()
+            chain_residues = residues_by_chain.setdefault(chain_id, {})
+            is_ca = line[12:16].strip() == "CA"
+            if is_ca and len(line) < 54:
+                raise ValueError(
+                    f"{context} has truncated PDB {record} CA record on line {line_no}."
+                )
+            if len(line) < 26:
+                continue
+            resseq_str = line[22:26].strip()
+            try:
+                resseq = int(resseq_str)
+            except ValueError as exc:
+                if is_ca:
+                    raise ValueError(
+                        f"{context} has invalid CA residue sequence number {resseq_str!r} "
+                        f"on PDB line {line_no} for chain {chain_id!r}."
+                    ) from exc
+                continue
+            icode = _normalize_icode(line[26:27])
+            resname = line[17:20].strip()
+            res_id = (segment_id, chain_id, resseq, icode, resname, record)
+            chain_residues.setdefault(res_id, None)
+            if not is_ca:
+                continue
+            x_str = line[30:38].strip()
+            y_str = line[38:46].strip()
+            z_str = line[46:54].strip()
+            try:
+                coord = np.asarray([float(x_str), float(y_str), float(z_str)], dtype=float)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{context} has invalid CA coordinate ({x_str!r}, {y_str!r}, {z_str!r}) "
+                    f"on PDB line {line_no} for chain {chain_id!r}."
+                ) from exc
+            occ = 1.0
+            occ_str = line[54:60].strip()
+            if occ_str:
+                try:
+                    occ = float(occ_str)
+                except ValueError:
+                    occ = 1.0
+            prev = chain_residues.get(res_id)
+            if prev is None or occ > prev[0]:
+                chain_residues[res_id] = (occ, coord)
+
+    result: dict[str, np.ndarray] = {}
+    for chain_id, res_map in residues_by_chain.items():
+        ca_coords = [entry[1] for entry in res_map.values() if entry is not None]
+        result[chain_id] = (
+            np.vstack(ca_coords) if ca_coords else np.empty((0, 3), dtype=float)
+        )
+    return result
+
+
+def _ca_coordinates_by_chain_from_structure_file(
+    path,
+    *,
+    context: str,
+) -> Mapping[str, np.ndarray]:
+    format_name, compressed = _structure_format_from_path(path)
+
+    def _loader(resolved_path: pathlib.Path) -> dict[str, np.ndarray]:
+        if format_name == "cif":
+            return _parse_raw_mmcif_model0_ca_by_chain(
+                resolved_path,
+                compressed=compressed,
+                context=context,
+            )
+        return _parse_raw_pdb_model0_ca_by_chain(
+            resolved_path,
+            compressed=compressed,
+            context=context,
+        )
+
+    return _cache_get_or_compute(
+        path,
+        "raw_model0_ca_by_chain",
+        _loader,
+        extra_key=(format_name, compressed),
+        freeze=True,
+    )
+
+
+def _ca_coordinates_from_chain_map(
+    ca_by_chain: Mapping[str, np.ndarray],
+    selector: str,
+    *,
+    context: str,
+) -> np.ndarray:
+    chain_id = _resolve_chain_selector_id(ca_by_chain.keys(), selector, context=context)
+    return ca_by_chain[chain_id]
+
+
+def _named_heavy_atom_coordinates_from_structure_file(
+    path,
+    *,
+    chain_ids: Iterable[str] | None,
+    context: str,
+) -> Mapping[tuple[str, int, str], Mapping[str, np.ndarray]]:
+    format_name, compressed = _structure_format_from_path(path)
+    allowed_chains = (
+        None if chain_ids is None else {str(chain_id).strip() for chain_id in chain_ids}
+    )
+    allowed_key = None if allowed_chains is None else tuple(sorted(allowed_chains))
+
+    def _loader(resolved_path: pathlib.Path):
+        if format_name == "cif":
+            return _parse_raw_mmcif_ligand_heavy_atoms(
+                resolved_path,
+                compressed=compressed,
+                allowed_chains=allowed_chains,
+                context=context,
+            )
+        return _parse_raw_pdb_ligand_heavy_atoms(
+            resolved_path,
+            compressed=compressed,
+            allowed_chains=allowed_chains,
+            context=context,
+        )
+
+    return _cache_get_or_compute(
+        path,
+        "raw_named_ligand_heavy_atoms",
+        _loader,
+        extra_key=(format_name, compressed, allowed_key),
+        freeze=True,
+    )
+
+
+def _all_named_heavy_atom_coordinates_from_structure_file(
+    path,
+) -> Mapping[tuple[str, int, str], Mapping[str, np.ndarray]]:
+    return _named_heavy_atom_coordinates_from_structure_file(
+        path,
+        chain_ids=None,
+        context=f"ligand_aligned_reference_pose_distance reference ligand {path}",
+    )
+
+
+def _named_heavy_atom_coordinates_for_pose_chains(
+    pose,
+    chain_ids: Iterable[str],
+    *,
+    oligo_name: str,
+    context: str,
+) -> dict[tuple[str, int, str], dict[str, np.ndarray]]:
+    allowed_chains = {str(chain_id).strip() for chain_id in chain_ids}
+    pdb_info = pose.pdb_info()
+    if pdb_info is None:
+        raise ValueError(f"{context} pose has no PDBInfo.")
+    residue_indices = [
+        idx
+        for idx in range(1, pose.total_residue() + 1)
+        if str(pdb_info.chain(idx)).strip() in allowed_chains
+    ]
+    if not residue_indices:
+        raise ValueError(
+            f"ligand_aligned_reference_pose_distance found no ligand residues for oligo {oligo_name!r}."
+        )
+
+    residues: dict[tuple[str, int, str], dict[str, np.ndarray]] = {}
+    for res_idx in residue_indices:
+        chain_id = str(pdb_info.chain(res_idx)).strip()
+        resseq = int(pdb_info.number(res_idx))
+        icode = _normalize_icode(pdb_info.icode(res_idx))
+        res_key = (chain_id, resseq, icode)
+
+        residue = pose.residue(res_idx)
+        residue_atoms: dict[str, np.ndarray] = {}
+        for atom_idx in range(1, residue.natoms() + 1):
+            atom_type = residue.atom_type(atom_idx)
+            if _is_hydrogen_element(str(atom_type.element())):
+                continue
+            is_virtual = getattr(atom_type, "is_virtual", None)
+            if callable(is_virtual) and is_virtual():
+                continue
+            atom_name = str(residue.atom_name(atom_idx)).strip()
+            if not atom_name:
+                raise ValueError(
+                    f"{context} encountered a heavy atom with an empty name "
+                    f"in ligand residue {_format_ligand_residue_key(res_key)}."
+                )
+            atom_xyz = residue.xyz(atom_idx)
+            coord = np.asarray(
+                [float(atom_xyz.x), float(atom_xyz.y), float(atom_xyz.z)],
+                dtype=float,
+            )
+            if not np.all(np.isfinite(coord)):
+                raise ValueError(
+                    f"{context} has non-finite coordinate for heavy atom {atom_name!r} "
+                    f"in ligand residue {_format_ligand_residue_key(res_key)}."
+                )
+            if atom_name in residue_atoms:
+                raise ValueError(
+                    f"{context} has duplicate heavy-atom name {atom_name!r} "
+                    f"in ligand residue {_format_ligand_residue_key(res_key)}."
+                )
+            residue_atoms[atom_name] = coord
+        if not residue_atoms:
+            continue
+        if res_key in residues:
+            raise ValueError(
+                f"{context} has duplicate ligand residue identity "
+                f"{_format_ligand_residue_key(res_key)}."
+            )
+        residues[res_key] = residue_atoms
+    if not residues:
+        raise ValueError(f"{context} has no heavy atom coordinates.")
+    return residues
+
+
 def _append_ordered_ca_pairs(
     *,
     reference_coords: np.ndarray,
@@ -1741,6 +2575,71 @@ def _append_ordered_ca_pairs(
         )
     target_reference.extend(reference_coords[:count])
     mobile_current.extend(current_coords[:count])
+
+
+def _protein_alignment_arrays_from_ca_maps(
+    *,
+    reference_ca_by_chain: Mapping[str, np.ndarray],
+    current_ca_by_chain: Mapping[str, np.ndarray],
+    chain_pairs: Sequence[tuple[str, str]],
+    min_ca_atoms: int,
+    allow_length_mismatch: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    reference_all = []
+    current_all = []
+    for reference_selector, current_selector in chain_pairs:
+        _append_ordered_ca_pairs(
+            reference_coords=_ca_coordinates_from_chain_map(
+                reference_ca_by_chain,
+                reference_selector,
+                context="ligand_aligned_reference_pose_distance reference",
+            ),
+            current_coords=_ca_coordinates_from_chain_map(
+                current_ca_by_chain,
+                current_selector,
+                context="ligand_aligned_reference_pose_distance current",
+            ),
+            reference_selector=reference_selector,
+            current_selector=current_selector,
+            target_reference=reference_all,
+            mobile_current=current_all,
+            min_ca_atoms=min_ca_atoms,
+            allow_length_mismatch=allow_length_mismatch,
+        )
+    return np.vstack(current_all), np.vstack(reference_all)
+
+
+def _protein_alignment_arrays_from_reference_ca_map_and_pose(
+    *,
+    reference_ca_by_chain: Mapping[str, np.ndarray],
+    current_pose,
+    oligo_name: str,
+    chain_pairs: Sequence[tuple[str, str]],
+    min_ca_atoms: int,
+    allow_length_mismatch: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    reference_all = []
+    current_all = []
+    for reference_selector, current_selector in chain_pairs:
+        _append_ordered_ca_pairs(
+            reference_coords=_ca_coordinates_from_chain_map(
+                reference_ca_by_chain,
+                reference_selector,
+                context="ligand_aligned_reference_pose_distance reference",
+            ),
+            current_coords=_ca_coordinates_from_pose_chain(
+                current_pose,
+                current_selector,
+                oligo_name=oligo_name,
+            ),
+            reference_selector=reference_selector,
+            current_selector=current_selector,
+            target_reference=reference_all,
+            mobile_current=current_all,
+            min_ca_atoms=min_ca_atoms,
+            allow_length_mismatch=allow_length_mismatch,
+        )
+    return np.vstack(current_all), np.vstack(reference_all)
 
 
 def _protein_alignment_arrays_from_structure_file(
@@ -1832,16 +2731,238 @@ def _aligned_ligand_centroid_distance(
     )
 
 
+def _format_ligand_atom_keys(
+    keys: Iterable[str | tuple[str, int, str, str]],
+    *,
+    limit: int = 8,
+) -> str:
+    sorted_keys = sorted(keys)
+    shown = []
+    for key in sorted_keys[:limit]:
+        if isinstance(key, str):
+            shown.append(key)
+        else:
+            chain_id, resseq, icode, atom_name = key
+            shown.append(f"{_format_ligand_residue_key((chain_id, resseq, icode))}:{atom_name}")
+    if len(sorted_keys) > limit:
+        shown.append(f"... (+{len(sorted_keys) - limit} more)")
+    return ", ".join(shown)
+
+
+def _validate_alignment_ca_coords(
+    mobile_ca_coords: np.ndarray,
+    reference_ca_coords: np.ndarray,
+    *,
+    context: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    mobile_ca = np.asarray(mobile_ca_coords, dtype=float)
+    reference_ca = np.asarray(reference_ca_coords, dtype=float)
+    if (
+        mobile_ca.ndim != 2
+        or mobile_ca.shape[1] != 3
+        or mobile_ca.shape != reference_ca.shape
+        or mobile_ca.shape[0] < 3
+    ):
+        raise ValueError(
+            f"{context} requires at least 3 matched 3D CA coordinates for alignment, "
+            f"got shapes {mobile_ca.shape} and {reference_ca.shape}."
+        )
+    if not np.all(np.isfinite(mobile_ca)):
+        raise ValueError(f"{context} current protein CA coordinates contain non-finite values.")
+    if not np.all(np.isfinite(reference_ca)):
+        raise ValueError(f"{context} reference protein CA coordinates contain non-finite values.")
+    for label, coords in (("current", mobile_ca), ("reference", reference_ca)):
+        centered = coords - coords.mean(axis=0)
+        singular_values = np.linalg.svd(centered, compute_uv=False)
+        second_sv = float(singular_values[1]) if singular_values.size >= 2 else 0.0
+        if second_sv <= _MIN_CA_RANK_SINGULAR_VALUE:
+            raise ValueError(
+                f"{context} {label} protein CA coordinates are degenerate or collinear "
+                f"(second singular value={second_sv:.3e}); "
+                "rigid alignment rotation is not uniquely defined."
+            )
+    return mobile_ca, reference_ca
+
+
+def _unique_kabsch_transform(
+    mobile: np.ndarray,
+    target: np.ndarray,
+    *,
+    context: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    mobile_centroid = mobile.mean(axis=0)
+    target_centroid = target.mean(axis=0)
+    mobile_centered = mobile - mobile_centroid
+    target_centered = target - target_centroid
+    covariance = mobile_centered.T @ target_centered
+    u, singular_values, vt = np.linalg.svd(covariance)
+    scale = max(1.0, float(singular_values[0]))
+    tol = _MIN_CA_RANK_SINGULAR_VALUE * scale
+    if float(singular_values[1]) <= tol:
+        raise ValueError(
+            f"{context} protein CA cross-covariance is degenerate "
+            f"(singular values={[float(v) for v in singular_values]}, tol={tol:.3e}); "
+            "rigid Kabsch alignment rotation is not uniquely defined."
+        )
+    det_sign = float(np.linalg.det(vt.T @ u.T))
+    if det_sign < 0.0 and float(singular_values[1] - singular_values[2]) <= tol:
+        raise ValueError(
+            f"{context} protein CA alignment has an ambiguous reflection-plane tie "
+            f"(det={det_sign:+.1f}, s1={float(singular_values[1]):.6g}, "
+            f"s2={float(singular_values[2]):.6g}, tol={tol:.3e}); "
+            "optimal proper Kabsch rotation is not uniquely defined."
+        )
+    correction = np.eye(3)
+    correction[2, 2] = 1.0 if det_sign >= 0.0 else -1.0
+    rotation = u @ correction @ vt
+    translation = target_centroid - mobile_centroid @ rotation
+    return rotation, translation
+
+
+def _aligned_ligand_atom_rmsd(
+    *,
+    current_ligand_atoms: Mapping[tuple[str, int, str], Mapping[str, np.ndarray]],
+    reference_ligand_atoms: Mapping[tuple[str, int, str], Mapping[str, np.ndarray]],
+    mobile_ca_coords: np.ndarray,
+    reference_ca_coords: np.ndarray,
+    context: str,
+) -> float:
+    if not reference_ligand_atoms or not current_ligand_atoms:
+        raise ValueError(f"{context} has no heavy atoms to compare for distance_mode='atom_rmsd'.")
+
+    if len(reference_ligand_atoms) == 1 and len(current_ligand_atoms) == 1:
+        ref_map: Mapping[Any, np.ndarray] = next(iter(reference_ligand_atoms.values()))
+        cur_map: Mapping[Any, np.ndarray] = next(iter(current_ligand_atoms.values()))
+    else:
+        ref_map = {
+            (chain_id, resseq, icode, atom_name): coord
+            for (chain_id, resseq, icode), atoms in reference_ligand_atoms.items()
+            for atom_name, coord in atoms.items()
+        }
+        cur_map = {
+            (chain_id, resseq, icode, atom_name): coord
+            for (chain_id, resseq, icode), atoms in current_ligand_atoms.items()
+            for atom_name, coord in atoms.items()
+        }
+
+    reference_keys = set(ref_map)
+    current_keys = set(cur_map)
+    if not reference_keys or not current_keys:
+        raise ValueError(f"{context} has no heavy atoms to compare for distance_mode='atom_rmsd'.")
+    missing = reference_keys - current_keys
+    extra = current_keys - reference_keys
+    if missing or extra:
+        details: list[str] = []
+        if missing:
+            details.append(
+                f"missing {len(missing)} reference heavy atom(s) ({_format_ligand_atom_keys(missing)})"
+            )
+        if extra:
+            details.append(
+                f"unexpected {len(extra)} current heavy atom(s) ({_format_ligand_atom_keys(extra)})"
+            )
+        raise ValueError(
+            f"{context} ligand heavy-atom mismatch for distance_mode='atom_rmsd': "
+            + "; ".join(details)
+            + "."
+        )
+    ordered_keys = sorted(reference_keys)
+    current_coords = np.vstack([cur_map[key] for key in ordered_keys])
+    reference_coords = np.vstack([ref_map[key] for key in ordered_keys])
+    if not np.all(np.isfinite(current_coords)):
+        raise ValueError(f"{context} current ligand heavy-atom coordinates contain non-finite values.")
+    if not np.all(np.isfinite(reference_coords)):
+        raise ValueError(f"{context} reference ligand heavy-atom coordinates contain non-finite values.")
+    mobile_ca, reference_ca = _validate_alignment_ca_coords(
+        mobile_ca_coords,
+        reference_ca_coords,
+        context=context,
+    )
+    rotation, translation = _unique_kabsch_transform(
+        mobile_ca,
+        reference_ca,
+        context=context,
+    )
+    aligned_ligand = current_coords @ rotation + translation
+    diffs = aligned_ligand - reference_coords
+    return float(np.sqrt(np.mean(np.sum(diffs * diffs, axis=1))))
+
+
 def _ligand_reference_pose_distance_from_structure_file(
     structure_path,
     *,
-    reference_model,
-    reference_ligand_coords: np.ndarray,
+    reference_model=None,
+    reference_ca_by_chain: Mapping[str, np.ndarray] | None = None,
+    reference_ligand_coords: np.ndarray | None = None,
+    reference_ligand_atoms: Mapping[tuple[str, int, str], Mapping[str, np.ndarray]] | None = None,
     chain_pairs: Sequence[tuple[str, str]],
     ligand_chain_ids: Iterable[str],
     min_ca_atoms: int,
     allow_length_mismatch: bool,
+    distance_mode: str = "centroid",
 ) -> float:
+    context = f"ligand_aligned_reference_pose_distance ligand in {structure_path}"
+    if distance_mode == "atom_rmsd":
+        if reference_ligand_atoms is None:
+            raise ValueError(
+                "ligand_aligned_reference_pose_distance requires reference_ligand_atoms "
+                "for distance_mode='atom_rmsd'."
+            )
+        current_ligand_atoms = _named_heavy_atom_coordinates_from_structure_file(
+            structure_path,
+            chain_ids=ligand_chain_ids,
+            context=context,
+        )
+        current_ca_by_chain = _ca_coordinates_by_chain_from_structure_file(
+            structure_path,
+            context=context,
+        )
+        if reference_ca_by_chain is not None:
+            mobile_ca, reference_ca = _protein_alignment_arrays_from_ca_maps(
+                reference_ca_by_chain=reference_ca_by_chain,
+                current_ca_by_chain=current_ca_by_chain,
+                chain_pairs=chain_pairs,
+                min_ca_atoms=min_ca_atoms,
+                allow_length_mismatch=allow_length_mismatch,
+            )
+        else:
+            if reference_model is None:
+                raise ValueError(
+                    "ligand_aligned_reference_pose_distance requires reference_ca_by_chain "
+                    "or reference_model for distance_mode='atom_rmsd'."
+                )
+            reference_all = []
+            current_all = []
+            for reference_selector, current_selector in chain_pairs:
+                _append_ordered_ca_pairs(
+                    reference_coords=_ca_coordinates_from_model_chain(
+                        reference_model, reference_selector
+                    ),
+                    current_coords=_ca_coordinates_from_chain_map(
+                        current_ca_by_chain,
+                        current_selector,
+                        context="ligand_aligned_reference_pose_distance current",
+                    ),
+                    reference_selector=reference_selector,
+                    current_selector=current_selector,
+                    target_reference=reference_all,
+                    mobile_current=current_all,
+                    min_ca_atoms=min_ca_atoms,
+                    allow_length_mismatch=allow_length_mismatch,
+                )
+            mobile_ca, reference_ca = np.vstack(current_all), np.vstack(reference_all)
+        return _aligned_ligand_atom_rmsd(
+            current_ligand_atoms=current_ligand_atoms,
+            reference_ligand_atoms=reference_ligand_atoms,
+            mobile_ca_coords=mobile_ca,
+            reference_ca_coords=reference_ca,
+            context=context,
+        )
+    if reference_ligand_coords is None:
+        raise ValueError(
+            "ligand_aligned_reference_pose_distance requires reference_ligand_coords "
+            "for distance_mode='centroid'."
+        )
     current_model = _structure_model_from_file(structure_path)
     mobile_ca, reference_ca = _protein_alignment_arrays_from_structure_file(
         reference_model=reference_model,
@@ -1852,7 +2973,7 @@ def _ligand_reference_pose_distance_from_structure_file(
     )
     current_ligand_coords = _require_nonempty_coords(
         _heavy_atom_coordinates_for_model_chains(current_model, ligand_chain_ids),
-        f"ligand_aligned_reference_pose_distance ligand in {structure_path}",
+        context,
     )
     return _aligned_ligand_centroid_distance(
         current_ligand_coords=current_ligand_coords,
@@ -1866,21 +2987,59 @@ def _ligand_reference_pose_distance_from_pose(
     pose,
     *,
     oligo_name: str,
-    reference_model,
-    reference_ligand_coords: np.ndarray,
+    reference_model=None,
+    reference_ca_by_chain: Mapping[str, np.ndarray] | None = None,
+    reference_ligand_coords: np.ndarray | None = None,
+    reference_ligand_atoms: Mapping[tuple[str, int, str], Mapping[str, np.ndarray]] | None = None,
     chain_pairs: Sequence[tuple[str, str]],
     ligand_chain_ids: Iterable[str],
     min_ca_atoms: int,
     allow_length_mismatch: bool,
+    distance_mode: str = "centroid",
 ) -> float:
-    mobile_ca, reference_ca = _protein_alignment_arrays_from_pose(
-        reference_model=reference_model,
-        current_pose=pose,
-        oligo_name=oligo_name,
-        chain_pairs=chain_pairs,
-        min_ca_atoms=min_ca_atoms,
-        allow_length_mismatch=allow_length_mismatch,
-    )
+    if reference_ca_by_chain is not None:
+        mobile_ca, reference_ca = _protein_alignment_arrays_from_reference_ca_map_and_pose(
+            reference_ca_by_chain=reference_ca_by_chain,
+            current_pose=pose,
+            oligo_name=oligo_name,
+            chain_pairs=chain_pairs,
+            min_ca_atoms=min_ca_atoms,
+            allow_length_mismatch=allow_length_mismatch,
+        )
+    else:
+        mobile_ca, reference_ca = _protein_alignment_arrays_from_pose(
+            reference_model=reference_model,
+            current_pose=pose,
+            oligo_name=oligo_name,
+            chain_pairs=chain_pairs,
+            min_ca_atoms=min_ca_atoms,
+            allow_length_mismatch=allow_length_mismatch,
+        )
+    context = f"ligand_aligned_reference_pose_distance ligand for oligo {oligo_name!r}"
+    if distance_mode == "atom_rmsd":
+        if reference_ligand_atoms is None:
+            raise ValueError(
+                "ligand_aligned_reference_pose_distance requires reference_ligand_atoms "
+                "for distance_mode='atom_rmsd'."
+            )
+        current_ligand_atoms = _named_heavy_atom_coordinates_for_pose_chains(
+            pose,
+            ligand_chain_ids,
+            oligo_name=oligo_name,
+            context=context,
+        )
+        return _aligned_ligand_atom_rmsd(
+            current_ligand_atoms=current_ligand_atoms,
+            reference_ligand_atoms=reference_ligand_atoms,
+            mobile_ca_coords=mobile_ca,
+            reference_ca_coords=reference_ca,
+            context=context,
+        )
+    if reference_ligand_coords is None:
+        raise ValueError(
+            "ligand_aligned_reference_pose_distance requires reference_ligand_coords "
+            "for distance_mode='centroid'."
+        )
     ligand_residue_indices = _residue_indices_for_chains(pose, ligand_chain_ids)
     if not ligand_residue_indices:
         raise ValueError(
@@ -1888,7 +3047,7 @@ def _ligand_reference_pose_distance_from_pose(
         )
     current_ligand_coords = _require_nonempty_coords(
         _heavy_atom_coordinates(pose, ligand_residue_indices),
-        f"ligand_aligned_reference_pose_distance ligand for oligo {oligo_name!r}",
+        context,
     )
     return _aligned_ligand_centroid_distance(
         current_ligand_coords=current_ligand_coords,
@@ -3785,10 +4944,12 @@ def ligand_protein_interface_cb_alpha_shape_occupancy(
         "ligand_targets",
         "min_ca_atoms",
         "allow_length_mismatch",
+        "distance_mode",
     ],
     description=(
-        "Centroid distance between the current ligand and a reference ligand pose "
-        "after aligning current protein chains to the reference structure"
+        "Distance in angstroms (centroid distance or matched heavy-atom RMSD) between the "
+        "current ligand and a reference ligand pose after Kabsch CA alignment of current "
+        "protein chains to the reference structure"
     ),
     supports_oligomer_specific=True,
 )
@@ -3801,15 +4962,50 @@ def ligand_aligned_reference_pose_distance(
     ligand_targets: str | Sequence[str] | None = None,
     min_ca_atoms: int = 20,
     allow_length_mismatch: bool = False,
+    distance_mode: str = "centroid",
 ):
+    """Measure aligned ligand deviation from a reference ligand pose in angstroms (A).
+
+    Current protein chains are superimposed onto the reference protein chains via a
+    rigid Kabsch CA alignment, and the resulting transform is applied to the current
+    ligand before comparing against ``reference_ligand_path``:
+
+    - ``distance_mode="centroid"`` (default): Euclidean distance (A) between current
+      and reference ligand heavy-atom centroids.
+    - ``distance_mode="atom_rmsd"``: name-matched, symmetry-uncorrected heavy-atom
+      RMSD (A), excluding hydrogen (``H``) and deuterium (``D``) (and virtual Rosetta
+      atoms on poses). Single-residue ligands pair unambiguously 1-to-1 by atom name
+      even across different standalone reference chain IDs; multi-residue or
+      multi-chain ligands pair deterministically by canonical
+      ``(chain_id, resseq, icode, atom_name)`` identity independent of traversal order.
+
+    Raises ``ValueError`` for invalid ``distance_mode``, missing/unexpected heavy
+    atoms or residue identities, duplicate residue identities or heavy-atom records,
+    ambiguous or conflicting multi-conformer altlocs, non-finite coordinates, or
+    degenerate/collinear protein CA alignment coordinates.
+    """
+    normalized_distance_mode = _normalize_ligand_reference_pose_distance_mode(distance_mode)
     chain_pairs = _alignment_chain_pairs(
         reference_structure_chain,
         current_structure_chain,
     )
-    reference_model = _structure_model_from_file(reference_structure_path)
-    reference_ligand_coords = _all_heavy_atom_coordinates_from_structure_file(
-        reference_ligand_path
-    )
+    reference_model = None
+    reference_ca_by_chain = None
+    reference_ligand_coords = None
+    reference_ligand_atoms = None
+    if normalized_distance_mode == "atom_rmsd":
+        reference_ca_by_chain = _ca_coordinates_by_chain_from_structure_file(
+            reference_structure_path,
+            context=f"ligand_aligned_reference_pose_distance reference {reference_structure_path}",
+        )
+        reference_ligand_atoms = _all_named_heavy_atom_coordinates_from_structure_file(
+            reference_ligand_path
+        )
+    else:
+        reference_model = _structure_model_from_file(reference_structure_path)
+        reference_ligand_coords = _all_heavy_atom_coordinates_from_structure_file(
+            reference_ligand_path
+        )
 
     scores = {}
     names = list(getattr(eval_result, "names", []) or [])
@@ -3837,11 +5033,14 @@ def ligand_aligned_reference_pose_distance(
             scores[oligo_name] = _ligand_reference_pose_distance_from_structure_file(
                 complex_paths[oligo_name],
                 reference_model=reference_model,
+                reference_ca_by_chain=reference_ca_by_chain,
                 reference_ligand_coords=reference_ligand_coords,
+                reference_ligand_atoms=reference_ligand_atoms,
                 chain_pairs=chain_pairs,
                 ligand_chain_ids=ligand_chain_ids,
                 min_ca_atoms=min_ca_atoms,
                 allow_length_mismatch=allow_length_mismatch,
+                distance_mode=normalized_distance_mode,
             )
             continue
 
@@ -3854,11 +5053,14 @@ def ligand_aligned_reference_pose_distance(
             pose_map[oligo_name],
             oligo_name=oligo_name,
             reference_model=reference_model,
+            reference_ca_by_chain=reference_ca_by_chain,
             reference_ligand_coords=reference_ligand_coords,
+            reference_ligand_atoms=reference_ligand_atoms,
             chain_pairs=chain_pairs,
             ligand_chain_ids=ligand_chain_ids,
             min_ca_atoms=min_ca_atoms,
             allow_length_mismatch=allow_length_mismatch,
+            distance_mode=normalized_distance_mode,
         )
     return scores
 
