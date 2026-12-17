@@ -22,6 +22,15 @@ _PROTOCOL = "astrolabe-rfd4-native-v2"
 _WORKER = Path(__file__).parent / "wrappers" / "rfd4_worker.py"
 _REPO = Path(__file__).resolve().parents[2]
 _AA = frozenset("ACDEFGHIKLMNPQRSTVWY")
+_LATENT_SAMPLING_MODES = frozenset({"vf_tsr", "vf", "sc"})
+_LATENT_SC_NOISE_MODES = frozenset({"vf_tsr", "sc"})
+_FLOAT32_MAX = 3.4028234663852886e38
+_LATENT_SAMPLING_PARAMS = (
+    ("latent_sampling_mode", "sampling_mode"),
+    ("latent_sc_scale_noise", "sc_scale_noise"),
+    ("latent_tsr_k", "tsr_k"),
+    ("latent_tsr_sigma", "tsr_sigma"),
+)
 
 
 def _json(value):
@@ -77,7 +86,8 @@ def validate_generation(generation=None):
         raise ValueError("generation must be a mapping")
     supplied = dict(generation or {})
     allowed = {"mode", "output_kind", "batch_size", "exclude_chains", "nsteps", "partial_t_backbone", "partial_t_latent",
-               "partial_trajectory_fraction_steps", "couple_partial_t", "recycle_strategy", "precision"}
+               "partial_trajectory_fraction_steps", "couple_partial_t", "recycle_strategy", "precision",
+               "latent_sampling_mode", "latent_sc_scale_noise", "latent_tsr_k", "latent_tsr_sigma"}
     unknown = set(supplied) - allowed
     if unknown:
         raise ValueError(f"Unknown RFD4 generation settings: {sorted(unknown)}")
@@ -129,7 +139,97 @@ def validate_generation(generation=None):
             raise ValueError(f"Invalid native partial diffusion value for {key}")
         if key.endswith("fraction_steps") and "nsteps" in values and round(value * values["nsteps"]) < 1:
             raise ValueError("Trajectory fraction must select at least one native interval")
+    if "latent_sampling_mode" in values:
+        sampling_mode = values["latent_sampling_mode"]
+        if not isinstance(sampling_mode, str) or sampling_mode not in _LATENT_SAMPLING_MODES:
+            raise ValueError("latent_sampling_mode must be vf_tsr, vf, or sc")
+        if sampling_mode != "vf_tsr" and ({"latent_tsr_k", "latent_tsr_sigma"} & values.keys()):
+            raise ValueError("latent_tsr_k and latent_tsr_sigma require latent_sampling_mode='vf_tsr'")
+        if sampling_mode not in _LATENT_SC_NOISE_MODES and "latent_sc_scale_noise" in values:
+            raise ValueError("latent_sc_scale_noise requires latent_sampling_mode in {'vf_tsr', 'sc'}")
+    for key, strict_positive in (("latent_sc_scale_noise", False), ("latent_tsr_k", True), ("latent_tsr_sigma", True)):
+        if key not in values:
+            continue
+        value = values[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{key} must be a finite number")
+        try:
+            numeric = float(value)
+        except OverflowError as error:
+            raise ValueError(f"{key} must be a finite number") from error
+        if not math.isfinite(numeric):
+            raise ValueError(f"{key} must be a finite number")
+        if (strict_positive and numeric <= 0.0) or (not strict_positive and numeric < 0.0):
+            raise ValueError(f"{key} must be {'> 0' if strict_positive else '>= 0'}")
+        if key == "latent_tsr_sigma" and not (numeric * numeric <= _FLOAT32_MAX):
+            raise ValueError("latent_tsr_sigma**2 must be finite in float32")
+        values[key] = 0.0 if numeric == 0.0 else numeric
     return values
+
+
+def _check_latent_sampling(identity, native_run):
+    generation = identity.get("generation", {})
+    requested = {target: generation[key] for key, target in _LATENT_SAMPLING_PARAMS if key in generation}
+    if not requested:
+        return
+    if not isinstance(native_run, Mapping):
+        raise ValueError("RFD4 native run provenance must be a mapping")
+    node = native_run.get("effective_config")
+    for field in ("generation", "model", "local_latents", "simulation_step_params"):
+        if not isinstance(node, Mapping) or field not in node:
+            raise ValueError("RFD4 effective_config is missing generation.model.local_latents.simulation_step_params")
+        node = node[field]
+    if not isinstance(node, Mapping):
+        raise ValueError("RFD4 effective_config generation.model.local_latents.simulation_step_params must be a mapping")
+    for target, expected in requested.items():
+        if target not in node:
+            raise ValueError(f"RFD4 effective_config is missing latent sampling parameter: {target}")
+        actual = node[target]
+        if target == "sampling_mode":
+            ok = isinstance(actual, str) and actual == expected
+        elif isinstance(actual, bool) or not isinstance(actual, (int, float)):
+            ok = False
+        else:
+            try:
+                actual_f = float(actual)
+            except OverflowError:
+                ok = False
+            else:
+                expected_f = float(expected)
+                if not math.isfinite(actual_f):
+                    ok = False
+                elif actual_f == 0.0 or expected_f == 0.0:
+                    ok = actual_f == expected_f
+                else:
+                    ok = math.isclose(actual_f, expected_f, rel_tol=1e-9, abs_tol=0.0)
+        if not ok:
+            raise ValueError(f"RFD4 effective_config latent sampling {target} mismatch: expected {expected!r}, got {actual!r}")
+    actual_mode = node.get("sampling_mode")
+    if ("tsr_k" in requested or "tsr_sigma" in requested) and actual_mode != "vf_tsr":
+        raise ValueError("RFD4 effective_config applied latent TSR parameters outside vf_tsr sampling_mode")
+    if "sc_scale_noise" in requested and (not isinstance(actual_mode, str) or actual_mode not in _LATENT_SC_NOISE_MODES):
+        raise ValueError("RFD4 effective_config requires vf_tsr or sc sampling_mode for latent_sc_scale_noise")
+
+
+def _check_native_run(record, identity, native_run, *, require_provenance=False):
+    if not isinstance(native_run, Mapping):
+        raise ValueError("RFD4 native run provenance must be a mapping")
+    config = native_run.get("effective_config")
+    if config is not None and not isinstance(config, Mapping):
+        raise ValueError("RFD4 native run effective_config must be a mapping")
+    expected_seed = record.get("native_batch", {}).get("seed", record["seed"])
+    if require_provenance or config:
+        if not config:
+            raise ValueError("RFD4 native run provenance is missing effective_config")
+        actual_seed = config.get("seed")
+        if (native_run.get("mode") != record["mode"]
+                or isinstance(actual_seed, bool)
+                or actual_seed != expected_seed):
+            raise ValueError("RFD4 native run provenance does not match request mode or seed")
+    elif "mode" in native_run and native_run.get("mode") != record["mode"]:
+        raise ValueError("RFD4 native run provenance does not match request mode")
+    _check_latent_sampling(identity, native_run)
+    _check_inverse_run(record, identity, native_run)
 
 
 def _check_inverse_run(record, identity, native_run):
@@ -350,7 +450,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                     or manifest_settings(manifest) != identity
                     or manifest["structure_status"] != self.structure_status):
                 raise ValueError("Cache scientific identity mismatch")
-            _check_inverse_run(record, identity, manifest["native_run"])
+            _check_native_run(record, identity, manifest["native_run"])
             expected = {record["source_file"], "request.json", "annotated_input.cif", "generated.cif"}
             if set(manifest["checksums"]) != expected:
                 raise ValueError("Incomplete cache artifact inventory")
@@ -455,7 +555,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
                 outputs = []
                 for i, (record, _) in enumerate(members):
                     child = staging / locations[i]
-                    _check_inverse_run(record, identity, result["provenance"])
+                    _check_native_run(record, identity, result["provenance"], require_provenance=True)
                     checksums = {name: _sha(child / name) for name in
                                  (record["source_file"], "request.json", "annotated_input.cif", "generated.cif")}
                     manifest = {"request_digest": digests[i], "request": record, "backend_config": identity,

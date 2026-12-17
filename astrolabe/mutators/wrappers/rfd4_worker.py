@@ -45,6 +45,32 @@ def _compose(settings, *, inputs="<ANNOTATED_INPUT>", out_dir="<REQUEST_OUTPUT>"
             if key in generation:
                 cfg.generation.args[key] = generation[key]
     OmegaConf.resolve(cfg)
+    latent_keys = (
+        ("latent_sampling_mode", "sampling_mode", str),
+        ("latent_sc_scale_noise", "sc_scale_noise", float),
+        ("latent_tsr_k", "tsr_k", float),
+        ("latent_tsr_sigma", "tsr_sigma", float),
+    )
+    if any(key in generation for key, _, _ in latent_keys):
+        model_cfg = cfg.generation.get("model")
+        local_latents = model_cfg.get("local_latents") if OmegaConf.is_dict(model_cfg) else None
+        latent_params = local_latents.get("simulation_step_params") if OmegaConf.is_dict(local_latents) else None
+        if not OmegaConf.is_dict(latent_params):
+            raise ValueError("Proteina config is missing generation.model.local_latents.simulation_step_params")
+        detached = OmegaConf.to_container(latent_params, resolve=True)
+        for key, target, cast in latent_keys:
+            if key in generation:
+                if target not in detached:
+                    raise ValueError(f"Proteina config is missing local_latents.simulation_step_params.{target}")
+                detached[target] = cast(generation[key])
+        with open_dict(local_latents):
+            local_latents["simulation_step_params"] = OmegaConf.create(detached)
+        resolved_sampling_mode = local_latents.simulation_step_params.get("sampling_mode")
+        if ("latent_tsr_k" in generation or "latent_tsr_sigma" in generation) and resolved_sampling_mode != "vf_tsr":
+            raise ValueError("Resolved Proteina config cannot apply latent TSR parameters outside vf_tsr sampling_mode")
+        if "latent_sc_scale_noise" in generation and (
+                not isinstance(resolved_sampling_mode, str) or resolved_sampling_mode not in {"vf_tsr", "sc"}):
+            raise ValueError("Resolved Proteina config requires vf_tsr or sc sampling_mode for latent_sc_scale_noise")
     args = cfg.generation.args
     inverse = generation.get("mode") == "inverse_folding"
     if (bool(args.get("inverse_folding")) != inverse
@@ -996,6 +1022,7 @@ def _register_resident_strategy():
 
 
 def _load(settings):
+    _compose(settings)
     from omegaconf import OmegaConf
     from rfproteina.proteina import Proteina
     from rfproteina.generate import run_generation

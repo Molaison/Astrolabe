@@ -849,3 +849,819 @@ def test_rfd4_worker_parses_and_validates_af3_covalent_mmcif(tmp_path, monkeypat
             bad_arr = worker._raw_structure(bad, ligand_codes={"ZBV"}, inverse=True, topology=link)
             worker._inventory(bad_arr, specs, link)
 
+
+def test_validate_generation_latent_sampling_accepts_valid_combinations():
+    import math
+    from astrolabe.mutators.rfd4_backend import validate_generation
+
+    full = validate_generation({
+        "mode": "inverse_folding",
+        "output_kind": "sequence_only",
+        "latent_sampling_mode": "vf_tsr",
+        "latent_sc_scale_noise": 1.25,
+        "latent_tsr_k": 1.5,
+        "latent_tsr_sigma": 6.0,
+    })
+    assert full == {
+        "mode": "inverse_folding",
+        "output_kind": "sequence_only",
+        "latent_sampling_mode": "vf_tsr",
+        "latent_sc_scale_noise": 1.25,
+        "latent_tsr_k": 1.5,
+        "latent_tsr_sigma": 6.0,
+    }
+
+    tsr_only = validate_generation({
+        "mode": "inverse_folding",
+        "latent_tsr_k": 2,
+        "latent_tsr_sigma": 8,
+    })
+    assert tsr_only == {"mode": "inverse_folding", "latent_tsr_k": 2.0, "latent_tsr_sigma": 8.0}
+    assert isinstance(tsr_only["latent_tsr_k"], float)
+    assert isinstance(tsr_only["latent_tsr_sigma"], float)
+    assert "latent_sampling_mode" not in tsr_only
+
+    vf_only = validate_generation({
+        "mode": "inverse_folding",
+        "latent_sampling_mode": "vf",
+    })
+    assert vf_only == {"mode": "inverse_folding", "latent_sampling_mode": "vf"}
+
+    sc_zero = validate_generation({
+        "mode": "inverse_folding",
+        "latent_sampling_mode": "sc",
+        "latent_sc_scale_noise": -0.0,
+    })
+    assert sc_zero == {"mode": "inverse_folding", "latent_sampling_mode": "sc", "latent_sc_scale_noise": 0.0}
+    assert math.copysign(1.0, sc_zero["latent_sc_scale_noise"]) == 1.0
+
+    sc_mode = validate_generation({
+        "mode": "inverse_folding",
+        "latent_sampling_mode": "sc",
+        "latent_sc_scale_noise": 1,
+    })
+    assert sc_mode == {"mode": "inverse_folding", "latent_sampling_mode": "sc", "latent_sc_scale_noise": 1.0}
+
+    inpaint = validate_generation({"mode": "inpaint", "latent_tsr_k": 1.5, "latent_sc_scale_noise": 0})
+    assert inpaint == {"mode": "inpaint", "latent_tsr_k": 1.5, "latent_sc_scale_noise": 0.0}
+
+    partial = validate_generation({
+        "mode": "partial",
+        "partial_t_latent": 0.5,
+        "couple_partial_t": True,
+        "latent_sampling_mode": "vf_tsr",
+        "latent_tsr_k": 1.2,
+        "latent_tsr_sigma": 4.0,
+    })
+    assert partial["latent_tsr_k"] == 1.2 and partial["latent_tsr_sigma"] == 4.0
+
+
+@pytest.mark.parametrize("bad_generation", [
+    {"mode": "inverse_folding", "latent_sampling_mode": None},
+    {"mode": "inverse_folding", "latent_sampling_mode": True},
+    {"mode": "inverse_folding", "latent_sampling_mode": 1},
+    {"mode": "inverse_folding", "latent_sampling_mode": ""},
+    {"mode": "inverse_folding", "latent_sampling_mode": "VF_TSR"},
+    {"mode": "inverse_folding", "latent_sampling_mode": "ode"},
+    {"mode": "inverse_folding", "latent_sampling_mode": ["vf"]},
+    {"mode": "inverse_folding", "latent_sc_scale_noise": True},
+    {"mode": "inverse_folding", "latent_sc_scale_noise": False},
+    {"mode": "inverse_folding", "latent_sc_scale_noise": None},
+    {"mode": "inverse_folding", "latent_sc_scale_noise": "1.0"},
+    {"mode": "inverse_folding", "latent_sc_scale_noise": -0.001},
+    {"mode": "inverse_folding", "latent_sc_scale_noise": float("nan")},
+    {"mode": "inverse_folding", "latent_sc_scale_noise": float("inf")},
+    {"mode": "inverse_folding", "latent_sc_scale_noise": float("-inf")},
+    {"mode": "inverse_folding", "latent_tsr_k": True},
+    {"mode": "inverse_folding", "latent_tsr_k": False},
+    {"mode": "inverse_folding", "latent_tsr_k": None},
+    {"mode": "inverse_folding", "latent_tsr_k": "1.5"},
+    {"mode": "inverse_folding", "latent_tsr_k": 0},
+    {"mode": "inverse_folding", "latent_tsr_k": 0.0},
+    {"mode": "inverse_folding", "latent_tsr_k": -1.0},
+    {"mode": "inverse_folding", "latent_tsr_k": float("nan")},
+    {"mode": "inverse_folding", "latent_tsr_k": float("inf")},
+    {"mode": "inverse_folding", "latent_tsr_k": float("-inf")},
+    {"mode": "inverse_folding", "latent_tsr_sigma": True},
+    {"mode": "inverse_folding", "latent_tsr_sigma": False},
+    {"mode": "inverse_folding", "latent_tsr_sigma": None},
+    {"mode": "inverse_folding", "latent_tsr_sigma": "6.0"},
+    {"mode": "inverse_folding", "latent_tsr_sigma": 0},
+    {"mode": "inverse_folding", "latent_tsr_sigma": 0.0},
+    {"mode": "inverse_folding", "latent_tsr_sigma": -2.0},
+    {"mode": "inverse_folding", "latent_tsr_sigma": float("nan")},
+    {"mode": "inverse_folding", "latent_tsr_sigma": float("inf")},
+    {"mode": "inverse_folding", "latent_tsr_sigma": float("-inf")},
+    {"mode": "inverse_folding", "latent_tsr_sigma": 1.85e19},
+    {"mode": "inverse_folding", "latent_tsr_sigma": 1e20},
+    {"mode": "inverse_folding", "latent_tsr_sigma": 1e200},
+    {"mode": "inverse_folding", "latent_tsr_sigma": 1e155},
+    {"mode": "inverse_folding", "latent_tsr_sigma": 10**400},
+    {"mode": "inverse_folding", "latent_sampling_mode": "vf", "latent_sc_scale_noise": 0.0},
+    {"mode": "inverse_folding", "latent_sampling_mode": "vf", "latent_sc_scale_noise": 0.5},
+    {"mode": "inverse_folding", "latent_sampling_mode": "vf", "latent_tsr_k": 1.5},
+    {"mode": "inverse_folding", "latent_sampling_mode": "vf", "latent_tsr_sigma": 6.0},
+    {"mode": "inverse_folding", "latent_sampling_mode": "sc", "latent_tsr_k": 1.5},
+    {"mode": "inverse_folding", "latent_sampling_mode": "sc", "latent_tsr_sigma": 6.0},
+])
+def test_validate_generation_latent_sampling_rejects_invalid_values(bad_generation):
+    from astrolabe.mutators.rfd4_backend import validate_generation
+
+    with pytest.raises(ValueError):
+        validate_generation(bad_generation)
+
+
+def test_validate_generation_omitting_latent_sampling_preserves_output_and_digest():
+    from astrolabe.mutators.rfd4_backend import record_digest, validate_generation
+
+    assert validate_generation(None) == {"mode": "inpaint"}
+
+    baseline = {
+        "mode": "inverse_folding",
+        "output_kind": "sequence_only",
+        "nsteps": 60,
+        "recycle_strategy": "thinking_medium",
+        "precision": "bf16-mixed",
+    }
+    validated = validate_generation(baseline)
+    assert validated == baseline
+    assert set(validated) == set(baseline)
+
+    request_record = {"mode": "inverse_folding", "seed": 7}
+    baseline_identity = {"protocol": "astrolabe-rfd4-native-v2", "generation": baseline}
+    validated_identity = {"protocol": "astrolabe-rfd4-native-v2", "generation": validated}
+    baseline_digest = record_digest({"request": request_record, "backend_config": baseline_identity})
+    assert record_digest({"request": request_record, "backend_config": validated_identity}) == baseline_digest
+
+    with_tsr_int = validate_generation({**baseline, "latent_tsr_k": 2})
+    with_tsr_float = validate_generation({**baseline, "latent_tsr_k": 2.0})
+    digest_int = record_digest({"request": request_record, "backend_config": {**baseline_identity, "generation": with_tsr_int}})
+    digest_float = record_digest({"request": request_record, "backend_config": {**baseline_identity, "generation": with_tsr_float}})
+    assert digest_int == digest_float
+    assert digest_int != baseline_digest
+
+
+def test_rfd4_provenance_attestation_validates_latent_sampling(tmp_path):
+    from astrolabe.mutators.rfd4_backend import RFD4Backend, _check_native_run, record_digest, validate_generation
+
+    def _effective_config(*, mode="inverse_folding", seed=11, model_dir="/models/rfd4", latent_params=None, extra_args=None):
+        params = {
+            "sampling_mode": "vf_tsr",
+            "sc_scale_noise": 1.0,
+            "t_lim_ode": 0.95,
+            "t_lim_ode_below": 0.02,
+            "center_every_step": False,
+            "tsr_k": 4.0,
+            "tsr_sigma": 12.0,
+        }
+        if latent_params is not None:
+            params.update(latent_params)
+        args = {
+            "inverse_folding": mode == "inverse_folding",
+            "inverse_folding_method": "resampled_forward_marginal",
+            "couple_partial_t": False,
+            "partial_t_backbone": None,
+            "partial_t_latent": None,
+            "partial_trajectory_fraction_steps": None,
+        }
+        if extra_args is not None:
+            args.update(extra_args)
+        return {
+            "seed": seed,
+            "hf_ckpt_path": model_dir,
+            "generation": {
+                "args": args,
+                "model": {"local_latents": {"simulation_step_params": params}},
+            },
+        }
+
+    # Matching inverse_folding, partial, and inpaint runs pass attestation.
+    for mode, extra, extra_args in (
+        ("inverse_folding", {"output_kind": "sequence_only"}, {}),
+        ("partial", {"partial_t_latent": 0.5, "couple_partial_t": True}, {"partial_t_latent": 0.5, "couple_partial_t": True}),
+        ("inpaint", {}, {}),
+    ):
+        gen = validate_generation({
+            "mode": mode,
+            **extra,
+            "latent_sampling_mode": "vf_tsr",
+            "latent_sc_scale_noise": 1.25,
+            "latent_tsr_k": 1.5,
+            "latent_tsr_sigma": 6.0,
+        })
+        identity = {"model": {"directory": "/models/rfd4"}, "model_dir": "/models/rfd4", "generation": gen}
+        record = {"mode": mode, "output_kind": extra.get("output_kind", "structure"), "seed": 11, "model_assets": identity["model"]}
+        native_run = {
+            "mode": mode,
+            "structure_status": "sequence_evidence_only" if extra.get("output_kind") == "sequence_only" else "generated_unrefolded",
+            "effective_config": _effective_config(
+                mode=mode,
+                seed=11,
+                latent_params={"sampling_mode": "vf_tsr", "sc_scale_noise": 1.25, "tsr_k": 1.5, "tsr_sigma": 6.0},
+                extra_args=extra_args,
+            ),
+        }
+        _check_native_run(record, identity, native_run)
+
+    # Legacy runs without any latent sampling keys remain accepted under require_provenance=False,
+    # while live runs (require_provenance=True) reject empty or missing effective_config.
+    legacy_identity = {"model": {"directory": "/models/rfd4"}, "model_dir": "/models/rfd4", "generation": {"mode": "inpaint"}}
+    _check_native_run({"mode": "inpaint", "seed": 11}, legacy_identity, {})
+    _check_native_run({"mode": "inpaint", "seed": 11}, legacy_identity, {"mode": "inpaint", "effective_config": {}})
+    _check_native_run({"mode": "inpaint", "seed": 11}, legacy_identity, {"mode": "inpaint", "effective_config": {"seed": 11}})
+    _check_native_run({"mode": "inpaint", "seed": 11}, legacy_identity, {"mode": "inpaint", "effective_config": {"seed": 11}}, require_provenance=True)
+    for empty_run in ({}, {"mode": "inpaint"}, {"mode": "inpaint", "effective_config": {}}, {"mode": "inpaint", "effective_config": None}):
+        with pytest.raises(ValueError, match="missing effective_config"):
+            _check_native_run({"mode": "inpaint", "seed": 11}, legacy_identity, empty_run, require_provenance=True)
+
+    # Mismatched mode or seed is rejected for partial and inpaint runs whenever effective_config is present.
+    for mode, other_mode, extra, extra_args in (
+        ("partial", "inpaint", {"partial_t_latent": 0.5, "couple_partial_t": True}, {"partial_t_latent": 0.5, "couple_partial_t": True}),
+        ("inpaint", "partial", {}, {}),
+    ):
+        gen = validate_generation({"mode": mode, **extra})
+        identity = {"model": {"directory": "/models/rfd4"}, "model_dir": "/models/rfd4", "generation": gen}
+        record = {"mode": mode, "output_kind": "structure", "seed": 11, "model_assets": identity["model"]}
+        with pytest.raises(ValueError, match="mode or seed"):
+            _check_native_run(
+                record,
+                identity,
+                {"mode": other_mode, "effective_config": _effective_config(mode=mode, seed=11, extra_args=extra_args)},
+            )
+        with pytest.raises(ValueError, match="mode or seed"):
+            _check_native_run(
+                record,
+                identity,
+                {"mode": mode, "effective_config": _effective_config(mode=mode, seed=99, extra_args=extra_args)},
+            )
+        with pytest.raises(ValueError, match="mode or seed"):
+            _check_native_run(
+                {**record, "seed": 1},
+                identity,
+                {"mode": mode, "effective_config": _effective_config(mode=mode, seed=True, extra_args=extra_args)},
+            )
+        with pytest.raises(ValueError, match="mode"):
+            _check_native_run(record, identity, {"mode": other_mode, "effective_config": {}})
+
+    # Mismatches on any requested parameter or missing structure raise ValueError across all modes.
+    for mode, extra in (
+        ("inverse_folding", {"output_kind": "sequence_only"}),
+        ("inpaint", {}),
+    ):
+        gen = validate_generation({
+            "mode": mode,
+            **extra,
+            "latent_sampling_mode": "vf_tsr",
+            "latent_sc_scale_noise": 1.25,
+            "latent_tsr_k": 1.5,
+            "latent_tsr_sigma": 6.0,
+        })
+        identity = {"model": {"directory": "/models/rfd4"}, "model_dir": "/models/rfd4", "generation": gen}
+        record = {"mode": mode, "output_kind": extra.get("output_kind", "structure"), "seed": 11, "model_assets": identity["model"]}
+        base_status = "sequence_evidence_only" if extra.get("output_kind") == "sequence_only" else "generated_unrefolded"
+
+        for bad_params in (
+            {"sampling_mode": "vf", "sc_scale_noise": 1.25, "tsr_k": 1.5, "tsr_sigma": 6.0},
+            {"sampling_mode": "vf_tsr", "sc_scale_noise": 1.0, "tsr_k": 1.5, "tsr_sigma": 6.0},
+            {"sampling_mode": "vf_tsr", "sc_scale_noise": True, "tsr_k": 1.5, "tsr_sigma": 6.0},
+            {"sampling_mode": "vf_tsr", "sc_scale_noise": 1.25, "tsr_k": 4.0, "tsr_sigma": 6.0},
+            {"sampling_mode": "vf_tsr", "sc_scale_noise": 1.25, "tsr_k": 1.5, "tsr_sigma": 12.0},
+            {"sampling_mode": "vf_tsr", "sc_scale_noise": 1.25, "tsr_k": float("nan"), "tsr_sigma": 6.0},
+            {"sampling_mode": "vf_tsr", "sc_scale_noise": 1.25, "tsr_k": float("inf"), "tsr_sigma": 6.0},
+        ):
+            bad_run = {
+                "mode": mode,
+                "structure_status": base_status,
+                "effective_config": _effective_config(mode=mode, seed=11, latent_params=bad_params),
+            }
+            with pytest.raises(ValueError):
+                _check_native_run(record, identity, bad_run)
+
+        for bad_effective in (
+            {},
+            {"seed": 11, "generation": {}},
+            {"seed": 11, "generation": {"model": {"local_latents": {}}}},
+            {"seed": 11, "generation": {"model": {"local_latents": {"simulation_step_params": None}}}},
+            {"seed": 11, "generation": {"model": {"local_latents": {"simulation_step_params": {"sampling_mode": "vf_tsr"}}}}},
+        ):
+            with pytest.raises(ValueError):
+                _check_native_run(record, identity, {"mode": mode, "structure_status": base_status, "effective_config": bad_effective})
+
+    # Strict numeric tolerance: zero only matches zero (abs_tol=0.0) and bools are rejected.
+    tiny_k_gen = validate_generation({"mode": "inpaint", "latent_tsr_k": 1e-13})
+    tiny_k_identity = {"model": {"directory": "/models/rfd4"}, "model_dir": "/models/rfd4", "generation": tiny_k_gen}
+    _check_native_run(
+        {"mode": "inpaint", "seed": 11},
+        tiny_k_identity,
+        {"mode": "inpaint", "effective_config": _effective_config(mode="inpaint", seed=11, latent_params={"tsr_k": 1e-13})},
+    )
+    for bad_k in (0, 0.0, 2e-13):
+        with pytest.raises(ValueError, match="tsr_k mismatch"):
+            _check_native_run(
+                {"mode": "inpaint", "seed": 11},
+                tiny_k_identity,
+                {"mode": "inpaint", "effective_config": _effective_config(mode="inpaint", seed=11, latent_params={"tsr_k": bad_k})},
+            )
+
+    zero_noise_gen = validate_generation({"mode": "inpaint", "latent_sc_scale_noise": 0.0})
+    zero_noise_identity = {"model": {"directory": "/models/rfd4"}, "model_dir": "/models/rfd4", "generation": zero_noise_gen}
+    _check_native_run(
+        {"mode": "inpaint", "seed": 11},
+        zero_noise_identity,
+        {"mode": "inpaint", "effective_config": _effective_config(mode="inpaint", seed=11, latent_params={"sc_scale_noise": 0.0})},
+    )
+    for bad_noise in (5e-13, False):
+        with pytest.raises(ValueError, match="sc_scale_noise mismatch"):
+            _check_native_run(
+                {"mode": "inpaint", "seed": 11},
+                zero_noise_identity,
+                {"mode": "inpaint", "effective_config": _effective_config(mode="inpaint", seed=11, latent_params={"sc_scale_noise": bad_noise})},
+            )
+
+    # If latent_tsr_k or latent_sc_scale_noise is requested with latent_sampling_mode omitted,
+    # effective_config must still use a compatible sampling_mode.
+    tsr_only_gen = validate_generation({"mode": "inpaint", "latent_tsr_k": 1.5})
+    tsr_only_identity = {"model": {"directory": "/models/rfd4"}, "model_dir": "/models/rfd4", "generation": tsr_only_gen}
+    with pytest.raises(ValueError):
+        _check_native_run(
+            {"mode": "inpaint", "seed": 11},
+            tsr_only_identity,
+            {"mode": "inpaint", "effective_config": _effective_config(mode="inpaint", seed=11, latent_params={"sampling_mode": "vf", "tsr_k": 1.5})},
+        )
+    noise_only_gen = validate_generation({"mode": "inpaint", "latent_sc_scale_noise": 0.5})
+    noise_only_identity = {"model": {"directory": "/models/rfd4"}, "model_dir": "/models/rfd4", "generation": noise_only_gen}
+    for ok_mode in ("vf_tsr", "sc"):
+        _check_native_run(
+            {"mode": "inpaint", "seed": 11},
+            noise_only_identity,
+            {"mode": "inpaint", "effective_config": _effective_config(mode="inpaint", seed=11, latent_params={"sampling_mode": ok_mode, "sc_scale_noise": 0.5})},
+        )
+    for bad_mode in ("vf", None, "ode", 1):
+        with pytest.raises(ValueError, match="vf_tsr or sc sampling_mode"):
+            _check_native_run(
+                {"mode": "inpaint", "seed": 11},
+                noise_only_identity,
+                {"mode": "inpaint", "effective_config": _effective_config(mode="inpaint", seed=11, latent_params={"sampling_mode": bad_mode, "sc_scale_noise": 0.5})},
+            )
+    missing_mode_cfg = _effective_config(mode="inpaint", seed=11, latent_params={"sc_scale_noise": 0.5})
+    missing_mode_cfg["generation"]["model"]["local_latents"]["simulation_step_params"].pop("sampling_mode")
+    with pytest.raises(ValueError, match="vf_tsr or sc sampling_mode"):
+        _check_native_run(
+            {"mode": "inpaint", "seed": 11},
+            noise_only_identity,
+            {"mode": "inpaint", "effective_config": missing_mode_cfg},
+        )
+
+    # Cache readback (_read) rejects a manifest with mismatched latent sampling effective_config.
+    source_dir = tmp_path / "rfd4_src"
+    (source_dir / "src/rfproteina").mkdir(parents=True)
+    (source_dir / "configs").mkdir(parents=True)
+    (source_dir / "src/rfproteina/generate.py").write_text("")
+    (source_dir / "configs/inference.yaml").write_text("")
+    model_dir = tmp_path / "rfd4_model"
+    model_dir.mkdir()
+    (model_dir / "model.safetensors").write_bytes(b"")
+    (model_dir / "config.json").write_text("{}")
+    python_bin = tmp_path / "python"
+    python_bin.write_text("")
+    backend = RFD4Backend(
+        python_bin=python_bin,
+        source_dir=source_dir,
+        model_dir=model_dir,
+        cache_dir=tmp_path / "cache",
+        generation={"mode": "inpaint", "latent_tsr_k": 1.5, "latent_tsr_sigma": 6.0},
+    )
+    identity = backend.execution_settings()
+    record = {"mode": "inpaint", "seed": 11, "source_file": "source.cif", "source_sha256": "deadbeef"}
+    digest = record_digest({"request": record, "backend_config": identity})
+    entry = tmp_path / "cache" / digest
+    entry.mkdir(parents=True)
+    (entry / "manifest.json").write_text(json.dumps({
+        "request_digest": digest,
+        "request": record,
+        "backend_config": identity,
+        "structure_status": backend.structure_status,
+        "native_run": {
+            "mode": "inpaint",
+            "effective_config": _effective_config(mode="inpaint", seed=11, latent_params={"tsr_k": 4.0, "tsr_sigma": 6.0}),
+        },
+        "checksums": {},
+        "validation": {},
+    }))
+    with pytest.raises(RuntimeError, match="tsr_k mismatch"):
+        backend._read(entry, record, identity, digest, cache_hit=True)
+
+    # Live worker execution via generate_sibling() enforces require_provenance=True even without latent keys.
+    live_backend = RFD4Backend(
+        python_bin=python_bin,
+        source_dir=source_dir,
+        model_dir=model_dir,
+        cache_dir=tmp_path / "live_cache",
+        generation={"mode": "inpaint"},
+    )
+    source_cif = tmp_path / "live_source.cif"
+    source_cif.write_text("data_test\n#\n")
+    live_request = GenerationRequest(
+        assembly="AB",
+        structure_path=str(source_cif),
+        chains=(ChainSpec("A", "A", "AC"), ChainSpec("B", "B", "GG")),
+        plan=ConditionPlan(
+            released=(ResidueRef("A", 1),),
+            fixed_coordinates=(ResidueRef("B", 1), ResidueRef("B", 2)),
+            excluded_amino_acids=(),
+        ),
+        seed=5,
+        mode="inpaint",
+    )
+
+    class _EmptyProvenanceClient:
+        def request(self, payload):
+            root = Path(payload["root"])
+            (root / "annotated_input.cif").write_bytes(source_cif.read_bytes())
+            (root / "generated.cif").write_bytes(source_cif.read_bytes())
+            return {"member_validations": [{"sequences": [["A", "AC"], ["B", "GG"]]}], "provenance": {}}
+
+    live_backend._client = _EmptyProvenanceClient()
+    live_backend._client_identity = record_digest(live_backend.execution_settings())
+    with pytest.raises(ValueError, match="missing effective_config"):
+        live_backend.generate_sibling((live_request,), 0)
+
+
+def test_rfd4_worker_compose_detaches_interpolations_and_validates_before_load(tmp_path, monkeypatch):
+    pytest.importorskip("hydra")
+    from astrolabe.mutators.wrappers import rfd4_worker as worker
+
+    def _install_fake_rfproteina(load_calls):
+        pkg = ModuleType("rfproteina")
+        utils_pkg = ModuleType("rfproteina.utils")
+        env_mod = ModuleType("rfproteina.utils.env")
+        env_mod.load_dotenv = lambda: None
+        proteina_mod = ModuleType("rfproteina.proteina")
+        gen_mod = ModuleType("rfproteina.generate")
+        gen_mod.run_generation = lambda *args, **kwargs: None
+
+        class _FakeProteina:
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                load_calls.append((args, kwargs))
+                raise AssertionError("from_pretrained must not be called when _compose validation fails")
+
+        proteina_mod.Proteina = _FakeProteina
+        pkg.utils = utils_pkg
+        pkg.proteina = proteina_mod
+        pkg.generate = gen_mod
+        utils_pkg.env = env_mod
+        for name, mod in (
+            ("rfproteina", pkg),
+            ("rfproteina.utils", utils_pkg),
+            ("rfproteina.utils.env", env_mod),
+            ("rfproteina.proteina", proteina_mod),
+            ("rfproteina.generate", gen_mod),
+        ):
+            monkeypatch.setitem(sys.modules, name, mod)
+
+    def _write_config(name, yaml_text):
+        src = tmp_path / name
+        (src / "configs").mkdir(parents=True)
+        (src / "configs/inference.yaml").write_text(yaml_text)
+        return src
+
+    load_calls = []
+    _install_fake_rfproteina(load_calls)
+
+    # 1. OmegaConf interpolation aliasing: local_latents.simulation_step_params -> bb_ca.simulation_step_params
+    #    and whole-node local_latents -> bb_ca must NEVER mutate bb_ca.
+    for variant, local_latents_block in (
+        ("params_alias", "      simulation_step_params: ${generation.model.bb_ca.simulation_step_params}\n"),
+        ("node_alias", "    local_latents: ${generation.model.bb_ca}\n"),
+    ):
+        if variant == "params_alias":
+            local_yaml = "    local_latents:\n" + local_latents_block
+        else:
+            local_yaml = local_latents_block
+        src = _write_config(
+            variant,
+            "inputs: null\n"
+            "out_dir: null\n"
+            "seed: 0\n"
+            "hf_ckpt_path: null\n"
+            "metrics: null\n"
+            "metrics_tags: []\n"
+            "generation:\n"
+            "  n_recycle_schedule: null\n"
+            "  args:\n"
+            "    nsteps: 20\n"
+            "    inverse_folding: false\n"
+            "    inverse_folding_method: resampled_forward_marginal\n"
+            "  model:\n"
+            "    bb_ca:\n"
+            "      simulation_step_params:\n"
+            "        sampling_mode: vf_tsr\n"
+            "        sc_scale_noise: 1.0\n"
+            "        tsr_k: 16.0\n"
+            "        tsr_sigma: 3.0\n"
+            + local_yaml,
+        )
+        cfg = worker._compose(
+            {
+                "source_dir": str(src),
+                "model_dir": "/models/rfd4",
+                "generation": {
+                    "mode": "inpaint",
+                    "latent_sampling_mode": "vf_tsr",
+                    "latent_sc_scale_noise": 0.25,
+                    "latent_tsr_k": 1.5,
+                    "latent_tsr_sigma": 6.0,
+                },
+            },
+            seed=9,
+        )
+        resolved = OmegaConf.to_container(cfg, resolve=True)
+        bb_params = resolved["generation"]["model"]["bb_ca"]["simulation_step_params"]
+        latent_params = resolved["generation"]["model"]["local_latents"]["simulation_step_params"]
+        assert bb_params == {"sampling_mode": "vf_tsr", "sc_scale_noise": 1.0, "tsr_k": 16.0, "tsr_sigma": 3.0}
+        assert latent_params == {"sampling_mode": "vf_tsr", "sc_scale_noise": 0.25, "tsr_k": 1.5, "tsr_sigma": 6.0}
+
+    # 2. Inherited sampling_mode='vf', null, missing, or unknown rejects latent_sc_scale_noise (and TSR)
+    #    in _compose() and fails fast inside _load() before from_pretrained is ever called.
+    for variant_name, mode_line in (
+        ("inherited_vf", "        sampling_mode: vf\n"),
+        ("inherited_null", "        sampling_mode: null\n"),
+        ("inherited_missing", ""),
+        ("inherited_unknown", "        sampling_mode: ode\n"),
+    ):
+        bad_mode_src = _write_config(
+            variant_name,
+            "inputs: null\n"
+            "out_dir: null\n"
+            "seed: 0\n"
+            "hf_ckpt_path: null\n"
+            "metrics: null\n"
+            "metrics_tags: []\n"
+            "generation:\n"
+            "  n_recycle_schedule: null\n"
+            "  args:\n"
+            "    nsteps: 20\n"
+            "    inverse_folding: false\n"
+            "    inverse_folding_method: resampled_forward_marginal\n"
+            "  model:\n"
+            "    local_latents:\n"
+            "      simulation_step_params:\n"
+            + mode_line
+            + "        sc_scale_noise: 1.0\n"
+            "        tsr_k: 4.0\n"
+            "        tsr_sigma: 12.0\n",
+        )
+        for bad_gen, match in (
+            ({"mode": "inpaint", "latent_sc_scale_noise": 0.5}, "vf_tsr or sc sampling_mode"),
+            ({"mode": "inpaint", "latent_tsr_k": 1.5}, "vf_tsr sampling_mode"),
+        ):
+            with pytest.raises(ValueError, match=match):
+                worker._load({"source_dir": str(bad_mode_src), "model_dir": "/models/rfd4", "generation": bad_gen})
+    with pytest.raises(ValueError, match="vf_tsr or sc sampling_mode"):
+        worker._load({
+            "source_dir": str(tmp_path / "inherited_vf"),
+            "model_dir": "/models/rfd4",
+            "generation": {"mode": "inpaint", "latent_sampling_mode": "vf", "latent_sc_scale_noise": 0.5},
+        })
+    assert load_calls == []
+
+    # 3. Missing local_latents.simulation_step_params fails fast in _load() before loading weights.
+    missing_src = _write_config(
+        "missing_latents",
+        "inputs: null\n"
+        "out_dir: null\n"
+        "seed: 0\n"
+        "hf_ckpt_path: null\n"
+        "metrics: null\n"
+        "metrics_tags: []\n"
+        "generation:\n"
+        "  n_recycle_schedule: null\n"
+        "  args:\n"
+        "    nsteps: 20\n"
+        "    inverse_folding: false\n"
+        "    inverse_folding_method: resampled_forward_marginal\n"
+        "  model: {}\n",
+    )
+    with pytest.raises(ValueError, match="simulation_step_params"):
+        worker._load({"source_dir": str(missing_src), "model_dir": "/models/rfd4", "generation": {"mode": "inpaint", "latent_tsr_k": 1.5}})
+    assert load_calls == []
+
+
+def _verify_proteina_compose(proteina_src):
+    import math
+    from pathlib import Path
+    from omegaconf import OmegaConf
+    from astrolabe.mutators.rfd4_backend import _check_native_run, validate_generation
+    from astrolabe.mutators.wrappers.rfd4_worker import _compose
+
+    proteina_src = Path(proteina_src)
+    model_dir = "/models/rfd4"
+
+    # 1. inverse_folding with custom vf_tsr temperature/noise controls.
+    gen_vf_tsr = validate_generation({
+        "mode": "inverse_folding",
+        "output_kind": "sequence_only",
+        "latent_sampling_mode": "vf_tsr",
+        "latent_sc_scale_noise": 1.25,
+        "latent_tsr_k": 1.5,
+        "latent_tsr_sigma": 6.0,
+    })
+    cfg_vf_tsr = _compose(
+        {"source_dir": str(proteina_src), "model_dir": model_dir, "generation": gen_vf_tsr},
+        seed=42,
+    )
+    resolved_vf_tsr = OmegaConf.to_container(cfg_vf_tsr, resolve=True)
+    latent_params = resolved_vf_tsr["generation"]["model"]["local_latents"]["simulation_step_params"]
+    bb_params = resolved_vf_tsr["generation"]["model"]["bb_ca"]["simulation_step_params"]
+    assert latent_params["sampling_mode"] == "vf_tsr"
+    assert math.isclose(latent_params["sc_scale_noise"], 1.25, rel_tol=1e-9, abs_tol=0.0)
+    assert math.isclose(latent_params["tsr_k"], 1.5, rel_tol=1e-9, abs_tol=0.0)
+    assert math.isclose(latent_params["tsr_sigma"], 6.0, rel_tol=1e-9, abs_tol=0.0)
+    # Backbone sampling parameters remain untouched.
+    assert math.isclose(bb_params["tsr_k"], 16.0, rel_tol=1e-9, abs_tol=0.0)
+    assert math.isclose(bb_params["tsr_sigma"], 3.0, rel_tol=1e-9, abs_tol=0.0)
+    identity_vf_tsr = {"model": {"directory": model_dir}, "model_dir": model_dir, "generation": gen_vf_tsr}
+    _check_native_run(
+        {"mode": "inverse_folding", "output_kind": "sequence_only", "seed": 42, "model_assets": identity_vf_tsr["model"]},
+        identity_vf_tsr,
+        {"mode": "inverse_folding", "structure_status": "sequence_evidence_only", "effective_config": resolved_vf_tsr},
+    )
+
+    # 2. inverse_folding with plain flow-matching mode ("vf") alone, and "sc" with latent_sc_scale_noise.
+    gen_vf = validate_generation({
+        "mode": "inverse_folding",
+        "output_kind": "sequence_only",
+        "latent_sampling_mode": "vf",
+    })
+    cfg_vf = _compose(
+        {"source_dir": str(proteina_src), "model_dir": model_dir, "generation": gen_vf},
+        seed=43,
+    )
+    resolved_vf = OmegaConf.to_container(cfg_vf, resolve=True)
+    vf_params = resolved_vf["generation"]["model"]["local_latents"]["simulation_step_params"]
+    assert vf_params["sampling_mode"] == "vf"
+    identity_vf = {"model": {"directory": model_dir}, "model_dir": model_dir, "generation": gen_vf}
+    _check_native_run(
+        {"mode": "inverse_folding", "output_kind": "sequence_only", "seed": 43, "model_assets": identity_vf["model"]},
+        identity_vf,
+        {"mode": "inverse_folding", "structure_status": "sequence_evidence_only", "effective_config": resolved_vf},
+    )
+
+    gen_sc = validate_generation({
+        "mode": "inverse_folding",
+        "output_kind": "sequence_only",
+        "latent_sampling_mode": "sc",
+        "latent_sc_scale_noise": 0.5,
+    })
+    cfg_sc = _compose(
+        {"source_dir": str(proteina_src), "model_dir": model_dir, "generation": gen_sc},
+        seed=44,
+    )
+    resolved_sc = OmegaConf.to_container(cfg_sc, resolve=True)
+    sc_params = resolved_sc["generation"]["model"]["local_latents"]["simulation_step_params"]
+    assert sc_params["sampling_mode"] == "sc"
+    assert math.isclose(sc_params["sc_scale_noise"], 0.5, rel_tol=1e-9, abs_tol=0.0)
+    identity_sc = {"model": {"directory": model_dir}, "model_dir": model_dir, "generation": gen_sc}
+    _check_native_run(
+        {"mode": "inverse_folding", "output_kind": "sequence_only", "seed": 44, "model_assets": identity_sc["model"]},
+        identity_sc,
+        {"mode": "inverse_folding", "structure_status": "sequence_evidence_only", "effective_config": resolved_sc},
+    )
+
+    # 3. Default (inpaint) mode with custom latent controls and defaults when omitted.
+    gen_inpaint = validate_generation({
+        "mode": "inpaint",
+        "latent_tsr_k": 1.5,
+        "latent_tsr_sigma": 6.0,
+        "latent_sc_scale_noise": 1.25,
+    })
+    cfg_inpaint = _compose({"source_dir": str(proteina_src), "model_dir": model_dir, "generation": gen_inpaint}, seed=7)
+    resolved_inpaint = OmegaConf.to_container(cfg_inpaint, resolve=True)
+    inpaint_params = resolved_inpaint["generation"]["model"]["local_latents"]["simulation_step_params"]
+    assert inpaint_params["sampling_mode"] == "vf_tsr"
+    assert math.isclose(inpaint_params["sc_scale_noise"], 1.25, rel_tol=1e-9, abs_tol=0.0)
+    assert math.isclose(inpaint_params["tsr_k"], 1.5, rel_tol=1e-9, abs_tol=0.0)
+    assert math.isclose(inpaint_params["tsr_sigma"], 6.0, rel_tol=1e-9, abs_tol=0.0)
+    _check_native_run(
+        {"mode": "inpaint", "seed": 7},
+        {"model": {"directory": model_dir}, "model_dir": model_dir, "generation": gen_inpaint},
+        {"mode": "inpaint", "effective_config": resolved_inpaint},
+    )
+
+    cfg_default = _compose({"source_dir": str(proteina_src), "model_dir": model_dir, "generation": {"mode": "inverse_folding"}}, seed=7)
+    default_params = OmegaConf.to_container(cfg_default, resolve=True)["generation"]["model"]["local_latents"]["simulation_step_params"]
+    assert default_params["sampling_mode"] == "vf_tsr"
+    assert math.isclose(default_params["sc_scale_noise"], 1.0, rel_tol=1e-9, abs_tol=0.0)
+    assert math.isclose(default_params["tsr_k"], 4.0, rel_tol=1e-9, abs_tol=0.0)
+    assert math.isclose(default_params["tsr_sigma"], 12.0, rel_tol=1e-9, abs_tol=0.0)
+
+    try:
+        _compose(
+            {
+                "source_dir": str(proteina_src),
+                "model_dir": model_dir,
+                "generation": {"mode": "inverse_folding", "latent_sampling_mode": "vf", "latent_sc_scale_noise": 0.5},
+            },
+            seed=7,
+        )
+    except ValueError as error:
+        assert "vf_tsr or sc sampling_mode" in str(error)
+    else:
+        raise AssertionError("Expected _compose to reject latent_sc_scale_noise under vf sampling_mode")
+
+
+def test_rfd4_worker_compose_applies_latent_sampling_params():
+    import importlib.util
+    import inspect
+    import os
+    import subprocess
+
+    proteina_src_env = os.environ.get("ASTROLABE_RFD4_SOURCE")
+    proteina_src = Path(proteina_src_env).resolve() if proteina_src_env else None
+    rfd4_python_env = os.environ.get("ASTROLABE_RFD4_PYTHON")
+    rfd4_python = Path(rfd4_python_env).absolute() if rfd4_python_env else None
+
+    current_python = Path(sys.executable).absolute()
+    use_external_python = (
+        rfd4_python is not None
+        and not (
+            rfd4_python.parent.resolve() == current_python.parent.resolve()
+            and rfd4_python.resolve() == current_python.resolve()
+        )
+    )
+
+    if not use_external_python:
+        has_hydra = importlib.util.find_spec("hydra") is not None
+        has_rfproteina = importlib.util.find_spec("rfproteina") is not None
+        if has_rfproteina and proteina_src is None:
+            import rfproteina
+            for parent in Path(rfproteina.__file__).resolve().parents:
+                if (parent / "configs/inference.yaml").is_file():
+                    proteina_src = parent
+                    break
+        if has_hydra and has_rfproteina:
+            if proteina_src is None or not (proteina_src / "configs/inference.yaml").is_file():
+                pytest.skip("Proteina checkout unavailable (set ASTROLABE_RFD4_SOURCE)")
+            _verify_proteina_compose(proteina_src)
+            return
+
+    if (rfd4_python is None or not rfd4_python.is_file() or not os.access(rfd4_python, os.X_OK)
+            or proteina_src is None or not (proteina_src / "configs/inference.yaml").is_file()):
+        pytest.skip("Proteina runtime unavailable (set ASTROLABE_RFD4_PYTHON and ASTROLABE_RFD4_SOURCE)")
+
+    repo_root = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join((str(repo_root), str(proteina_src / "src"), str(proteina_src))),
+        "CUDA_VISIBLE_DEVICES": "",
+        "HF_HUB_OFFLINE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "CLUSTER": "local",
+        "PROJECT_ROOT": str(proteina_src),
+    }
+    env.pop("PYTHONHOME", None)
+    env.pop("PYTHONUSERBASE", None)
+    script = inspect.getsource(_verify_proteina_compose) + f"\n_verify_proteina_compose({str(proteina_src)!r})\n"
+    proc = subprocess.run(
+        [str(rfd4_python), "-c", script],
+        cwd=str(proteina_src),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"RFD4 worker _compose check failed ({proc.returncode}):\n{proc.stderr}\n{proc.stdout}")
+
+
+def test_rfd4_worker_compose_respects_explicit_astrolabe_rfd4_python(tmp_path, monkeypatch):
+    import subprocess
+
+    fake_src = tmp_path / "proteina"
+    (fake_src / "configs").mkdir(parents=True)
+    (fake_src / "configs/inference.yaml").write_text("")
+    fake_py = tmp_path / "other_env" / "bin" / "python"
+    fake_py.parent.mkdir(parents=True)
+    fake_py.write_text("#!/bin/sh\nexit 0\n")
+    fake_py.chmod(0o755)
+
+    monkeypatch.setenv("ASTROLABE_RFD4_PYTHON", str(fake_py))
+    monkeypatch.setenv("ASTROLABE_RFD4_SOURCE", str(fake_src))
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "_verify_proteina_compose",
+        lambda *_a, **_kw: pytest.fail("Must not run in-process when ASTROLABE_RFD4_PYTHON specifies another interpreter"),
+    )
+    calls = []
+
+    def _fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    test_rfd4_worker_compose_applies_latent_sampling_params()
+    assert len(calls) == 1
+    assert calls[0][0][0] == str(fake_py.absolute())
+
+
