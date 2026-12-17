@@ -1665,3 +1665,152 @@ def test_rfd4_worker_compose_respects_explicit_astrolabe_rfd4_python(tmp_path, m
     assert calls[0][0][0] == str(fake_py.absolute())
 
 
+def _write_tetrapeptide_cif(path, *, stretch_c2=False):
+    c2_coord = (5.050, 2.000, 0.000) if stretch_c2 else (5.470, 2.780, 0.000)
+    atoms = [
+        ("N", "N", 1, 0.000, 0.000, 0.000),
+        ("C", "CA", 1, 1.458, 0.000, 0.000),
+        ("C", "C", 1, 2.009, 1.420, 0.000),
+        ("O", "O", 1, 1.251, 2.390, 0.000),
+        ("C", "CB", 1, 1.960, -0.750, 1.230),
+        ("N", "N", 2, 3.330, 1.540, 0.000),
+        ("C", "CA", 2, 3.950, 2.860, 0.000),
+        ("C", "C", 2, *c2_coord),
+        ("O", "O", 2, 6.050, 1.700, 0.000),
+        ("C", "CB", 2, 3.480, 3.620, -1.230),
+        ("N", "N", 3, 6.100, 3.950, 0.000),
+        ("C", "CA", 3, 7.540, 3.950, 0.220),
+        ("C", "C", 3, 8.050, 5.200, 0.920),
+        ("O", "O", 3, 7.300, 6.080, 1.340),
+        ("C", "CB", 3, 8.100, 3.700, -1.170),
+        ("N", "N", 4, 9.370, 5.280, 1.070),
+        ("C", "CA", 4, 9.980, 6.450, 1.700),
+        ("C", "C", 4, 11.400, 6.200, 2.180),
+        ("O", "O", 4, 11.880, 5.080, 2.020),
+        ("C", "CB", 4, 9.880, 7.680, 0.800),
+    ]
+    lines = [
+        f"ATOM {idx} {el} {name} . ALA A 1 {res} ? {x:.3f} {y:.3f} {z:.3f} 1.00 80.00 {res} A 1"
+        for idx, (el, name, res, x, y, z) in enumerate(atoms, 1)
+    ]
+    path.write_text(
+        "data_test\n#\nloop_\n"
+        "_atom_site.group_PDB\n"
+        "_atom_site.id\n"
+        "_atom_site.type_symbol\n"
+        "_atom_site.label_atom_id\n"
+        "_atom_site.label_alt_id\n"
+        "_atom_site.label_comp_id\n"
+        "_atom_site.label_asym_id\n"
+        "_atom_site.label_entity_id\n"
+        "_atom_site.label_seq_id\n"
+        "_atom_site.pdbx_PDB_ins_code\n"
+        "_atom_site.Cartn_x\n"
+        "_atom_site.Cartn_y\n"
+        "_atom_site.Cartn_z\n"
+        "_atom_site.occupancy\n"
+        "_atom_site.B_iso_or_equiv\n"
+        "_atom_site.auth_seq_id\n"
+        "_atom_site.auth_asym_id\n"
+        "_atom_site.pdbx_PDB_model_num\n"
+        + "\n".join(lines)
+        + "\n#\n"
+    )
+    return path
+
+
+def test_rfd4_worker_validate_reapplies_peptide_input_repair(tmp_path):
+    pytest.importorskip("atomworks")
+    pytest.importorskip("rfproteina")
+    import shutil
+    from astrolabe.mutators.state_protocol import file_reference
+    from astrolabe.mutators.wrappers import rfd4_worker as worker
+
+    ref_cif = _write_tetrapeptide_cif(tmp_path / "reference.cif", stretch_c2=False)
+
+    def _make_request(source_name):
+        return {
+            "assembly": "A",
+            "source_file": source_name,
+            "mode": "inverse_folding",
+            "output_kind": "sequence_only",
+            "seed": 0,
+            "chains": [asdict(ChainSpec("A", "A", "AAAA"))],
+            "peptide_reference": file_reference(ref_cif),
+            "plan": {
+                "released": [],
+                "fixed_coordinates": [],
+                "fixed_backbone": [{"chain": "A", "position": 1}, {"chain": "A", "position": 4}],
+                "fixed_sidechain": [],
+                "sequence_release": [{"chain": "A", "position": 2}, {"chain": "A", "position": 3}],
+                "hbonds": [],
+                "excluded_amino_acids": [],
+                "feedback_json": "{}",
+                "reconstruction": None,
+                "conditions": [],
+                "movable_ligand_atoms": [],
+                "conformer_ccd": None,
+            },
+        }
+
+    # 1. Stretched peptide bond (>2.0 A) repaired by prepare() must pass validate().
+    repaired_dir = tmp_path / "repaired"
+    repaired_dir.mkdir()
+    _write_tetrapeptide_cif(repaired_dir / "source.cif", stretch_c2=True)
+    payload = {"root": str(repaired_dir), "request": _make_request("source.cif"), "max_fixed_atom_rmsd": None}
+
+    prep = worker.prepare(payload)
+    assert prep["atom_count"] == 20
+    repairs_path = repaired_dir / "peptide_input_repairs.json"
+    assert repairs_path.is_file()
+    repairs = json.loads(repairs_path.read_text())
+    assert len(repairs) == 1
+    assert repairs[0]["chain"] == "A"
+    assert repairs[0]["left"] == 2
+    assert repairs[0]["right"] == 3
+    assert repairs[0]["before"] > 2.0
+    assert 1.2 <= repairs[0]["after"] <= 1.5
+
+    shutil.copyfile(repaired_dir / "annotated_input.cif", repaired_dir / "generated.cif")
+    validated = worker.validate(payload)
+    assert validated["sequences"] == [["A", "AAAA"]]
+    assert validated["fixed_heavy_atom_count"] == 8
+
+    # Cache replay works read-only even when optional peptide_input_repairs.json is absent.
+    repairs_path.unlink()
+    revalidated = worker.validate(payload)
+    assert revalidated == validated
+    assert not repairs_path.exists()
+
+    # 2. Tampering with annotated_input.cif beyond deterministic repair must still be rejected.
+    from atomworks.io.utils.io_utils import to_cif_file
+
+    repaired_annotated = worker._annotated(repaired_dir / "annotated_input.cif")
+    # 2a. Arbitrary perturbation on the repaired atom.
+    tampered = repaired_annotated.copy()
+    tampered.coord[7, 0] += 0.1
+    to_cif_file(tampered, repaired_dir / "annotated_input.cif", save_standard_annotations=True,
+                chain_disambiguation="chain_iid")
+    with pytest.raises(ValueError, match="Annotated CIF changed input coordinates"):
+        worker.validate(payload)
+
+    # 2b. Reverting annotated_input.cif back to the unrepaired source coordinate must also fail.
+    unrepaired = repaired_annotated.copy()
+    unrepaired.coord[7] = [5.050, 2.000, 0.000]
+    to_cif_file(unrepaired, repaired_dir / "annotated_input.cif", save_standard_annotations=True,
+                chain_disambiguation="chain_iid")
+    with pytest.raises(ValueError, match="Annotated CIF changed input coordinates"):
+        worker.validate(payload)
+
+    # 3. Clean input with peptide_reference set produces no repairs and passes prepare() + validate().
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    _write_tetrapeptide_cif(clean_dir / "source.cif", stretch_c2=False)
+    clean_payload = {"root": str(clean_dir), "request": _make_request("source.cif"), "max_fixed_atom_rmsd": None}
+    worker.prepare(clean_payload)
+    assert not (clean_dir / "peptide_input_repairs.json").exists()
+    shutil.copyfile(clean_dir / "annotated_input.cif", clean_dir / "generated.cif")
+    assert worker.validate(clean_payload)["sequences"] == [["A", "AAAA"]]
+
+
+

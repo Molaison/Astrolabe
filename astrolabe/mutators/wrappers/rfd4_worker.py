@@ -713,11 +713,7 @@ def _check_annotations(expected, actual):
             raise ValueError(f"Unexpected inherited condition in CIF: {condition.name}")
 
 
-def prepare(payload):
-    if payload["request"]["plan"].get("reconstruction") is not None:
-        return _unindexed_worker().prepare(payload, sys.modules[__name__])
-    from atomworks.io.utils.io_utils import to_cif_file
-    root, request = Path(payload["root"]), payload["request"]
+def _prepare_input_array(root, request, *, record_repairs=False):
     arr, mapping = _normalize(root, request)
     if ref := request.get("peptide_reference"):
         from astrolabe.mutators.state_protocol import validate_reference
@@ -728,9 +724,17 @@ def prepare(payload):
         proteins = {c["chain"] for c in request["chains"] if c.get("kind", "protein") == "protein"}
         _, _, fixed = _masks(arr, request)
         repairs = repair_peptide_inputs(arr, reference, proteins, fixed)
-        if repairs:
+        if record_repairs and repairs:
             (root / "peptide_input_repairs.json").write_text(json.dumps(repairs, indent=2))
-    arr = _condition(arr, request)
+    return _condition(arr, request), mapping
+
+
+def prepare(payload):
+    if payload["request"]["plan"].get("reconstruction") is not None:
+        return _unindexed_worker().prepare(payload, sys.modules[__name__])
+    from atomworks.io.utils.io_utils import to_cif_file
+    root, request = Path(payload["root"]), payload["request"]
+    arr, mapping = _prepare_input_array(root, request, record_repairs=True)
     path = root / "annotated_input.cif"
     to_cif_file(arr, path, save_standard_annotations=True, chain_disambiguation="chain_iid")
     _check_annotations(arr, _annotated(path))
@@ -749,8 +753,8 @@ def validate(payload):
         return _unindexed_worker().validate(payload, sys.modules[__name__])
     import numpy as np
     root, request = Path(payload["root"]), payload["request"]
-    arr, mapping = _normalize(root, request)
-    _check_annotations(_condition(arr, request), _annotated(root / "annotated_input.cif"))
+    arr, mapping = _prepare_input_array(root, request, record_repairs=False)
+    _check_annotations(arr, _annotated(root / "annotated_input.cif"))
     ligand_codes = {chain["sequence"] for chain in request["chains"]
                     if chain.get("kind", "protein") == "ligand"}
     inverse = request.get("mode") == "inverse_folding"
