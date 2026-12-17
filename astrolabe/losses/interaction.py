@@ -46,7 +46,6 @@ from astrolabe.losses.structure_cache import (
     load_heavy_atom_coords as _load_cached_heavy_atom_coords,
     load_readonly_model as _load_cached_readonly_model,
     load_residue_structure as _load_cached_residue_structure,
-    parse_readonly_model_from_text as _parse_readonly_model_from_text,
 )
 from astrolabe.utils.mmcif_fallback import (
     ensure_centered_pdb_fallback,
@@ -1918,7 +1917,6 @@ class _LigandResidueAtomAccumulator:
 
 
 _MMCIF_ATOM_SITE_COLUMNS = (
-    ("id", "_atom_site.id"),
     ("x", "_atom_site.Cartn_x"),
     ("y", "_atom_site.Cartn_y"),
     ("z", "_atom_site.Cartn_z"),
@@ -1936,33 +1934,7 @@ _MMCIF_ATOM_SITE_COLUMNS = (
     ("alt", "_atom_site.label_alt_id"),
     ("type", "_atom_site.type_symbol"),
     ("occupancy", "_atom_site.occupancy"),
-    ("b_factor", "_atom_site.B_iso_or_equiv"),
 )
-
-_MMCIF_RESERVED_TOKENS = frozenset({"loop_", "data_", "save_", "stop_", "global_"})
-_MMCIF_LEADING_SPECIAL = frozenset({"'", '"', "#", ";", "_", "$", "[", "]"})
-
-
-def _format_mmcif_token(value: str) -> str:
-    text = str(value)
-    if "\n" in text or "\r" in text or ("'" in text and '"' in text):
-        cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
-        return f"\n;{cleaned}\n;\n"
-    lowered = text.lower()
-    needs_quote = (
-        not text
-        or text[0] in _MMCIF_LEADING_SPECIAL
-        or any(ch.isspace() for ch in text)
-        or "'" in text
-        or '"' in text
-        or lowered in _MMCIF_RESERVED_TOKENS
-        or lowered.startswith(("data_", "save_"))
-    )
-    if not needs_quote:
-        return text
-    if '"' not in text:
-        return f'"{text}"'
-    return f"'{text}'"
 
 
 def _iter_pdb_model0_lines(handle: Iterable[str]) -> Iterable[tuple[int, str]]:
