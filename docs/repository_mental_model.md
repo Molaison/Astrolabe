@@ -376,10 +376,10 @@ guided MembraneMPNN。返回或抛错均恢复原温度。
 每次重抽从原来的 `stack_pre_update` 和各 alias 的 `see_previous_mutations` 设置开始。
 重抽使用独立随机流，不改变接受判定的温度或随机流。
 
-NA-MPNN 的普通请求只覆盖种子，保留原执行模式和最佳序列输出。Proton-PottsMPNN 优先使用
-`proposal_seed`。LigandMPNN 常驻请求传递重抽种子和当前随机状态，同一次重抽的多轮引导采样
-继续推进该随机流。NeMO 的 worker 自行恢复随机状态，DPLM 的普通采样池不按重抽种子绑定，
-因此启动校验拒绝它们与去重组合。DynamicMPNN 只允许支持请求种子的内置 multichain 后端。
+去重仅支持使用 LigandMPNN runner 的 MPNN 家族（含 guided MembraneMPNN）和本地序列编辑
+`mcmc`、`pore_blocker_mcmc`、`xmix`。LigandMPNN 常驻请求传递重抽种子和当前随机状态，
+同一次重抽的多轮引导采样继续推进该随机流。启用去重时，启动校验拒绝其他实现，包括
+ESM-IF1、VDM-Ligand、NA-MPNN、NeMO、Proton-PottsMPNN、DynamicMPNN 和 DPLM。
 
 `NativeFlow` 在完整变异栈生成候选后、调用 Evaluator 前比较所有具名 protomer 的整条序列。
 任一 protomer 有差异就不是同一个组合。历史覆盖初始序列和每个已评估候选，包括被拒者。
@@ -397,7 +397,7 @@ assessments 重建序列集合，从同一 checkpoint 恢复累计计数。不�
 例如，第一次提案和两次重抽都重复时，三个计数分别是 2、3、1。拦截次数不是相对于关闭去重的净耗时收益。
 
 [界面与序列指标](development/loss.md#可选界面目标和序列门槛)由 Loss 计算。链合并在方向归约前执行，序列门槛读取当前候选，参考 Cys 位置不是上次接受态。权重与截断由表达式决定，不改写预测。
-`smooth_ipsae` 用固定半分距离和固定列数计算行均值，是全局连续、逐元素单调的界面势。降低任一 PAE 不会降分。
+`smooth_ipsae` 是独立的连续、逐元素单调的界面势。它用固定半分距离和固定列数计算行均值，降低任一 PAE 不会降分。
 硬 `ipsae_min` 按阈值内条目计数，新增条目可能拉低均值，两者不逐点等价。
 
 `mutator.mutator_terms.<alias>.initial_structure_reference` 默认未设。
@@ -405,15 +405,16 @@ assessments 重建序列集合，从同一 checkpoint 恢复累计计数。不�
 引用 `structure_references.seed: {file: template, oligo: AB, chain_map: {X: A, Y: B}}`，
 其中 `named_files.template` 指向外部复合物。仅支持 probability 模式的
 ligandmpnn、proteinmpnn 和 solublempnn，要求 strict 序列和单一匹配的活动复合物。
-不能同时指定 `supplemental_structures`、`structure_source` 或 `mutator.proposal_batch`，不支持普通轨迹 durable 恢复。
-启动时拒绝所有显式提案批次，包括 `structure_refs`、池化和预取。首步种子条件不能随批次跨步复用。
+仅用于省略 `search` 或设置 `search: null` 的普通顺序轨迹，不支持普通轨迹 durable 恢复。
+启动时拒绝所有显式搜索和 `mutator.proposal_batch`，也不能同时指定 `supplemental_structures` 或 `structure_source`。
+不得开启 `mutator.stack_pre_update` 或活动 Mutator 的 `see_previous_mutations`，否则首步加载参考前工作序列可能已经改变。
 `mutation_structure_input` 仅在全局 step=1 以具名参考的坐标副本作为主输入，
 再执行既有 Predocker 和可见序列处理。参考无预测置信度。step=0 评价和随后步骤不替换，
 首步拒绝也不延长有效期。`transition_consistency_gate` 的参考输入始终使用上一阶段的 `reference_scores`。
 核对日志中的 step、alias 和路径，以及
 `structure_references/<name>/manifest.json` 的原始文件、链映射和规范化路径。
 
-`search.algorithm` 为 `beam`、`protein_beam` 或 `rna_beam` 时，`BranchingPolicy` 在每代工作收齐后选父代。以下是 `search` 下的默认值。
+`search.algorithm` 为 `beam` 或 `protein_beam` 时，`BranchingPolicy` 在每代工作收齐后选父代。以下是 `search` 下的默认值。
 
 ```yaml
 selection_rule: score
@@ -421,17 +422,17 @@ min_beam_hamming: 0
 elitist_archive_size: null
 max_stagnant_generations: null
 stagnation_min_delta: 0.0
-stagnation_anneal_after: null
+stagnation_rescue_after: null
 stagnation_ancestor_rescue: false
 ```
 
-- `score` 保留原选择方式。`min_hamming_niching` 按分数降序、同分按评价 ID 升序保留彼此距离至少为 `min_beam_hamming` 的成员。`cluster_top1` 将距离严格小于该非负整数的成员用单链法聚类，每簇取第一名。两者不足宽度时均按同一排序补位。蛋白质 Pareto 选择不接受这两种规则或祖先救援。
-- 距离按序列变量逐位比较，未配对的尾部每个 token 计 1，共享变量只算一次。配置式 Beam 用候选赋值，不用摘要。两种多样性选择和祖先救援的距离比较遇到无可提取序列的成员时抛出 `ValueError`。
-- 精英档案独立保留历代评价的前 K 名，K 默认为宽度。恢复时拒绝重复 ID、超出 K 或未按分数降序且同分 ID 升序排列的档案。未通过门槛的评价保留 `eligible: false`，不能作为父代。
-- 第 0 代建立全局最高分。此后只有新最高分比上代全局最高分多出严格大于 `stagnation_min_delta` 的分值，才清零停滞计数。该阈值必须有限且非负。较小的增益仍更新最高分。达到 `max_stagnant_generations` 时不再救援；若同代已触发代数、预算或提案上限，保留原停止原因，否则以 `stagnant_generations_exhausted` 结束。
-- 达到 `stagnation_anneal_after` 后，`proposal_step_hint: 1` 只作提示，不改阶段突变预算。开启救援时，每段停滞首次达到该阈值时尝试一次。未设阈值则在首个停滞代尝试。选取与当前所有父代距离至少为 `max(1, min_beam_hamming)` 的最高分合格历史成员，满员时替换最低分成员，沿用原评价。K 和两个代数阈值均为正整数或空值。
+- `score` 保留原选择方式。`min_hamming_niching` 按分数降序、同分按评价 ID 升序，依次保留与已选成员距离均不小于 `min_beam_hamming` 的合格成员。该距离为非负整数。不足宽度时按同一排序补位。蛋白质 Pareto 选择不接受多样性选择或祖先救援。
+- 距离按序列变量逐位比较，未配对的尾部每个 token 计 1，共享变量只算一次。通用 Beam 提取候选赋值，Protein Beam 提取 A 链设计序列。直接构造策略时，多样性选择和祖先救援要求显式提供 `member_sequences`，不能把任意成员键当成序列。
+- 精英档案独立保留历代全部评价中按分数降序、同分按 ID 升序排列的前 K 名，K 默认为宽度。恢复时按完整评价记录重新计算，档案缺项或顺序不符都会报错。未通过门槛的评价可进入档案，不能作为父代，也不参与停滞判断。
+- `best_score` 是历代合格成员的最高分。尚无合格成员时为 null，停滞计数为 0。首个合格分数建立基线。之后每代增益严格大于有限非负的 `stagnation_min_delta` 才清零计数，否则加一。较小的增益仍更新基线。达到 `max_stagnant_generations` 后不再救援。若同代已触发代数、预算或提案上限，保留原停止原因，否则以 `stagnant_generations_exhausted` 结束。
+- 开启 `stagnation_ancestor_rescue` 后，每段停滞达到 `stagnation_rescue_after` 时尝试一次救援，未设或为 null 时在首个停滞代尝试。选取与当前所有父代距离至少为 `max(1, min_beam_hamming)` 的最高分合格历史成员，满员时替换最低分成员，沿用原评价。K 和两个代数阈值均为正整数或空值。
 - 在 `search` 和 `protein_beam` 中重复指定同一 Beam 选项时，类型和值都必须相同。
-- 通用和 RNA 的 `03_final_beam.json`、蛋白质的 `final_beam.json` 在 `generations` 中记录每代父代 ID、成对距离均值与最小值、不进步代数、分数档案和停止或救援原因。父代不足两个或任一父代缺少序列时，两项距离均为 null。见[验收记录](architecture_convergence.md#beam-2du)。
+- 通用 Beam 的 `03_final_beam.json` 和蛋白质的 `final_beam.json` 在 `generations` 中记录每代父代 ID、成对距离均值与最小值、不进步代数、分数档案和停止或救援原因。按分数选择时，未提供提取器、父代不足两个或任一父代缺少序列，两项距离均为 null。见[验收记录](architecture_convergence.md#beam-2du)。
 
 在串行 beam 中，`search.proposal_mutator_cycle` 指定每个父本的 slot 顺序，不改变
 父本选择和去重规则。配置解析校验 stage alias；configured refinement 从已加载的

@@ -685,21 +685,24 @@ def loss_parameter_errors(
     unexpected = set(options) - {"_type", "_for"} - INTRINSIC_PARAMS - required - optional - legacy_loss_params(kind)
     for key in sorted(unexpected):
         yield f"{path}.{key}: invalid parameter for loss {kind!r}"
-    if kind == "net_charge":
+    if kind == "net_charge" and not _skip_unresolved("ph"):
         ph = options.get("ph", 7.4)
         if isinstance(ph, bool) or not isinstance(ph, Real) or not 0 <= ph <= 14:
             yield f"{path}.ph: expected a number in [0, 14]"
-    if kind == "unpaired_cys_delta":
+    if (kind == "unpaired_cys_delta"
+            and not _skip_unresolved("reference_sequence")
+            and not _skip_unresolved("pairs")):
         try:
             reference_cys_pairs(options.get("reference_sequence"), options.get("pairs"))
         except ValueError as exc:
             yield f"{path}: {exc}"
     if kind in {"ipsae_min", "smooth_ipsae"}:
-        if not isinstance(options.get("pool_chains", False), bool):
+        if not _skip_unresolved("pool_chains") and not isinstance(options.get("pool_chains", False), bool):
             yield f"{path}.pool_chains: expected a boolean"
-        if options.get("pae_level", "residue") not in ("residue", "native_token"):
+        if (not _skip_unresolved("pae_level")
+                and options.get("pae_level", "residue") not in ("residue", "native_token")):
             yield f"{path}.pae_level: expected residue or native_token"
-        if kind == "smooth_ipsae":
+        if kind == "smooth_ipsae" and not _skip_unresolved("pae_cutoff"):
             cutoff = options.get("pae_cutoff", 10.0)
             if isinstance(cutoff, bool) or not isinstance(cutoff, Real) or not isfinite(cutoff) or cutoff <= 0:
                 yield f"{path}.pae_cutoff: expected a finite positive number"

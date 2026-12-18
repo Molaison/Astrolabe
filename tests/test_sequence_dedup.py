@@ -544,70 +544,26 @@ def test_guided_membrane_retry_boost_and_daemon_seed(tmp_path, monkeypatch):
     assert mutator.runner.seed is None
 
 
-def test_proton_uses_retry_seed_instead_of_request_counter(tmp_path):
-    from astrolabe.mutators.wrappers.proton_pottsmpnn_runner import (
-        proton_request_seed_features, resolve_proton_request_seed,
-    )
-
-    context, mutator, _ = _context(
-        tmp_path, {1: ["AAAA", "GAAA"]},
-        {0: _ScriptedStep("AAAA", 1), 1: _ScriptedStep("GAAA", 2)},
-        {"enabled": True},
-    )
-    mutator.proposal_kind = "proton_pottsmpnn"
-    seeds = []
-    draw = mutator.mutate
-
-    def sample(protomers, scores, runtime):
-        features = proton_request_seed_features(runtime)
-        seeds.append(resolve_proton_request_seed(17, len(seeds), features)[0])
-        draw(protomers, scores, runtime)
-
-    mutator.mutate = sample
-    _run(context)
-    assert seeds == [17, mutator.calls[1].seed]
-    assert seeds[1] != 18
-
-
-def test_na_mpnn_ordinary_retry_reaches_daemon_without_switching_to_row_proposals(
-    tmp_path, monkeypatch,
-):
-    from astrolabe.mutators import proposal_specialized
-    from astrolabe.mutators.na_mpnn import NAMPNNMutator
-    from astrolabe.mutators.wrappers.na_mpnn_daemon import build_upstream_args
-    from astrolabe.mutators.wrappers.na_mpnn_runner import NAMPNNRunner
-
-    context, _, _ = _context(
-        tmp_path, {1: []}, {0: _ScriptedStep("AAAA", 1)}, {"enabled": True},
-    )
-    scores = _initial_scores(context)
-    runner = NAMPNNRunner({
-        "repo_path": tmp_path, "checkpoint": __file__, "job_name": "ordinary",
-        "seed": 17, "extra_args": {"seed": 42},
-    }, output_root=tmp_path)
-    mutator = NAMPNNMutator(runner)
-    axis = [("A", "A", i, f"A{i+1}", "A") for i in range(4)]
-    monkeypatch.setattr(proposal_specialized, "coordinate_chains", lambda *a, **kw: axis)
-    seeds = []
-
-    def capture(payload):
-        seeds.append(build_upstream_args(runner._daemon_settings(), payload).seed)
-        raise RuntimeError("captured before inference")
-
-    monkeypatch.setattr(runner, "_request_daemon", capture)
-    for runtime in ({}, {"proposal_seed": 123456}, {}):
-        jobs = mutator.prepare_mutation_input(global_config.design_state.mutable_protomers, scores, runtime)
-        with pytest.raises(RuntimeError, match="captured before inference"):
-            mutator.compute_mutation(jobs)
-    assert seeds == [42, 123456, 42]
-
-
-@pytest.mark.parametrize(("options", "name"), [
-    ({"_type": "mpnn", "backend": "nemo"}, "NeMO"),
-    ({"_type": "dplm"}, "DPLM"),
-    ({"_type": "dynamicmpnn", "command_template": "external"}, "DynamicMPNN"),
+@pytest.mark.parametrize("options", [
+    {"_type": "mcmc"}, {"_type": "xmix"},
+    {"_type": "mpnn", "backend": "proteinmpnn"},
+    {"_type": "mpnn", "backend": "ligandmpnn"},
+    {"_type": "mpnn", "backend": "solublempnn"},
+    {"_type": "mpnn", "backend": "membranempnn", "membrane_reference": "seed"},
 ])
-def test_unseeded_backends_reject_only_enabled_dedup_before_dispatch(options, name):
+def test_dedup_accepts_seeded_backends(options):
+    selected = {"design": options}
+    cfg = {"mutator": {"deduplicate_proposals": {"enabled": True}}}
+    validate_proposal_batch(cfg, {"default": {"mutators": ["design"]}}, selected, {},
+                            effective_mutators=selected)
+
+
+@pytest.mark.parametrize("name", [
+    "nemo", "dplm", "dynamicmpnn", "esmif", "esm_if1", "vdm_ligand",
+    "na_mpnn", "nampnn", "proton_pottsmpnn", "rfd4",
+])
+def test_unseeded_backends_reject_only_enabled_dedup_before_dispatch(name):
+    options = {"_type": "mpnn", "backend": "nemo"} if name == "nemo" else {"_type": name}
     policy = {"enabled": False}
     cfg = {"mutator": {"deduplicate_proposals": policy}}
     selected = {"design": options}

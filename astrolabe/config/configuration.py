@@ -28,7 +28,7 @@ class SearchAlgorithm(str, Enum):
 # Ordered for compatibility with serialized protein Beam worker settings.
 BEAM_CONTROL_FIELDS = ("width", "proposals_per_parent", "max_evaluations", "proposal_batch_size")
 
-BeamSelection = Literal["score", "min_hamming_niching", "cluster_top1"]
+BeamSelection = Literal["score", "min_hamming_niching"]
 
 
 @dataclass(frozen=True)
@@ -40,7 +40,7 @@ class BeamOptions:
     elitist_archive_size: int | None = None
     max_stagnant_generations: int | None = None
     stagnation_min_delta: float = 0.0
-    stagnation_anneal_after: int | None = None
+    stagnation_rescue_after: int | None = None
     stagnation_ancestor_rescue: bool = False
 
     @classmethod
@@ -48,11 +48,11 @@ class BeamOptions:
         return cls(**{name: search[name] for name in BEAM_OPTION_FIELDS if name in search})
 
     def __post_init__(self):
-        if self.selection_rule not in ("score", "min_hamming_niching", "cluster_top1"):
-            raise ValueError("search.selection_rule must be score, min_hamming_niching or cluster_top1")
+        if self.selection_rule not in ("score", "min_hamming_niching"):
+            raise ValueError("search.selection_rule must be score or min_hamming_niching")
         if type(self.min_beam_hamming) is not int or self.min_beam_hamming < 0:
             raise ValueError("search.min_beam_hamming must be a non-negative integer")
-        for name in ("elitist_archive_size", "max_stagnant_generations", "stagnation_anneal_after"):
+        for name in ("elitist_archive_size", "max_stagnant_generations", "stagnation_rescue_after"):
             value = getattr(self, name)
             if value is not None and (type(value) is not int or value < 1):
                 raise ValueError(f"search.{name} must be null or a positive integer")
@@ -83,7 +83,7 @@ def beam_control_values(search, *, historical=None, historical_path=None):
                 raise ValueError(f"search.{name} must be a positive integer")
             if name in values and (type(values[name]) is not int or values[name] != value):
                 raise ValueError(
-                    f"Remove conflicting search.{name} and {historical_path}.{name}; "
+                    f"Conflicting search.{name} and {historical_path}.{name}; "
                     f"keep the intended value in search.{name}"
                 )
             values[name] = value
@@ -304,9 +304,6 @@ def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
     from astrolabe.design.decision_policy import validate_rejection_penalty
 
     validate_rejection_penalty(cfg)
-    beam_search = _mapping_field(cfg, "beam_search")
-    if beam_search and cfg.get("search") is not None:
-        raise ValueError("Legacy beam_search cannot be combined with explicit search.algorithm")
     algorithm = selected_search_target(cfg)
     dedup = SequenceDedupPolicy.from_mutator(cfg.get("mutator"))
     if dedup.enabled and (
@@ -333,7 +330,13 @@ def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
             "proposal_only=true (--proposal-only) requires a run without search "
             "or recovery. Set proposal_only=false or remove search and recovery."
         )
+    beam_search = _mapping_field(cfg, "beam_search")
     if algorithm is not None:
+        if beam_search:
+            raise ValueError(
+                "Legacy beam_search cannot be combined with explicit "
+                "search.algorithm"
+            )
         if (
             algorithm != SearchAlgorithm.PROTEIN_BEAM
             and _has_protein_beam_execution(cfg)
@@ -343,7 +346,7 @@ def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
                 f"algorithm {algorithm.value!r}; use search.algorithm='protein_beam'"
             )
         search = cfg.get("search")
-        if algorithm in (SearchAlgorithm.BEAM, SearchAlgorithm.PROTEIN_BEAM, SearchAlgorithm.RNA_BEAM):
+        if algorithm in (SearchAlgorithm.BEAM, SearchAlgorithm.PROTEIN_BEAM):
             BeamOptions.from_mapping(search)
         if algorithm in (SearchAlgorithm.FEYNMAN_KAC, SearchAlgorithm.MCTS):
             extras = {

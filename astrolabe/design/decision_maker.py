@@ -100,14 +100,18 @@ def pending_sequences() -> dict[str, str]:
     }
 
 
-def _snapshot_result(result):
-    return {
+def _snapshot_result(result, details):
+    snapshot = {
         name: _copy_evidence(getattr(result, name, None) or default)
         for name, default in (
             ("complex_paths", {}), ("evaluation_records", ()),
             ("derived_structures", {}), ("candidate_groups", ()),
         )
     }
+    definitions = history_definitions(details)
+    if definitions:
+        snapshot["loss_definitions"] = definitions
+    return snapshot
 
 
 class _HistoricalScores(dict):
@@ -232,10 +236,6 @@ class Decisions:
         else:
             attempt_id = None
         result = self.evaluation_results.get(step)
-        snapshot = _snapshot_result(result)
-        definitions = history_definitions(self.scores_detail.get(step))
-        if definitions:
-            snapshot["loss_definitions"] = definitions
         record = DecisionAssessment(
             assessment_id=len(self.assessments), kind=kind, step=step,
             attempt_id=attempt_id, accepted_revision=revision, accepted=accepted,
@@ -244,7 +244,7 @@ class Decisions:
             score_details=_copy_evidence(self.scores_detail.get(step, {}) or {}),
             sequences=dict(self.sequences.get(step, {}) or {}),
             evaluation_result=result,
-            evidence_snapshot=snapshot,
+            evidence_snapshot=_snapshot_result(result, self.scores_detail.get(step)),
             decision_reason=decision_reason,
             deterministic_rejection=deterministic_rejection,
             sequence_plan=_copy_evidence(sequence_plan),

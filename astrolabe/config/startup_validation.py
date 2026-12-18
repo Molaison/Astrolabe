@@ -971,7 +971,9 @@ def validate_startup_config(
                     continue
                 if kind not in processor_names:
                     errors.append(f"{path}._type: unknown predocker {kind!r}")
-            allow_unresolved_loss = False
+            allow_unresolved_loss = not resolve_environment and kind in {
+                "net_charge", "ipsae_min", "smooth_ipsae", "unpaired_cys_delta",
+            }
             unresolved_loss_keys: set[str] | None = None
             unresolved_loss_list_indices: dict[str, set[int]] = {}
             loss_options = resolved
@@ -1265,7 +1267,15 @@ def validate_startup_config(
             if seed is not None:
                 path = f"mutator.{_alias}.initial_structure_reference"
                 references = raw.get("structure_references") or {}
-                if (raw.get("mutator") or {}).get("proposal_batch") is not None:
+                if search_target is not None:
+                    errors.append(f"{path}: cannot combine with search; step-1 conditioning "
+                                  "requires an ordinary trajectory with search omitted or null")
+                elif cfg["mutator"].get("stack_pre_update") or any(
+                    term.get("see_previous_mutations") is True for _, _, term in active_mutators
+                ):
+                    errors.append(f"{path}: cannot combine with stack_pre_update or "
+                                  "see_previous_mutations; the reference requires the initial sequence")
+                elif (raw.get("mutator") or {}).get("proposal_batch") is not None:
                     errors.append(f"{path}: cannot combine with mutator.proposal_batch; "
                                   "step-1 seed conditioning cannot span multi-step proposal batches")
                 elif (_kind != "mpnn" or options.get("multistate", "probability") != "probability"

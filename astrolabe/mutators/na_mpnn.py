@@ -215,8 +215,6 @@ class NAMPNNMutator(Mutator):
                 "parse_these_chains_only": "".join(chains),
                 "excluded": excluded_by_proto,
             }
-            if runtime_config is not None and "proposal_seed" in runtime_config:
-                mutation_input_features[oligo_name]["seed_override"] = runtime_config["proposal_seed"]
 
         return mutation_input_features
 
@@ -328,7 +326,6 @@ class NAMPNNMutator(Mutator):
                 chains_to_design=job["chains_to_design"],
                 fixed_residues=job["fixed_residues"],
                 parse_these_chains_only=job["parse_these_chains_only"],
-                seed_override=job.get("seed_override"),
             )
 
             probability_map = self._extract_probability_map(

@@ -18,15 +18,12 @@ from collections.abc import Mapping
 from contextlib import ExitStack
 import copy
 import csv
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
 
-from astrolabe.config.configuration import (
-    BEAM_CONTROL_FIELDS, BEAM_OPTION_FIELDS, BeamOptions, beam_control_values, native_beam_limits,
-)
-from astrolabe.design.beam.reporting import beam_report
+from astrolabe.config.configuration import BEAM_CONTROL_FIELDS, beam_control_values, native_beam_limits
 from astrolabe.design.legacy import capture_legacy_candidate
 from astrolabe.design.native_sequence import (
     finalize_pending_mutations,
@@ -517,7 +514,6 @@ def _rna_scientific_config(
     )
     raw["search"] = {
         "algorithm": "rna_beam",
-        **asdict(BeamOptions.from_mapping(configured_search or {})),
         "width": beam_width,
         "proposals_per_parent": proposals_per_parent,
         "max_evaluations": max_evaluations,
@@ -827,8 +823,7 @@ def _validate_archived_search(cfg):
     if validate_execution_selection(cfg) != "rna_beam":
         raise ValueError("archived refinement requires search.algorithm='rna_beam'")
     unknown = set(search) - {
-        "algorithm", "policy", *BEAM_CONTROL_FIELDS, *BEAM_OPTION_FIELDS,
-        "measurement", "initialization", "start",
+        "algorithm", "policy", *BEAM_CONTROL_FIELDS, "measurement", "initialization", "start",
         "archived_starts", "archived_start", "objective_weights", "summary_format",
         "resume", "max_proposal_requests", "prepare_only",
     }
@@ -1315,7 +1310,6 @@ def _run_rna_scientific_composition(
             "beam_search.max_proposal_requests must be a positive integer"
         )
     policy = BranchingPolicy(
-        **asdict(BeamOptions.from_mapping(provenance.scientific_config["search"])),
         **_branching_policy_settings(beam_width, proposals_per_parent,
                                      max_evaluations, proposal_request_budget,
                                      proposal_batch_size),
@@ -1452,8 +1446,7 @@ def _run_rna_scientific_composition(
                       "structure_selection": "AF3 ranking_score",
                       "proposal_order": "round_robin", "proposal_cap": policy.proposal_cap,
                       "proposal_request_budget": proposal_request_budget,
-                      "beam": selected,
-                      **beam_report(state)}
+                      "beam": selected}
             (output / "03_final_beam.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
             if not selected:
                 raise RuntimeError("generic branching search returned no selected members")
@@ -1599,7 +1592,6 @@ def execution_plan_settings(cfg, *, repeat=None) -> dict:
     selection = _validate_static_inputs(cfg, bivalent=measurement == "bivalent_geometry")
 
     return dict(**_branching_policy_settings(**controls, request_budget=proposal_request_budget),
-                **asdict(BeamOptions.from_mapping(search)),
                 measurement=measurement, initialization=initialization,
                 objective_weights=objective_weights,
                 **selection)
@@ -1626,8 +1618,7 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
     initialization = controls["initialization"]
 
     translated = copy.deepcopy(cfg)
-    legacy_search = {"initialization": initialization,
-                     **{key: controls[key] for key in BEAM_OPTION_FIELDS}}
+    legacy_search = {"initialization": initialization}
     if proposal_request_budget is not None:
         legacy_search["max_proposal_requests"] = proposal_request_budget
     archived_starts, archived_start = _archived_start_options(search, repeat, initialization)

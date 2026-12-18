@@ -78,7 +78,6 @@ class SequenceDeduplication:
                 # Keep the shared Segment and Scores objects, not a deep copy.
                 attempt = replace(request, runtime_config=runtime.copy())
                 if retries:
-                    # Zero requests an unseeded draw from NA-MPNN.
                     seed = derive_proposal_seed(run_seed, parent, retries, salt="sequence_dedup") % 2**32 or 1
                     with _retry_sampling(attempt, seed, retries * policy.temperature_boost_step):
                         result = execute_mutation(attempt)

@@ -548,29 +548,16 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
     batch = None if raw is None else ProposalBatchConfig.parse(raw)
     capacity = trajectory_buffer_capacity(cfg, batch)
     dedup = SequenceDedupPolicy.from_mutator(mutator)
-    for alias, options in (effective_mutators or {}).items():
+    selected = terms if effective_mutators is None else effective_mutators
+    for alias, options in selected.items():
         mutator_sequence_visibility(options, alias=alias)
         if dedup.enabled:
             kind = mutator_implementation(options)
-            if kind == "rfd4":
-                raise ValueError("mutator.deduplicate_proposals cannot discard joint RFD4 proposals")
-            if kind == "nemo":
+            if kind not in LIGANDMPNN_RUNNER_TYPES and kind not in LOCAL_EDIT_PROPOSAL_TYPES:
                 raise ValueError(
-                    f"mutator.deduplicate_proposals cannot use NeMO ({alias!r}): "
-                    "its worker restores a private RNG stream and cannot accept a per-attempt seed"
+                    f"mutator.deduplicate_proposals does not support {kind!r} ({alias!r}); "
+                    "deterministic resampling requires a LigandMPNN runner or an MCMC/xmix mutator"
                 )
-            if kind == "dplm":
-                raise ValueError(
-                    f"mutator.deduplicate_proposals cannot use DPLM ({alias!r}): "
-                    "ordinary cached samples are not bound to the resample seed"
-                )
-            if kind == "dynamicmpnn":
-                from astrolabe.mutators.wrappers.dynamicmpnn_multichain import FACTORY
-                if options.get("backend_factory") not in (FACTORY, FACTORY.replace(":", ".")):
-                    raise ValueError(
-                        f"mutator.deduplicate_proposals requires the seed-aware built-in "
-                        f"DynamicMPNN multichain backend for {alias!r}"
-                    )
     validate_stack_pre_update_entropy(cfg, stages, effective_mutators or terms)
     exclusive = {
         "nemo": "NeMO",

@@ -178,8 +178,8 @@ def _loss_scalar(raw):
 
 
 def _clamp(x, lo, hi):
-    if not math.isfinite(x):
-        raise ValueError(f"clamp requires finite x, got x={x!r}")
+    if not all(math.isfinite(value) for value in (x, lo, hi)):
+        raise ValueError(f"clamp requires finite x, lo and hi, got x={x!r}, lo={lo!r}, hi={hi!r}")
     if not lo <= hi:
         raise ValueError(f"clamp requires lo <= hi, got lo={lo!r}, hi={hi!r}")
     return min(max(x, lo), hi)

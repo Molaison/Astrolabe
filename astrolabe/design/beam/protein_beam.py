@@ -290,6 +290,8 @@ def validate_config(cfg):
             OmegaConf.to_container(term, resolve=False), effective_mutator_fields(term)
         ), resolve=False,
     )
+    if term.get("initial_structure_reference") is not None:
+        raise ValueError("initial_structure_reference is not supported by protein_beam search")
     if (implementation != "mpnn" or term.get("backend") != "ligandmpnn"
             or mpnn_mutator_variant(term) != "ligandmpnn"
             or not term.position_selector or bool(term.get("fallback_to_all_mutable_if_selector_empty", True))):
@@ -1288,6 +1290,8 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                 proposal_batch_size=proposal_batch_size, evaluation_width=in_flight,
                 pipeline=bool(settings.get("pipeline_proposals", False)),
                 **{name: controls[name] for name in BEAM_OPTION_FIELDS},
+                member_sequences=lambda member: {"A": member.key},
+                member_sequences_identity="protein-beam-sequence-A/v1",
                 selection=select_members if native_selection else None,
                 selection_identity=digest + "/selection" if native_selection else None,
                 archive_selection=str(settings.get("selection", "weighted")) == "pareto",

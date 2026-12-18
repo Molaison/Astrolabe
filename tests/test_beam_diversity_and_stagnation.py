@@ -1,4 +1,4 @@
-"""Behavior of shared Beam selection, stagnation and terminal RNA reporting."""
+"""Behavior of shared Beam selection, stagnation and reporting."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -15,8 +15,6 @@ from astrolabe.design.branching import BranchingPolicy
 from astrolabe.design.coordinator import drive
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.store import DataStore, JSONCodec
-from astrolabe.design.beam.rna_beam import run_configured_refinement
-from test_4o9_rna_provenance_and_batch import rna_cpu
 
 
 def _policy(**overrides):
@@ -24,7 +22,9 @@ def _policy(**overrides):
         "width": 2, "proposals_per_parent": 1, "max_evaluations": 32,
         "proposal_cap": 32, "max_generations": 1, "seed": 7,
         "evaluation_seed": 13, "proposal_batch_size": 8,
-        "evaluation_width": 8, **overrides,
+        "evaluation_width": 8,
+        "member_sequences": lambda member: {str(i): s for i, s in enumerate(member.key.split(":"))},
+        **overrides,
     })
 
 
@@ -74,13 +74,8 @@ def _ids(members):
     ("score", 3, (0, 1, 2)),
     ("min_hamming_niching", 3, (0, 2, 4)),
     ("min_hamming_niching", 5, (0, 2, 4, 5, 1)),
-    ("cluster_top1", 3, (0, 4, 5)),
-    ("cluster_top1", 4, (0, 4, 5, 1)),
 ])
 def test_diversity_selection_and_score_backfill(rule, width, expected):
-    # AAAA and CCAA are exactly 2 apart. CAAA bridges them with two
-    # distance-1 edges, so single linkage puts all three in one cluster.
-    # GGAA is exactly 2 away from AAAA, CCAA and GGGG; it stays separate.
     rows = [("AAAA", 10.), ("CAAA", 10.), ("CCAA", 9.),
             ("ACAA", 8.), ("GGGG", 7.), ("GGAA", 6.)]
     options = dict(width=width, proposals_per_parent=5, selection_rule=rule,
@@ -106,14 +101,28 @@ def test_score_reports_unavailable_hamming(missing):
 
 
 @pytest.mark.parametrize("missing", [{}, None], ids=["chemical", "none"])
-@pytest.mark.parametrize("rule", ["min_hamming_niching", "cluster_top1"])
-def test_diversity_rejects_unavailable_sequence(missing, rule):
+def test_diversity_rejects_unavailable_sequence(missing):
     with pytest.raises(ValueError, match="sequence"):
         _run(
-            [("AA", 2.), ("ligand", 1.)], selection_rule=rule, min_beam_hamming=1,
+            [("AA", 2.), ("ligand", 1.)], selection_rule="min_hamming_niching", min_beam_hamming=1,
             member_sequences=lambda member: missing if member.id else {"A": member.key},
             member_sequences_identity="mixed-candidates",
         )
+
+
+@pytest.mark.parametrize("options", [
+    {"selection_rule": "min_hamming_niching"}, {"stagnation_ancestor_rescue": True},
+])
+def test_distance_policy_requires_explicit_sequences(options):
+    with pytest.raises(ValueError, match="member_sequences"):
+        _policy(member_sequences=None, **options)
+
+
+def test_opaque_keys_do_not_report_hamming():
+    states, _ = _run([("id:1", 3.), ("id:2", 2.)], member_sequences=None)
+    row = states[-1].generations[-1]
+    assert row.frontier_pairwise_hamming_mean is None
+    assert row.frontier_pairwise_hamming_min is None
 
 
 def test_rescue_rejects_unavailable_ancestor_sequence():
@@ -150,8 +159,8 @@ def test_elitist_archive_keeps_displaced_best():
     assert final.best_score == 10.
 
 
-@pytest.mark.parametrize("ids", [(0, 0), (2, 0), (1, 0), (0, 1, 2)],
-                         ids=["duplicate", "score-order", "tie-order", "oversized"])
+@pytest.mark.parametrize("ids", [(0, 0), (2, 0), (1, 0), (0, 1, 2), (1, 2), ()],
+                         ids=["duplicate", "score-order", "tie-order", "oversized", "missing-best", "empty"])
 def test_rejects_corrupt_restored_elitist_archive(ids):
     options = dict(width=3, proposals_per_parent=2, elitist_archive_size=2)
     states, _ = _run([("AA", 3.), ("AC", 3.), ("CC", 1.)], **options)
@@ -163,6 +172,26 @@ def test_rejects_corrupt_restored_elitist_archive(ids):
         _policy(**options).selected(restored)
 
 
+def test_stagnation_tracks_only_eligible_improvements():
+    # Duplicate proposals use the second slot without adding evaluations.
+    states, _ = _run(
+        [("AA", 5.), ("AC", 6.), ("CC", 100.), ("CG", 7.), ("CG", 7.), ("GG", 8.), ("GG", 8.)],
+        ineligible=("CC",), width=1, proposals_per_parent=2, quota_mode="attempts",
+        max_generations=3, max_stagnant_generations=2,
+    )
+    assert [state.best_score for state in states] == [5., 6., 7., 8.]
+    assert [state.stagnant_generations for state in states] == [0, 0, 0, 0]
+    assert states[-1].stop_reason == "generation_limit"
+    assert _ids(states[-1].elitist_archive) == (2,)
+
+
+def test_no_eligible_member_has_no_stagnation_baseline():
+    states, _ = _run([("AA", 100.)], ineligible=("AA",))
+    assert states[-1].best_score is None
+    assert states[-1].generations[-1].best_score is None
+    assert states[-1].stagnant_generations == 0
+
+
 def test_evaluation_budget_takes_priority_over_stagnation():
     states, _ = _run([("AA", 2.), ("AC", 1.)], max_generations=3,
                      max_evaluations=2, max_stagnant_generations=1)
@@ -171,33 +200,32 @@ def test_evaluation_budget_takes_priority_over_stagnation():
     assert final.stop_reason == final.generations[-1].stop_reason == "evaluation_budget"
 
 
-def test_stagnation_delta_annealing_reset_and_early_stop(tmp_path):
+def test_stagnation_delta_reset_and_early_stop(tmp_path):
     data = DataStore(tmp_path)
     states, jobs = _run(
         [("AAAA", 1.), ("CAAA", 1.25), ("CCAA", 2.),
          ("CCCA", 2.25), ("CCCC", 2.375)],
         width=1, max_generations=10, max_stagnant_generations=2,
-        stagnation_min_delta=0.5, stagnation_anneal_after=1,
+        stagnation_min_delta=0.5,
         elitist_archive_size=2, data=data,
     )
     assert [state.stagnant_generations for state in states] == [0, 1, 0, 1, 2]
-    assert [state.proposal_step_hint for state in states[:4]] == [None, 1, None, 1]
     assert states[0].best_score == 1.
     assert states[2].best_score == 2.
     assert states[-1].stop_reason == "stagnant_generations_exhausted"
     assert [job.id for job in jobs if job.phase == "evaluate"] == list(range(5))
     assert [job.id for job in jobs if job.phase == "propose"] == list(range(1, 5))
 
-    annealed = states[1]
-    assert _ids(annealed.elitist_archive) == (1, 0)
+    first_stagnation = states[1]
+    assert _ids(first_stagnation.elitist_archive) == (1, 0)
     codec = branch_codec(BranchingState)
-    assert codec.decode(codec.encode(annealed)) == annealed
+    assert codec.decode(codec.encode(first_stagnation)) == first_stagnation
     store = BranchCheckpointStore(data)
     references = [store.put(state, codec) for state in states]
     legacy = store.put(BranchingState(next_evaluation=1), codec)
     data.persist((*references, legacy))
     restored = BranchCheckpointStore(DataStore(tmp_path))
-    assert restored.get(references[1], codec) == annealed
+    assert restored.get(references[1], codec) == first_stagnation
     assert restored.get(references[-1], codec) == states[-1]
     assert restored.get(legacy, codec).stagnant_generations == 0
 
@@ -214,6 +242,16 @@ def test_width_one_rescue_does_not_lose_best_or_charge_it_again():
     assert [job.id for job in jobs if job.phase == "evaluate"] == [0, 1, 2, 3]
 
 
+def test_rescue_waits_for_configured_stagnant_generation():
+    states, _ = _run(
+        [("AA", 2.), ("CC", 4.), ("CG", 1.), ("AG", 3.), ("GG", 1.)],
+        width=1, max_generations=4, min_beam_hamming=2,
+        stagnation_ancestor_rescue=True, stagnation_rescue_after=2,
+    )
+    assert states[2].generations[-1].rescue_reason is None
+    assert states[3].generations[-1].rescued_member_id == 0
+
+
 def test_ancestor_rescue_reuses_diverse_eligible_member_without_extra_calls():
     rows = [("AAAA", 9.), ("CCAA", 10.), ("GGGG", 8.),
             ("CCCA", 9.5), ("UUUU", 9.75)]
@@ -223,7 +261,7 @@ def test_ancestor_rescue_reuses_diverse_eligible_member_without_extra_calls():
     )]
     options = dict(width=2, proposals_per_parent=4, max_generations=10,
                    selection_rule="min_hamming_niching", min_beam_hamming=2,
-                   max_stagnant_generations=2, stagnation_anneal_after=1,
+                   max_stagnant_generations=2, stagnation_rescue_after=1,
                    elitist_archive_size=2,
                    ineligible=("UUUU",))
     control, control_jobs = _run(rows, **options)
@@ -238,7 +276,6 @@ def test_ancestor_rescue_reuses_diverse_eligible_member_without_extra_calls():
     assert rescued[2].best_score == rescued[1].best_score == 10.
     assert _ids(rescued[2].elitist_archive) == (1, 4)
     assert not rescued[2].elitist_archive[1].eligible
-    assert rescued[2].proposal_step_hint == 1
     assert rescued[2].generations[-1].rescued_member_id == 2
     assert rescued[2].generations[-1].rescue_reason == "ancestor_rescued"
     assert {job.parent.id for job in rescued_jobs
@@ -255,7 +292,8 @@ def test_ancestor_rescue_reuses_diverse_eligible_member_without_extra_calls():
 @pytest.mark.parametrize("override", [
     {"selection_rule": "unknown"}, {"min_beam_hamming": -1},
     {"elitist_archive_size": -1}, {"max_stagnant_generations": -1},
-    {"stagnation_min_delta": -0.1}, {"stagnation_anneal_after": -1},
+    {"stagnation_min_delta": -0.1}, {"stagnation_rescue_after": 0},
+    {"stagnation_rescue_after": True},
 ])
 def test_invalid_beam_controls(override):
     with pytest.raises(ValueError):
@@ -268,7 +306,7 @@ def test_generic_beam_compares_candidate_tokens_not_assignment_digests(tmp_path,
     from test_phase2_refinement_retention import _base_config, _install_deterministic_components
 
     cfg = _base_config(tmp_path, max_evaluations=5, proposals_per_parent=1)
-    cfg.search.selection_rule = "cluster_top1"
+    cfg.search.selection_rule = "min_hamming_niching"
     cfg.search.min_beam_hamming = 2
     cfg.search.max_stagnant_generations = 1
     cfg.search.stagnation_min_delta = 100.
@@ -279,7 +317,7 @@ def test_generic_beam_compares_candidate_tokens_not_assignment_digests(tmp_path,
     finally:
         global_config.reset()
     assert len(calls) == 2
-    assert summary["search"]["selection_rule"] == "cluster_top1"
+    assert summary["search"]["selection_rule"] == "min_hamming_niching"
     assert summary["search"]["stop_reason"] == "stagnant_generations_exhausted"
     assert summary["generations"][-1]["frontier_pairwise_hamming_mean"] == 1
     assert len(summary["elitist_archive"]) == 2
@@ -304,47 +342,3 @@ def test_protein_beam_export_preserves_committed_niches_and_archive(tmp_path):
     saved = json.loads((tmp_path / "final_beam.json").read_text())
     assert [item["sequence"] for item in saved["beam"]] == ["AA", "CC"]
     assert [item["sequence"] for item in saved["elitist_archive"]] == ["AA", "AC"]
-
-
-def test_rna_stagnation_writes_complete_final_beam(rna_cpu):
-    cfg, output, observed = rna_cpu
-    cfg.search.width = 4
-    cfg.search.max_evaluations = 12
-    cfg.search.selection_rule = "min_hamming_niching"
-    cfg.search.min_beam_hamming = 2
-    cfg.search.elitist_archive_size = 2
-    cfg.search.max_stagnant_generations = 1
-    cfg.search.stagnation_min_delta = 1.
-    result = run_configured_refinement(
-        cfg, RepeatRun(index=0, total=1, seed=71, output=output),
-    )
-    report = json.loads((output / "03_final_beam.json").read_text())
-    assert observed["evaluations"] == [0, 1, 2, 3]
-    assert observed["proposals"] == [3]
-    assert report["evaluations"] == result["evaluations"] == 4
-    assert report["proposals"] == 3 and not report["budget_complete"]
-    assert report["stop_reason"] == "stagnant_generations_exhausted"
-    assert {member["evaluation_id"] for member in report["beam"]} == {0, 1, 2, 3}
-
-    root, last = report["generations"]
-    assert (root["generation"], last["generation"]) == (0, 1)
-    assert (root["stagnant_generations"], last["stagnant_generations"]) == (0, 1)
-    assert root["stop_reason"] is None
-    assert last["stop_reason"] == report["stop_reason"]
-    for generation in (root, last):
-        assert {"frontier_pairwise_hamming_mean", "frontier_pairwise_hamming_min",
-                "elitist_archive", "rescue_reason"} <= generation.keys()
-    # The CPU mutator changes one distinct root position per proposal. The
-    # three root-child distances are 1 and the three child-child distances 2.
-    assert last["frontier_pairwise_hamming_mean"] == pytest.approx(1.5)
-    assert last["frontier_pairwise_hamming_min"] == 1
-    scores = {member["evaluation_id"]: member["score"] for member in report["beam"]}
-    expected_archive = [{"evaluation_id": i, "score": scores[i]} for i in (3, 2)]
-    assert root["elitist_archive"] == [{"evaluation_id": 0, "score": scores[0]}]
-    assert last["elitist_archive"] == expected_archive
-    archive_projection = [
-        {"evaluation_id": item["evaluation_id"], "score": item["score"]}
-        for item in report["elitist_archive"]
-    ]
-    assert archive_projection == expected_archive
-    assert all(item["eligible"] for item in report["elitist_archive"])

@@ -37,8 +37,7 @@ def _configured_cfg(tmp_path: Path, **execution_overrides):
             },
             "evaluator": {"alphafold3": {"service_socket": None}},
             "search": {
-                "algorithm": "branching",
-                "owner": "isolated_native",
+                "algorithm": "protein_beam",
                 "execution": execution,
             },
         }
@@ -64,8 +63,6 @@ def test_configured_branching_rejects_conflicting_selection_before_run(
 
 def test_protein_beam_rejects_bool_as_duplicate_stagnation_limit(tmp_path, monkeypatch):
     cfg = _configured_cfg(tmp_path)
-    del cfg.search.owner
-    cfg.search.algorithm = "protein_beam"
     cfg.search.max_stagnant_generations = 1
     cfg.protein_beam.max_stagnant_generations = True
     repeat = RepeatRun(index=0, total=1, seed=29, output=tmp_path / "out")

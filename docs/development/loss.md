@@ -354,13 +354,13 @@ stages:
     acceptance_gate: "kept == 1 and abs(charge) <= 4"
 ```
 
-- `clamp(x, lo, hi)` 只限制该标量在表达式中的贡献，不修改原始测量。上下界可相等。非有限的 `x` 或反序的上下界会报错。
+- `clamp(x, lo, hi)` 只限制该标量在表达式中的贡献，不修改原始测量。上下界可相等。`x`、`lo`、`hi` 都必须是有限数，且 `lo <= hi`。
 - `ipsae_min` 和 `smooth_ipsae` 默认 `pool_chains: false`，逐链对计算两个方向。设为 true 时，先分别合并两个非空且不相交的选区，再计算两个方向。两者都先在样本内归约，再取样本均值。默认 `pae_level: residue`；`native_token` 需要逐样本 PAE 和参考帧掩码。
 - `ipsae_min` 只计入 PAE 严格小于 `pae_cutoff`（默认 10 Å）的条目。每行按合格数计算 d0 和均值，无合格条目时为零。每个方向取最高行分，再取所有链对、方向的最小值。新条目进入均值时硬分数可能下降。
-- `smooth_ipsae` 是全局连续、逐元素单调的界面势，取值在 `(0, 1]`，不与硬分数逐点等价。令 `c = pae_cutoff > 0`，每个非负 PAE 值 `x` 的分数为 `p(x) = 1 / (1 + (x/c)²)`。这里 c 是半分距离，不筛掉远端条目。每行对全部伙伴取算术均值，每个方向取最高行分。所有链对、方向的最低分和平均分各占一半。因此较弱方向权重更高，较强方向的改善也有贡献。
+- `smooth_ipsae` 是独立的连续、逐元素单调的界面势，取值在 `(0, 1]`，与硬阈值指标 `ipsae_min` 不逐点等价。令 `c = pae_cutoff > 0`，每个非负 PAE 值 `x` 的分数为 `p(x) = 1 / (1 + (x/c)²)`。这里 c 是半分距离，不筛掉远端条目。每行对全部伙伴取算术均值，每个方向取最高行分。所有链对、方向的最低分和平均分各占一半。因此较弱方向权重更高，较强方向的改善也有贡献。
   对固定选区，`p′(x) = −2x / (c²(1 + (x/c)²)²) ≤ 0`。固定分母的均值、最大值、最小值和正权重求和都连续且保持单调。因此降低任一 PAE 不会降分，降低最高分行内的任一正 PAE 会提高分数。非最高分行改善后若仍未胜出，分数可不变。极值并列处不保证可微。
 - 以下六个序列指标支持 `evaluator: []`，使用当前候选的 `mutated_sequence`，`included_protomers` 是逗号分隔的蛋白名。`net_charge` 是各链 Biopython ProtParam 电荷之和，各有独立末端，`ph` 范围 0 到 14。疏水集合为 `AVILMFWY`，`hydrophobic_fraction` 按总长度计算，`max_hydrophobic_patch` 不跨链拼接。`cys_count` 统计 C 总数。
-- `conserved_cys_preserved` 要求所有指定的 1-based 位点均为 C，返回 1 或 0。`unpaired_cys_delta` 另需显式 `reference_sequence` 和不重复的 `pairs`，如 `reference_sequence: CAAC`、`pairs: [[1, 4]]`。每条链按 C 总数减去两倍完整参考对数，再减去参考游离数。该指标要求等长；两个指标均不证明实际成键。预检在已知序列或可读结构片段中发现至少两个未固定、未被 cyclization 锁定的 C 时提醒。此保守提示不判断几何、动态 Selector 或实际成键，不自动锁定。
+- `conserved_cys_preserved` 要求所有指定的 1-based 位点均为 C，返回 1 或 0。`unpaired_cys_delta` 另需显式 `reference_sequence` 和不重复的 `pairs`，如 `reference_sequence: CAAC`、`pairs: [[1, 4]]`。每条链按 C 总数减去两倍完整参考对数，再减去参考游离数。该指标要求等长；两个指标均不证明实际成键。预检只在位置确定的序列片段中检查 Cys。关闭路径检查时不读取结构文件；变长片段之后的位点不按长度上界推算。发现至少两个未固定、未被 cyclization 锁定的 C 时提醒。此保守提示不判断几何、动态 Selector 或实际成键，不自动锁定。
 
 ### 数据生命周期和恢复
 

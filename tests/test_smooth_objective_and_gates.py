@@ -271,7 +271,7 @@ def test_validation_warns_only_for_unlocked_cys(tmp_path, caplog):
               "b": {"proto": "A", "pos": 95, "atom": "SG"}}]
     assert "unlocked Cys" not in validate(seqs={"A": seq}, cyclization={"bonds": bonds})
     source = pdb(tmp_path / "input.pdb", {"X": "CAAC"})
-    assert "unlocked Cys" in validate(seqs={"A": "file:X"}, named_files={"file": str(source)}, dry_run=True)
+    assert "unlocked Cys" not in validate(seqs={"A": "file:X"}, named_files={"file": str(source)}, dry_run=True)
 
 
 @pytest.mark.parametrize("term", [
@@ -366,6 +366,31 @@ def test_initial_reference_validation(seeded_config):
         validate(**config)
 
 
+@pytest.mark.parametrize("algorithm", ["protein_beam", "beam", "sequential"])
+def test_step_one_seed_rejects_explicit_search(seeded_config, algorithm):
+    search = {"algorithm": algorithm}
+    if algorithm == "protein_beam":
+        search["execution"] = {
+            "socket_path": None, "workers": 1, "in_flight": 1,
+            "resume": False, "retry_interrupted": False,
+        }
+    with pytest.raises(StartupValidationError, match=r"initial_structure_reference.*search"):
+        validate(**seeded_config, search=search)
+    del seeded_config["mutator"]["mutator_terms"]["design"]["initial_structure_reference"]
+    validate(**seeded_config, search=search)
+
+
+@pytest.mark.parametrize("setting", ["see_previous_mutations", "stack_pre_update"])
+def test_step_one_seed_rejects_pre_update(seeded_config, setting):
+    mutator = seeded_config["mutator"]
+    if setting == "stack_pre_update":
+        mutator[setting] = True
+    else:
+        mutator["mutator_terms"]["design"][setting] = True
+    with pytest.raises(StartupValidationError, match=rf"initial_structure_reference.*{setting}"):
+        validate(**seeded_config)
+
+
 @pytest.mark.parametrize("batch", [
     {"count": 2},
     {"count": 2, "mode": "pool"},
@@ -381,3 +406,112 @@ def test_step_one_seed_rejects_proposal_batch(seeded_config, batch):
     seeded_config["evaluator"] = {"evaluator_terms": {"model": {"_type": "dummy", "write_structure": True}}}
     with pytest.raises(StartupValidationError, match=r"initial_structure_reference.*proposal_batch"):
         validate(**seeded_config)
+
+
+@pytest.mark.parametrize("kind, options", [
+    ("net_charge", {"included_protomers": "A", "ph": "${settings.ph}"}),
+    ("ipsae_min", {"chain_a": "A", "chain_b": "B",
+                   "pool_chains": "${settings.pool}", "pae_level": "${settings.level}",
+                   "pae_cutoff": "${settings.cutoff}"}),
+    ("smooth_ipsae", {"chain_a": "A", "chain_b": "B",
+                      "pool_chains": "${settings.pool}", "pae_level": "${settings.level}",
+                      "pae_cutoff": "${settings.cutoff}"}),
+    ("unpaired_cys_delta", {"included_protomers": "A",
+                            "reference_sequence": "${settings.reference}", "pairs": [[1, 5]]}),
+    ("unpaired_cys_delta", {"included_protomers": "A",
+                            "reference_sequence": "CAAAC", "pairs": "${settings.pairs}"}),
+    ("unpaired_cys_delta", {"included_protomers": "A",
+                            "reference_sequence": "CAAAC", "pairs": [[1, "${settings.site}"]]}),
+])
+def test_metric_validation_defers_unresolved_fields_only_in_preview(kind, options):
+    from astrolabe.config.loss_config import loss_parameter_errors
+
+    metadata = loss_index()[kind]
+    kwargs = dict(path="loss.loss_terms.metric", kind=kind,
+                  required=metadata.required_params, optional=metadata.optional_params)
+    assert not list(loss_parameter_errors(options, allow_unresolved=True, **kwargs))
+    assert list(loss_parameter_errors(options, allow_unresolved=False, **kwargs))
+
+
+def test_unresolved_metric_field_does_not_hide_invalid_sibling():
+    from astrolabe.config.loss_config import loss_parameter_errors
+
+    metadata = loss_index()["smooth_ipsae"]
+    errors = list(loss_parameter_errors(
+        {"chain_a": "A", "chain_b": "B", "pool_chains": "${settings.pool}",
+         "pae_level": "invalid", "pae_cutoff": 0},
+        path="loss.loss_terms.metric", kind="smooth_ipsae",
+        required=metadata.required_params, optional=metadata.optional_params,
+        allow_unresolved=True,
+    ))
+    assert len(errors) == 2
+    assert any(".pae_level:" in error for error in errors)
+    assert any(".pae_cutoff:" in error for error in errors)
+
+
+def test_sequence_loss_fields_can_be_deferred_in_startup_preview():
+    cfg = OmegaConf.create({
+        "enable_pyrosetta": False,
+        "seqs": {"A": "CAAAC"},
+        "loss": {"loss_terms": {
+            "kept": {"_type": "conserved_cys_preserved", "included_protomers": "A",
+                     "positions": "${settings.positions}"},
+            "charge": {"_type": "net_charge", "included_protomers": "A", "ph": "${settings.ph}"},
+            "free": {"_type": "unpaired_cys_delta", "included_protomers": "A",
+                     "reference_sequence": "${settings.reference}", "pairs": "${settings.pairs}"},
+        }},
+    })
+    active = validate_startup_config(cfg, check_dependencies=False, resolve_environment=False)
+    assert set(active) == {"kept", "charge", "free"}
+
+
+def test_cys_preview_does_not_use_random_length_upper_bound_as_offset():
+    from astrolabe.config.task_references import sequence_inventory
+
+    seqs = {"A": "5-10 CAAAC", "B": "5-10@span", "C": "span CAAAC"}
+    bounds, segments, _ = sequence_inventory(
+        seqs, {}, {}, check_paths=False,
+        fail=lambda path, message: pytest.fail(f"{path}: {message}"),
+    )
+    assert bounds == {"A": 15, "B": 10, "C": 15}
+    assert not segments.mutable_cys
+    assert "unlocked Cys positions" not in validate(seqs={"A": "5-10 CAAAC"})
+    assert "[6, 10]" in validate(seqs={"A": "5-5 CAAAC"})
+    assert "[1, 5]" in validate(seqs={"A": "CAAAC 5-10 CAAAC"})
+
+
+def test_cys_preview_respects_check_paths_false(tmp_path, monkeypatch):
+    from astrolabe.config.task_references import sequence_inventory
+
+    source = pdb(tmp_path / "input.pdb", {"X": "CAAC"})
+    files = {"file": str(source)}
+    seqs = {"A": "file:X"}
+
+    def unexpected_read(filename):
+        pytest.fail(f"structure read with check_paths=False: {filename}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("astrolabe.core.structure_parser.create_structure_parser", unexpected_read)
+        bounds, segments, structure = sequence_inventory(
+            seqs, {}, files, check_paths=False,
+            fail=lambda path, message: pytest.fail(f"{path}: {message}"),
+        )
+        assert bounds == {"A": None}
+        assert not segments.mutable_cys
+        assert structure("file") is None
+        message = validate(seqs=seqs, named_files=files, dry_run=True)
+        assert "unlocked Cys positions" not in message
+
+    assert "[1, 4]" in validate(seqs=seqs, named_files=files)
+
+
+@pytest.mark.parametrize("lo, hi", [
+    (-float("inf"), float("inf")),
+    (-float("inf"), 1.0),
+    (0.0, float("inf")),
+    (float("nan"), 1.0),
+    (0.0, float("nan")),
+])
+def test_clamp_rejects_nonfinite_bounds(lo, hi):
+    with pytest.raises(ValueError, match="finite"):
+        _clamp(0.5, lo, hi)

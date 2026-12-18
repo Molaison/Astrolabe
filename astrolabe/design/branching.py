@@ -11,7 +11,6 @@ from dataclasses import dataclass, replace
 import inspect
 from itertools import combinations
 import math
-import re
 from typing import Literal
 
 from astrolabe.config.configuration import BeamOptions, BeamSelection
@@ -129,11 +128,6 @@ def _default_selection(
     return tuple(sorted(members, key=lambda item: (-item.score, item.id))[:width])
 
 
-def _sequence_key_parts(member: BranchMember) -> SequenceParts:
-    # Protein/RNA adapters use sequence keys. Opaque labels need a projection.
-    return {str(index): chain for index, chain in enumerate(re.split(r"[:/|]", member.key))}
-
-
 def _required_sequences(member: BranchMember, extract: MemberSequences) -> SequenceParts:
     parts = extract(member)
     if not parts:
@@ -170,25 +164,14 @@ def _diverse_selection(
     parts = {member.id: _required_sequences(member, sequences) for member in ranked}
     if options.min_beam_hamming == 0:
         return tuple(ranked[:width])
-    remaining = set(parts)
     leaders = []
     for member in ranked:
-        if member.id not in remaining:
+        if any(_hamming(parts[member.id], parts[leader.id]) < options.min_beam_hamming
+               for leader in leaders):
             continue
         leaders.append(member)
         if len(leaders) == width:
             return tuple(leaders)
-        remaining.remove(member.id)
-        # Niching removes only the leader's neighbours. Single linkage also
-        # visits their neighbours, so a lower-scoring bridge can join clusters.
-        pending = [member.id]
-        while pending:
-            source = parts[pending.pop()]
-            neighbours = {i for i in remaining
-                          if _hamming(source, parts[i]) < options.min_beam_hamming}
-            remaining.difference_update(neighbours)
-            if options.selection_rule == "cluster_top1":
-                pending.extend(neighbours)
     chosen = {item.id for item in leaders}
     backfill = [item for item in ranked if item.id not in chosen]
     return tuple(leaders + backfill[:width - len(leaders)])
@@ -363,7 +346,7 @@ class BranchingPolicy:
         elitist_archive_size: int | None = None,
         max_stagnant_generations: int | None = None,
         stagnation_min_delta: float = 0.0,
-        stagnation_anneal_after: int | None = None,
+        stagnation_rescue_after: int | None = None,
         stagnation_ancestor_rescue: bool = False,
         member_sequences: MemberSequences | None = None,
         member_sequences_identity: str | Key | None = None,
@@ -424,13 +407,17 @@ class BranchingPolicy:
             elitist_archive_size=elitist_archive_size,
             max_stagnant_generations=max_stagnant_generations,
             stagnation_min_delta=stagnation_min_delta,
-            stagnation_anneal_after=stagnation_anneal_after,
+            stagnation_rescue_after=stagnation_rescue_after,
             stagnation_ancestor_rescue=stagnation_ancestor_rescue,
         )
-        self.member_sequences = member_sequences or _sequence_key_parts
+        if member_sequences is None and (
+            self.beam.selection_rule == "min_hamming_niching" or self.beam.stagnation_ancestor_rescue
+        ):
+            raise ValueError("Hamming niching and ancestor rescue require a member_sequences extractor")
+        self.member_sequences = member_sequences
         sequence_identity = _callback_identity(
             "member_sequences", member_sequences, member_sequences_identity,
-            default="sequence-key-parts/v1",
+            default="no-member-sequences/v1",
         )
         if algorithm != "beam" and (self.beam != BeamOptions() or member_sequences is not None):
             raise ValueError("Beam options require algorithm='beam'")
@@ -649,17 +636,10 @@ class BranchingPolicy:
             if state.feynman_kac is not None or state.mcts is not None:
                 raise ValueError("beam checkpoint contains another algorithm's state")
             archive = state.elitist_archive
-            if archive:
+            if archive is not None:
                 capacity = self.beam.elitist_archive_size or self.width
-                if len(archive) > capacity:
-                    raise ValueError(f"Beam elitist_archive exceeds capacity {capacity}")
-                if len({item.id for item in archive}) != len(archive):
-                    raise ValueError("Beam elitist_archive contains duplicate member IDs")
-                if archive != _default_selection(archive, capacity):
-                    raise ValueError("Beam elitist_archive must be sorted by (-score, id)")
-                by_id = {member.id: member for member in state.records}
-                if any(by_id.get(item.id) != item for item in archive):
-                    raise ValueError("Beam archive refers to an unknown evaluation")
+                if archive != _default_selection(state.records, capacity):
+                    raise ValueError(f"Beam elitist_archive must contain the exact top {capacity} evaluations by (-score, id)")
         elif self.algorithm == "feynman_kac":
             if state.feynman_kac is None or state.mcts is not None:
                 raise ValueError("Feynman-Kac checkpoint has invalid algorithm state")
@@ -1645,21 +1625,18 @@ class BranchingPolicy:
         archive = state.elitist_archive
         if archive is None:  # v1 checkpoint from before archive tracking
             archive = _default_selection(state.records, options.elitist_archive_size or self.width)
-        best = archive[0].score if archive else None
+        best = state.best_score
         previous = history[-1].best_score if history else None
         stagnant = 0
-        if previous is not None and (best is None or best <= previous + options.stagnation_min_delta):
+        if previous is not None and best is not None and best <= previous + options.stagnation_min_delta:
             stagnant = state.stagnant_generations + 1
         if (selected and reason is None and options.max_stagnant_generations is not None
                 and stagnant >= options.max_stagnant_generations):
             reason = "stagnant_generations_exhausted"
 
-        anneal = options.stagnation_anneal_after
-        # Advisory only: the mutation owner still enforces stages.*.mutation_num.
-        hint = 1 if anneal is not None and stagnant >= anneal else None
         rescue_reason = rescued_id = None
         if (reason is None and options.stagnation_ancestor_rescue
-                and stagnant == (anneal or 1)):
+                and stagnant == (options.stagnation_rescue_after or 1)):
             active = {item.id for item in selected}
             historical = (
                 item for item in state.records
@@ -1681,7 +1658,7 @@ class BranchingPolicy:
                     rescue_reason = "ancestor_rescued"
                     break
 
-        distances = _frontier_distances(selected, self.member_sequences)
+        distances = _frontier_distances(selected, self.member_sequences) if self.member_sequences is not None else []
         row = BeamGeneration(
             generation=state.generation,
             next_evaluation=state.next_evaluation,
@@ -1691,7 +1668,6 @@ class BranchingPolicy:
             best_score=best,
             stagnant_generations=stagnant,
             elitist_archive=tuple((item.id, item.score) for item in archive),
-            proposal_step_hint=hint,
             rescue_reason=rescue_reason,
             rescued_member_id=rescued_id,
             stop_reason=reason,

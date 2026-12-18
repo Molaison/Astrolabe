@@ -1,126 +1,66 @@
 # Architecture convergence implementation ledger
 
-## Astrolabe-8gn · 顺序轨迹折叠前序列去重（2026-12-18）
+<a id="beam-2du"></a>
+## Wave 1 审计复验 · Astrolabe-8gn、kb4、2du（2026-12-18）
 
-基线 `abeea759`，活动分支 `feat/opt-seq-core`，仅在指定工作树交接，不提交、不合并。
-见[配置与计数定义](repository_mental_model.md#普通顺序轨迹的折叠前序列去重)。
-验收使用指定 Apptainer A13 容器和脚本化 CPU 组件。执行命令如下。
+比较基线为 `bfdb4e5a`，审计对象为其后至 `da1fb13d` 的三次修改。以下结果来自
+`fix/opt-wave1-trim-and-harden` 工作树，取代此前三个开发分支各自的验收结论。
+在 f102.hn.org 使用 A13 Apptainer 容器的即时 CPU 资源。架构检查用宿主 Python 3.9.21。
+pytest 在临时目录内创建并读取检查点、结构输入和导出文件。
 
 ```bash
-cd /tmp/zpzeng/astrolabe-opt-wt/wt-seq
-/tmp/zpzeng/astrolabe-opt-wt/run_pytest.sh /tmp/zpzeng/astrolabe-opt-wt/wt-seq -q \
+cd /tmp/zpzeng/astrolabe-opt-wt/wt-fix
+../run_pytest.sh "$PWD" -q \
   tests/test_sequence_dedup.py tests/test_native_flow_parity.py \
-  tests/test_native_refinement_recovery.py tests/test_decision_assessments.py \
-  tests/test_native_launcher.py tests/test_native_scores_retention.py
+  tests/test_native_refinement_recovery.py tests/test_smooth_objective_and_gates.py \
+  tests/test_loss_registration.py tests/test_losses_boundary_hygiene.py \
+  tests/test_sequence_residue_fraction.py tests/test_phase6_losses_pure.py \
+  tests/test_beam_diversity_and_stagnation.py tests/test_design_branching.py \
+  tests/test_design_branch_owner.py tests/test_beam_reporting.py \
+  tests/test_protein_beam.py tests/test_protein_beam_routing.py tests/test_rna_beam.py
+../run_pytest.sh "$PWD" -q tests/test_decision_assessments.py
 python3 scripts/validation/architecture_ratchet.py
+git diff --check bfdb4e5a..HEAD
 git diff --check
 ```
 
-复审修复后，容器结果为 `86 passed in 40.12s`。以下路径相对于 `tests/`，输出在各用例的 pytest 临时目录。
-修复前，五个回归场景均失败。第 2 步跳过后仍在 default 阶段，B 读到 A 的编辑，
-不同母本在同一步取得相同种子，guided MembraneMPNN 未升温，NeMO 未拒绝去重配置。
+### 生效范围和证据
 
-| Gate | 状态 | 依据及范围 |
+- [8gn 顺序轨迹去重](repository_mental_model.md#普通顺序轨迹的折叠前序列去重)。
+  `validate_proposal_batch` 只允许 LigandMPNN runner 和本地 MCMC、xmix 编辑重抽。
+  `test_sequence_dedup.py` 以 seed 23、AAAA 起步，检查同一母本重抽、被拒候选、预更新、
+  guided MembraneMPNN 的种子和温度，以及中断后从 trajectory journal 恢复历史和 `execution.json` 计数。
+  `Decisions` 仍用 `_snapshot_result(result, details)` 保存损失定义。
+- [kb4 界面目标和序列门槛](development/loss.md#可选界面目标和序列门槛)。
+  `smooth_ipsae` 是独立的连续单调界面势，与硬阈值 `ipsae_min` 不逐点等价。
+  `test_smooth_objective_and_gates.py` 使用合成 AB、ABCD 的 PAE 和结构，覆盖方向归约、
+  未解析插值、非有限上下界和初始参考。仅普通顺序轨迹可在第 1 步使用参考；
+  显式搜索、显式批次和预更新均被拒绝。关闭路径检查时不读结构。
+  `5-10 CAAAC` 保留长度上界 15，但不据此报告 Cys 位点。
+- [2du 通用和蛋白质 Beam](repository_mental_model.md#configuration-and-mutation-ownership)。
+  `test_beam_diversity_and_stagnation.py` 以 seed 7、评价 seed 13 驱动 `BranchingPolicy`。
+  多样性选择和祖先救援都要求显式序列提取器。救援仅在启用时触发，
+  `stagnation_rescue_after` 默认首个停滞代，也验证了延迟到第 2 个停滞代。
+  历代全部评价构成审计档案，但只有合格成员参与停滞判断。
+  第 1 代不合格的 100 分原来把四代最高分变成 5、100、100、100；
+  修复后为 5、6、7、8，四代停滞计数均为 0。恢复时预期前两名为 0、1，
+  实际为 1、2 或空档案均被拒绝。原生回执仍须包含已准入的 `phase` 和 `charge_token`。
+
+### 复验结果
+
+| Gate | 状态 | 上列命令的结果及范围 |
 |---|---|---|
-| A3, A6, B3, F1, G1, G2 | PASS | `test_sequence_dedup.py` 通过现有 NativeFlow 和 Decisions 比较开关行为。seed 23，AAAA 起步，验证已接受、拒绝、第二个可变 protomer、预更新、独立 Python/NumPy 随机流和第三次重抽成功。检查异常后温度恢复。 |
-| A3, A6, G3 | PASS | `test_sequence_dedup.py` 在第 2 步耗尽后按 `step == 2` 进入 second，Evaluator 只收到步 0、1、3。三变异器栈仅 C 开启上游可见性。第 2 步首抽和两次重抽时，B 均读到 AAAA，C 均读到 GAAA。 |
-| A3, B4, C6 | PASS | 同步号、同版本的 GAAA 和 CAAA 母本取得不同重抽种子，同一母本跨步也不同。核对 NA-MPNN 普通 daemon 参数 42、123456、42，Proton 显式种子优先级，guided MembraneMPNN 的常驻请求种子、Torch 初始种子及温度 0.5、0.75、0.5。检查止于 CPU 请求边界。 |
-| B1, B4, C6, D2, F4 | PASS | 复用普通提案与顺序搜索入口，未另建预算。检查 `validate_execution_selection`、策略非法值、beam 和 proposal_batch 冲突及保存配置。`validate_proposal_batch` 在启用去重时拒绝 NeMO、普通 DPLM 和无请求种子合同的外部 DynamicMPNN。 |
-| C7, D6, E2, E9, G5 | PASS | `test_durable_resume_blocks_precrash_sequences_and_preserves_totals` 在第 4 步抽样前中断，重新打开同一 trajectory journal 后只评估 VAAA。前后共拦截 5 次，核对 `execution.json`。不支持仅用旧版 `scores.csv` 恢复去重历史和计数。原生 refinement 恢复用例保留未知请求围栏。 |
-| F2, F3, F5, F6, G3, G4 | PASS | 基线 `_snapshot_result(result, details)` 与生产调用签名一致。参数不匹配来自 `test_decision_assessments.py` 的单参数测试替身。当前由 assessment 追加损失定义，原有错误记录用例通过。宿主 Python 3.9.21 架构检查 23 项零回归，`explorer_web.py` 和 `utils/base.py` 使用 token 回退。`git diff --check` 通过。 |
-| E5, G6 | PASS | 验证的是顺序控制和持久恢复，未运行真实 MPNN 权重、GPU 折叠、集群或速度比较，不据此推断科学收益。 |
-| A1, A2, A4, A5, B2, B5, C1–C5, D1, D3–D5, D7, E1, E3, E4, E6–E8 | N/A | 不新增后端、联合生成、评分缓存、安装或 CLI，不交付实验批次、科学结构或性能基准。 |
+| A3、B4、C6、D2 | PASS | 去重后端白名单、参考条件、正整数阈值和预览插值由配置入口及正反例验证。 |
+| A5、A6、C7、D6 | PASS | Loss 表达式、合格分数、恢复和选择由上述用例验证。通用 `03_final_beam.json` 和蛋白质 `final_beam.json` 区分父代、档案和距离。 |
+| B1、B3、F1、F3、F4、G1、G2、G3、G4、G5、G6 | PASS | 用 `git diff bfdb4e5a` 核对既有 owner，未另建搜索循环。原生回执缺失字段的问题在测试输入修正，身份冲突仍保留 unknown。两项差异检查通过。架构检查 23 项均未回退，`posthoc/explorer_web.py` 和 `utils/base.py` 仅做 token 检查。 |
+| F5、F6 | FAIL | 指定 15 文件为 `2 failed, 227 passed in 60.69s (0:01:00)`。单跑决策测试为 `1 failed, 6 passed in 4.82s`。未达到全绿。 |
+| A1、A2、A4、B2、B5、C1–C5、D1、D3–D5、D7、E1–E9、F2 | N/A | 本次不新增预测或生成后端，不改调度、安装、CLI、重复运行或分支生命周期，不交付科学批次或性能结论。 |
 
-## Astrolabe-kb4 · 可选界面目标、序列门槛和首步结构来源（2026-12-18）
-
-基线 `abeea759`，`feat/opt-smooth-obj` 工作树，f102.hn.org，A13 Apptainer CPU。
-[配置与公式](development/loss.md#可选界面目标和序列门槛)；[首步输入](repository_mental_model.md#configuration-and-mutation-ownership)。
-
-```bash
-/tmp/zpzeng/astrolabe-opt-wt/run_pytest.sh /tmp/zpzeng/astrolabe-opt-wt/wt-obj -q \
-  tests/test_smooth_objective_and_gates.py \
-  tests/test_loss_registration.py \
-  tests/test_losses_boundary_hygiene.py \
-  tests/test_sequence_residue_fraction.py \
-  tests/test_phase6_losses_pure.py
-python3 scripts/validation/architecture_ratchet.py
-```
-
-```text
-..................................................................       [100%]
-66 passed in 7.87s
-```
-
-- B1、F1、F3 PASS。用 `git --no-optional-locks status --short --branch` 和 `git --no-optional-locks diff --check` 核对工作树。复用 confidence、sequence、LossEngine、StructureReferences 和 mutation_structure_input，未新增搜索或初始化循环。
-- A5、C6、D2、D7 PASS。上述 pytest 的 `tests/test_smooth_objective_and_gates.py` 使用合成 AB、ABCD 坐标和 PAE，独立核对双向计数及归约、边界两侧和混合行。复用同一 Scores 改变工作序列，七个门槛对照各验证放行和拒绝。预检覆盖不可用参数、Cys 固定与环化锁、结构片段和表达式类型。
-- A3、B4、D6 PASS，限 CPU 准备入口。具名 X/Y 参考经 step 0、1、2 的 MPNN 特征路径、日志和临时 `structure_references/seed/manifest.json` 核对；预测 PAE 和路径保留。引用缺失、非严格策略和装配不符被拒绝。没有原生 MPNN 采样。
-- F4、F5、G1、G3、G4、G6 PASS。首轮 1 failed, 62 passed，负例缺少组件默认值，改用仓库 LigandMPNN 预设并增加正例后通过。仅本机即时 CPU；表达式注册单独委派，统一验证。架构检查退出 0，零回归。宿主 Python 3.9 对未修改的 explorer_web.py 和 utils/base.py 采用 token 检查。
-- 其余 ID N/A。未改预测后端、搜索预算、调度、CLI 或部署，不交付实验批次。原生 token 仅检查证据请求和缺失拒绝。未验证 GPU、真实模型、端到端轨迹、二硫键几何或实验效果。按任务要求不提交。
-
-### kb4 正确性修复复验
-
-同一工作树、环境及上列命令。修复前用首个测试文件加 `--tb=line -k "step_one_seed or sequence_gates_without or mixed_pae_improves or random_single or clamp_rejects"` 得到 `8 failed, 20 deselected in 4.79s`。首次全组复验有两项测试输入错误：三聚体对照漏算第二列，空 Evaluator 阶段缺 Mutator。按两列均值修正对照并补上随机 MCMC。最终输出：
-
-```text
-........................................................................ [ 96%]
-...                                                                      [100%]
-75 passed in 7.73s
-```
-
-- A5、E5、G2、G3 PASS。混合行 `[5, x]` 在 x 从 10 降到 9.5 Å 时旧分数从 0.03846 降到 0.02471。固定尺度和列数后，指定七点严格递增。随机种子 42 的 8 个 AB 矩阵各检查 24 个跨链单项扰动，均未降分。硬分数保留逐对及合并链组的独立对照。NaN 在 clamp 和接受门均报错。
-- A3、B4、C6 PASS。四种显式批次与首步种子组合均被预检拒绝。记录 MPNN 特征的 CPU 替身收到种子路径和上一阶段路径，不再连续收到两次种子。六个序列 Loss 在 `evaluator: []` 下通过启动校验。
-- B1、F1、F3、F4、F5、G1、G4、G6 PASS。沿用现有 Loss、序列白名单、启动校验和 Mutator 输入入口。只读协作者提供结构输入补丁，主代理集成。上列架构检查无回归，Python 3.9 限制同上。`git diff --check` 退出 0。其余 ID N/A，未改调度、模型或 CLI，未执行原生推理、GPU 或完整轨迹。
-
-<a id="beam-2du"></a>
-## Astrolabe-2du · Beam 多样性、精英档案与停滞处理（2026-12-18）
-
-基线 `abeea759`，工作树 `wt-beam`，分支 `feat/opt-beam-diversity`，按任务要求不提交。
-[选项、距离和停滞定义](repository_mental_model.md#configuration-and-mutation-ownership)。
-在 f102 上用指定的 Apptainer A13 CPU 测试环境运行：
-
-```bash
-/tmp/zpzeng/astrolabe-opt-wt/run_pytest.sh /tmp/zpzeng/astrolabe-opt-wt/wt-beam -q \
-  tests/test_beam_diversity_and_stagnation.py \
-  tests/test_design_branching.py \
-  tests/test_design_branch_owner.py \
-  tests/test_beam_reporting.py \
-  tests/test_protein_beam.py \
-  tests/test_protein_beam_routing.py \
-  tests/test_rna_beam.py
-```
-
-```text
-....................................................                     [100%]
-52 passed in 42.04s
-```
-
-以下各项使用上面的命令。新增证据在 `tests/test_beam_diversity_and_stagnation.py`。
-脚本化 Trial 用 seed 7、评价 seed 13。通用和 RNA 入口用 seed 71 和现有 CPU 组件。
-报告和检查点写入 pytest 的临时目录，非生产结构交付。
-
-| ID | 状态 | 入口与证据 |
-|---|---|---|
-| A6、B3、F1、G1、G2 | PASS | `BranchingPolicy` 和 `drive` 复用原有配额、去重与选择边界。正序、逆序回执产生相同父代。救援与对照各 21 次评价，下一代使用被救援成员。 |
-| B1、F2、F3、G4 | PASS | `git --no-optional-locks status -sb`、`git --no-optional-locks diff --check`，复用现有分支和控制器。测试文件与实现分开编写，未排队、未暂存。 |
-| B4、C6、D2 | PASS | 无效规则、距离、代数、档案大小和分数阈值在构造策略时拒绝。既有 routing 测试确认拒绝冲突配置。 |
-| C7、G3、G5 | PASS | `branch_codec` 和重新打开的 `BranchCheckpointStore` 恢复中间代、终态及旧格式。身份冲突保留 unknown。旧扁平回执允许省略冗余 phase 和调度 token，仍核对请求标识和所有回传字段。 |
-| D6、F4、F5、F6 | PASS | 通用 `03_final_beam.json` 用真实赋值而非候选摘要。RNA 在 12 次预算中使用 4 次后停止，6 对距离均值 1.5、最小 1。蛋白质 `final_beam.json` 与导出校验区分父代和精英档案。 |
-| E5、G6 | PASS | 仅验证控制、状态和报告。未跑 AF3、GPU、生产蛋白质恢复或 NK2R 对照，不推断节省的调用比例或科学收益。 |
-
-首次运行 8 项失败涉及旧回执和路由诊断。修正后仅新增冷读用例失败，原因是用例未显式持久化引用。改用真实记录和 `DataStore.persist` 后得到上述结果。
-主机 `python3 scripts/validation/architecture_ratchet.py` 退出 0，23 项指标均未回退。Python 3.9 对未修改的 `posthoc/explorer_web.py`、`utils/base.py` 仅做 token 检查。
-其余条目 N/A。本次未改模型、突变预算、缓存、调度、安装、CLI 或科学实验。
-
-**四项正确性修复复验（2026-12-18）。** 同一工作树与环境，修复前新增的 13 个用例均失败。修复后用上方七文件命令得到：
-
-```text
-.................................................................        [100%]
-65 passed in 40.96s
-```
-
-- A6、C7、D6、F1、G2、G3 PASS。`tests/test_beam_diversity_and_stagnation.py` 通过 `drive` 核对缺失序列时的两项 null、两种多样性选择及救援报错。评价预算 2 与停滞上限 1 同代触发时，终态和该代都记录 `evaluation_budget`。`BranchingPolicy.selected` 拒绝经 `branch_codec` 回读的重复 ID、分数逆序、同分 ID 逆序和超过 K=2 的档案。
-- C6、F5、G1 PASS。`tests/test_protein_beam_routing.py` 通过 `run_configured_branching` 验证 `max_stagnant_generations` 的整数 1 和布尔 true 在派发前被判为冲突。
-- B1、F3、F4、G4、G6 PASS。复用上述入口、测试环境与记录，不改变检查点格式。主机架构检查结果与上述相同。仅覆盖 CPU 控制逻辑，不验证跨版本执行恢复、模型或 GPU。
+`tests/test_rna_beam.py:59` 的 factory 和 public 两个入口均拒绝了冲突宽度。
+基线消息以 `Conflicting` 开头，原测试只匹配小写 `unsupported|conflicting`。
+`tests/test_decision_assessments.py:158` 的单参数替身收到两个参数，因而记录
+`TypeError` 而不是替身想抛出的 `RuntimeError`。两份测试均保留基线原文。
+未验证真实模型推理、GPU、集群、跨版本生产恢复、数值等价或科学收益。
 
 <a id="score-consumers-archive-20261214"></a>
 ## Astrolabe-4o9.6 · 归档回放与评分收据完整性（2026-12-14）

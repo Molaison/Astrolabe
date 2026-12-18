@@ -2,7 +2,6 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import math
-from pathlib import Path
 import re
 
 from astrolabe.core.binding_site import parse_binding_site
@@ -53,59 +52,57 @@ def sequence_inventory(seqs, types, files, *, check_paths, fail):
         if not _unresolved(value) and (not isinstance(value, str) or value.lower() not in _TYPE_ALIASES):
             fail(f"types.{proto}", "expected a supported protomer type (protein/RNA/DNA/SMILES/CCD)")
 
-    def structure(alias, *, preview_sequence=False):
+    def structure(alias):
         filename = files.get(alias)
-        if (not check_paths and not preview_sequence) or not isinstance(filename, str) or _unresolved(filename):
+        if not check_paths or not isinstance(filename, str) or _unresolved(filename):
             return None
         if alias not in structures:
             try:
-                if not check_paths and not Path(filename).is_file():
-                    return None
                 structures[alias] = create_structure_parser(filename).parse()
-                if check_paths and not structures[alias]:
+                if not structures[alias]:
                     fail(f"named_files.{alias}", "structure contains no readable residues")
             except (OSError, ValueError, TypeError, UnicodeError, EOFError) as exc:
-                if check_paths:
-                    fail(f"named_files.{alias}", f"cannot read structure: {exc}")
+                fail(f"named_files.{alias}", f"cannot read structure: {exc}")
                 structures[alias] = {}
         return structures[alias]
 
-    cys_by_alias = {}
+    preview_by_alias = {}
 
     def segment_length(token, kind, path, cysteines):
+        """Return the length upper bound and whether it is exact."""
         if kind not in _ALPHABETS:
-            return None  # A pending type or a chemical literal has no residue bound here.
+            return None, False
         token = token.removeprefix("+")
         clean = token.replace("+", "").split(":", 1)[0]
         binding = segments.by_alias.get(clean)
         if binding is not None and binding[0] in {None, kind}:
-            cysteines.extend(cys_by_alias.get(clean, ()))
-            return binding[1]
+            if binding[1] is None:
+                return None, False
+            exact, sites = preview_by_alias[clean]
+            cysteines.extend(sites)
+            return binding[1], exact
         if clean and binding is None and kind in segments.pending_kinds:
-            return None  # A pending earlier statement could supply this alias.
+            return None, False  # A pending earlier statement could supply this alias.
         if token and set(token) <= set("0123456789-+"):
-            return parse_random_length_range(token)[1]
+            minimum, maximum = parse_random_length_range(token)
+            return maximum, minimum == maximum
         if clean in files:
             if kind != "p":
                 raise ValueError("structure-backed segments support only protein protomers")
             if ":" not in token or not token.split(":", 1)[1]:
                 raise ValueError("file segment requires alias:chain or alias:chain-range")
             ranges = parse_ranges(token.split(":", 1)[1])
-            data = structure(clean, preview_sequence=True)
+            data = structure(clean)
             if not data:
-                return None
+                return None, False
             length = 0
             for chain, indices in ranges.items():
                 if chain not in data:
-                    if not check_paths:
-                        return None
                     fail(path, f"structure {clean!r} has no chain {chain!r}")
                     continue
                 available, sequence = data[chain]
                 missing = set(indices) - set(available)
                 if missing:
-                    if not check_paths:
-                        return None
                     fail(path, f"residues {sorted(missing)} not found in structure {clean!r} chain {chain!r}")
                 if not missing:
                     if indices:
@@ -115,15 +112,14 @@ def sequence_inventory(seqs, types, files, *, check_paths, fail):
                         selected = sequence
                     cysteines.extend(length + i for i, aa in enumerate(selected) if aa == "C")
                 length += len(indices) if indices else len(sequence)
-            # Optional preview reads must not tighten normal validation bounds.
-            return length if check_paths else None
+            return length, True
         if ":" in token:
             raise ValueError(f"undefined named-file alias {clean!r}")
         literal = re.sub(r"[\[\(].+?[\]\)]", "?", clean)
         if literal and all(base in _ALPHABETS[kind] for base in literal):
             if kind == "p":
                 cysteines.extend(i for i, aa in enumerate(literal) if aa == "C")
-            return len(literal)
+            return len(literal), True
         raise ValueError("invalid sequence segment; expected literal, min-max, named-file or earlier segment alias")
 
     for proto, statement in seqs.items():
@@ -142,24 +138,26 @@ def sequence_inventory(seqs, types, files, *, check_paths, fail):
             fail(path, "expected a non-empty sequence statement string")
             continue
         total = 0
+        exact_prefix = True
         for i, token in enumerate(statement.split(), 1):
             aliases = []
             if kind != "s":
                 token, *aliases = token.split("@")
             cysteines = []
             try:
-                length = segment_length(token, kind, path, cysteines)
+                length, exact = segment_length(token, kind, path, cysteines)
             except (ValueError, TypeError) as exc:
                 fail(path, str(exc))
-                length = None
+                length, exact = None, False
             if token.startswith("+"):
                 cysteines.clear()
-            if total is not None and cysteines:
+            if exact_prefix and cysteines:
                 segments.mutable_cys.setdefault(proto, []).extend(total + i for i in cysteines)
             for alias in (f"{proto}_{i}", *aliases):
                 if alias:
                     segments.by_alias[alias] = (kind, length)
-                    cys_by_alias[alias] = cysteines
+                    preview_by_alias[alias] = (exact, cysteines)
+            exact_prefix = exact_prefix and exact
             total = total + length if total is not None and length is not None else None
         bounds[proto] = total
     return bounds, segments, structure

@@ -116,18 +116,8 @@ class NativeBranchTrial:
         task = self.data.get(receipt.task, _JSON)
         if raw.get("id") != task.get("id"):
             raise ValueError("Native result identity mismatch")
-        if raw.get("_request_hash") != task["_request_hash"]:
-            raise ContractConflict("Native result belongs to another request or scientific context")
-        flat_receipt = "inputs" not in task and task.get("phase") == task.get("kind") == job.phase
         for field, expected in task.items():
-            # Flat receipts can omit the scheduler token and the redundant
-            # phase. Both remain bound by the admitted request hash; a worker
-            # that echoes either must return the original value.
-            if flat_receipt and field in ("charge_token", "phase") and field not in raw:
-                continue
             if field not in raw or raw[field] != expected:
-                if field == "sequence" and job.phase == "evaluate":
-                    raise ContractConflict("Native evaluation returned another candidate assignment")
                 raise ContractConflict(f"Native result changed its admitted {field}")
         if raw.get("attempt", 1) != task.get("attempt", 1):
             raise ContractConflict("Native result changed its admitted attempt")
