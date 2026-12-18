@@ -60,3 +60,15 @@ def test_configured_branching_rejects_conflicting_selection_before_run(
     )
     with pytest.raises(ValueError, match=error):
         beam.run_configured_branching(cfg, repeat)
+
+
+def test_protein_beam_rejects_bool_as_duplicate_stagnation_limit(tmp_path, monkeypatch):
+    cfg = _configured_cfg(tmp_path)
+    del cfg.search.owner
+    cfg.search.algorithm = "protein_beam"
+    cfg.search.max_stagnant_generations = 1
+    cfg.protein_beam.max_stagnant_generations = True
+    repeat = RepeatRun(index=0, total=1, seed=29, output=tmp_path / "out")
+    monkeypatch.setattr(beam, "run_beam", lambda *args, **kwargs: pytest.fail("dispatched"))
+    with pytest.raises(ValueError, match="Conflicting search.max_stagnant_generations"):
+        beam.run_configured_branching(cfg, repeat)

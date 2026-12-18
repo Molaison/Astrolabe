@@ -8,7 +8,7 @@ class BranchCheckpointStore:
     """Page growing tuples; unchanged prefixes are referenced, not serialized.
 
     Each vector node links one item to its predecessor. A state stores its
-    four head references; an action points to that same state header.
+    vector heads; an action points to that same state header.
     The encoding depends only on the value, never on process-local cache hits.
     """
     fields = ("records", "seen", "batch_results", "refused")
@@ -43,8 +43,11 @@ class BranchCheckpointStore:
             return self.data.put(value, codec)
         if self.last_state is value:
             return self.last_ref
-        vectors = tuple(self._vector(name, getattr(value, name)) for name in self.fields)
-        shell = replace(value, **dict.fromkeys(self.fields, ()))
+        names = self.fields
+        if value.generations is not None:
+            names += ("generations",)
+        vectors = tuple(self._vector(name, getattr(value, name)) for name in names)
+        shell = replace(value, **dict.fromkeys(names, ()))
         reference = self.data.put(("frontier/v1", shell, vectors), self.codec)
         self.last_state, self.last_ref = value, reference
         return reference
@@ -60,7 +63,10 @@ class BranchCheckpointStore:
             raise ValueError("invalid native control checkpoint")
         shell, vectors = payload
         values = {}
-        for name, head in zip(self.fields, vectors, strict=True):
+        names = self.fields
+        if shell.generations is not None:
+            names += ("generations",)
+        for name, head in zip(names, vectors, strict=True):
             items = []
             while head is not None:
                 head, item = self.data.get(head, self.codec)

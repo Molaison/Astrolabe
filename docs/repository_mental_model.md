@@ -413,6 +413,26 @@ ligandmpnn、proteinmpnn 和 solublempnn，要求 strict 序列和单一匹配�
 核对日志中的 step、alias 和路径，以及
 `structure_references/<name>/manifest.json` 的原始文件、链映射和规范化路径。
 
+`search.algorithm` 为 `beam`、`protein_beam` 或 `rna_beam` 时，`BranchingPolicy` 在每代工作收齐后选父代。以下是 `search` 下的默认值。
+
+```yaml
+selection_rule: score
+min_beam_hamming: 0
+elitist_archive_size: null
+max_stagnant_generations: null
+stagnation_min_delta: 0.0
+stagnation_anneal_after: null
+stagnation_ancestor_rescue: false
+```
+
+- `score` 保留原选择方式。`min_hamming_niching` 按分数降序、同分按评价 ID 升序保留彼此距离至少为 `min_beam_hamming` 的成员。`cluster_top1` 将距离严格小于该非负整数的成员用单链法聚类，每簇取第一名。两者不足宽度时均按同一排序补位。蛋白质 Pareto 选择不接受这两种规则或祖先救援。
+- 距离按序列变量逐位比较，未配对的尾部每个 token 计 1，共享变量只算一次。配置式 Beam 用候选赋值，不用摘要。两种多样性选择和祖先救援的距离比较遇到无可提取序列的成员时抛出 `ValueError`。
+- 精英档案独立保留历代评价的前 K 名，K 默认为宽度。恢复时拒绝重复 ID、超出 K 或未按分数降序且同分 ID 升序排列的档案。未通过门槛的评价保留 `eligible: false`，不能作为父代。
+- 第 0 代建立全局最高分。此后只有新最高分比上代全局最高分多出严格大于 `stagnation_min_delta` 的分值，才清零停滞计数。该阈值必须有限且非负。较小的增益仍更新最高分。达到 `max_stagnant_generations` 时不再救援；若同代已触发代数、预算或提案上限，保留原停止原因，否则以 `stagnant_generations_exhausted` 结束。
+- 达到 `stagnation_anneal_after` 后，`proposal_step_hint: 1` 只作提示，不改阶段突变预算。开启救援时，每段停滞首次达到该阈值时尝试一次。未设阈值则在首个停滞代尝试。选取与当前所有父代距离至少为 `max(1, min_beam_hamming)` 的最高分合格历史成员，满员时替换最低分成员，沿用原评价。K 和两个代数阈值均为正整数或空值。
+- 在 `search` 和 `protein_beam` 中重复指定同一 Beam 选项时，类型和值都必须相同。
+- 通用和 RNA 的 `03_final_beam.json`、蛋白质的 `final_beam.json` 在 `generations` 中记录每代父代 ID、成对距离均值与最小值、不进步代数、分数档案和停止或救援原因。父代不足两个或任一父代缺少序列时，两项距离均为 null。见[验收记录](architecture_convergence.md#beam-2du)。
+
 在串行 beam 中，`search.proposal_mutator_cycle` 指定每个父本的 slot 顺序，不改变
 父本选择和去重规则。配置解析校验 stage alias；configured refinement 从已加载的
 mutator 中取一个，将该父本的 Scores 和完整 stage 位点预算交给原有提案入口。

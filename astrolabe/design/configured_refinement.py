@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 import copy
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import asdict, dataclass, fields, is_dataclass
 import hashlib
 import json
 import math
@@ -27,7 +27,11 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from astrolabe.config.configuration import SearchAlgorithm, beam_control_values, proposal_mutator_cycle, validate_execution_selection
+from astrolabe.config.configuration import (
+    BEAM_OPTION_FIELDS, BeamOptions, SearchAlgorithm, beam_control_values,
+    proposal_mutator_cycle, validate_execution_selection,
+)
+from astrolabe.design.beam.reporting import beam_report
 from astrolabe.config.loss_metadata import (
     CONTACT_PROBS_LOSSES,
     PAE_MATRIX_LOSSES,
@@ -67,7 +71,7 @@ _SEARCH_KEYS = frozenset(
         "retain_pde_matrix",
         "inverse_temperature",
         "resampling",
-        "selection_rule",
+        *BEAM_OPTION_FIELDS,
         "exploration_constant",
     }
 )
@@ -175,6 +179,7 @@ class _SearchSettings:
     selection_rule: str | None = None
     exploration_constant: float | None = None
     retention: str | None = None
+    beam: BeamOptions | None = None
 
     def mutator_for_slot(self, proposal_index: int) -> str | None:
         cycle = self.proposal_mutator_cycle
@@ -275,6 +280,9 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         SearchAlgorithm.BEAM, SearchAlgorithm.FEYNMAN_KAC, SearchAlgorithm.MCTS,
     }:
         raise ValueError("configured refinement requires beam, feynman_kac or mcts")
+    beam = None
+    if algorithm != SearchAlgorithm.BEAM and (set(search) & set(BEAM_OPTION_FIELDS)) - {"selection_rule"}:
+        raise ValueError("Beam diversity and stagnation settings require beam search")
     if algorithm == SearchAlgorithm.FEYNMAN_KAC:
         inverse_temperature = search.get("inverse_temperature", 1.0)
         resampling = search.get("resampling", "systematic")
@@ -304,10 +312,12 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         exploration_constant = float(exploration_constant)
     else:
         if any(search.get(key) is not None for key in (
-            "inverse_temperature", "resampling", "selection_rule", "exploration_constant",
+            "inverse_temperature", "resampling", "exploration_constant",
         )):
             raise ValueError("beam does not accept Feynman-Kac or MCTS selection settings")
-        inverse_temperature = resampling = selection_rule = exploration_constant = None
+        beam = BeamOptions.from_mapping(search)
+        selection_rule = beam.selection_rule
+        inverse_temperature = resampling = exploration_constant = None
 
     raw_measurement = search.get("measurement")
     measurement = (
@@ -449,6 +459,7 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         inverse_temperature=inverse_temperature,
         resampling=resampling,
         selection_rule=selection_rule,
+        beam=beam,
         exploration_constant=exploration_constant,
         retention=retention,
     )
@@ -1859,7 +1870,9 @@ def _canonical_config(cfg: Any, repeat: RepeatRun, search: _SearchSettings) -> A
         if search.inverse_temperature is not None:
             value.search.inverse_temperature = search.inverse_temperature
             value.search.resampling = search.resampling
-        if search.selection_rule is not None:
+        if search.beam is not None:
+            value.search.update(asdict(search.beam))
+        elif search.selection_rule is not None:
             value.search.selection_rule = search.selection_rule
             value.search.exploration_constant = search.exploration_constant
     return value
@@ -3048,6 +3061,21 @@ def _run_configured_refinement_locked(
                 deliver_to=None if checkpointed else layout.dedup_structures_root,
             )
 
+        def member_sequences(member):
+            # Configured labels are assignment digests, not residue strings.
+            candidate = data.get(member.value).candidate
+            return {
+                item.variable: item.value.tokens for item in candidate.assignments
+                if isinstance(item.value, SequenceEntity)
+            }
+
+        selection_options = {"selection_rule": search.selection_rule}
+        if search.beam is not None:
+            selection_options = asdict(search.beam)
+            selection_options.update(
+                member_sequences=member_sequences,
+                member_sequences_identity="candidate-sequence-variables/v1",
+            )
         policy = BranchingPolicy(
             algorithm=search.algorithm.value,
             width=search.width,
@@ -3076,7 +3104,7 @@ def _run_configured_refinement_locked(
             cap_error=False,
             inverse_temperature=search.inverse_temperature,
             resampling=search.resampling,
-            selection_rule=search.selection_rule,
+            **selection_options,
             exploration_constant=search.exploration_constant,
         )
 
@@ -3148,7 +3176,9 @@ def _run_configured_refinement_locked(
                     if search.inverse_temperature is not None:
                         started["inverse_temperature"] = search.inverse_temperature
                         started["resampling"] = search.resampling
-                    if search.selection_rule is not None:
+                    if search.beam is not None:
+                        started.update(asdict(search.beam))
+                    elif search.selection_rule is not None:
                         started["selection_rule"] = search.selection_rule
                         started["exploration_constant"] = search.exploration_constant
                     event(
@@ -3328,6 +3358,10 @@ def _run_configured_refinement_locked(
                 }
                 if search.algorithm == SearchAlgorithm.BEAM:
                     summary["beam"] = beam
+                    summary["search"].update(asdict(search.beam))
+                    summary.update(beam_report(
+                        state, candidate_state=lambda item: _candidate_state(data.get(item.value).candidate),
+                    ))
                     summary_path = "03_final_beam.json"
                 elif search.algorithm == SearchAlgorithm.FEYNMAN_KAC:
                     population = state.feynman_kac

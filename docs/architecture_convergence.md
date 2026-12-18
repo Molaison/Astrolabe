@@ -71,6 +71,57 @@ python3 scripts/validation/architecture_ratchet.py
 - A3、B4、C6 PASS。四种显式批次与首步种子组合均被预检拒绝。记录 MPNN 特征的 CPU 替身收到种子路径和上一阶段路径，不再连续收到两次种子。六个序列 Loss 在 `evaluator: []` 下通过启动校验。
 - B1、F1、F3、F4、F5、G1、G4、G6 PASS。沿用现有 Loss、序列白名单、启动校验和 Mutator 输入入口。只读协作者提供结构输入补丁，主代理集成。上列架构检查无回归，Python 3.9 限制同上。`git diff --check` 退出 0。其余 ID N/A，未改调度、模型或 CLI，未执行原生推理、GPU 或完整轨迹。
 
+<a id="beam-2du"></a>
+## Astrolabe-2du · Beam 多样性、精英档案与停滞处理（2026-12-18）
+
+基线 `abeea759`，工作树 `wt-beam`，分支 `feat/opt-beam-diversity`，按任务要求不提交。
+[选项、距离和停滞定义](repository_mental_model.md#configuration-and-mutation-ownership)。
+在 f102 上用指定的 Apptainer A13 CPU 测试环境运行：
+
+```bash
+/tmp/zpzeng/astrolabe-opt-wt/run_pytest.sh /tmp/zpzeng/astrolabe-opt-wt/wt-beam -q \
+  tests/test_beam_diversity_and_stagnation.py \
+  tests/test_design_branching.py \
+  tests/test_design_branch_owner.py \
+  tests/test_beam_reporting.py \
+  tests/test_protein_beam.py \
+  tests/test_protein_beam_routing.py \
+  tests/test_rna_beam.py
+```
+
+```text
+....................................................                     [100%]
+52 passed in 42.04s
+```
+
+以下各项使用上面的命令。新增证据在 `tests/test_beam_diversity_and_stagnation.py`。
+脚本化 Trial 用 seed 7、评价 seed 13。通用和 RNA 入口用 seed 71 和现有 CPU 组件。
+报告和检查点写入 pytest 的临时目录，非生产结构交付。
+
+| ID | 状态 | 入口与证据 |
+|---|---|---|
+| A6、B3、F1、G1、G2 | PASS | `BranchingPolicy` 和 `drive` 复用原有配额、去重与选择边界。正序、逆序回执产生相同父代。救援与对照各 21 次评价，下一代使用被救援成员。 |
+| B1、F2、F3、G4 | PASS | `git --no-optional-locks status -sb`、`git --no-optional-locks diff --check`，复用现有分支和控制器。测试文件与实现分开编写，未排队、未暂存。 |
+| B4、C6、D2 | PASS | 无效规则、距离、代数、档案大小和分数阈值在构造策略时拒绝。既有 routing 测试确认拒绝冲突配置。 |
+| C7、G3、G5 | PASS | `branch_codec` 和重新打开的 `BranchCheckpointStore` 恢复中间代、终态及旧格式。身份冲突保留 unknown。旧扁平回执允许省略冗余 phase 和调度 token，仍核对请求标识和所有回传字段。 |
+| D6、F4、F5、F6 | PASS | 通用 `03_final_beam.json` 用真实赋值而非候选摘要。RNA 在 12 次预算中使用 4 次后停止，6 对距离均值 1.5、最小 1。蛋白质 `final_beam.json` 与导出校验区分父代和精英档案。 |
+| E5、G6 | PASS | 仅验证控制、状态和报告。未跑 AF3、GPU、生产蛋白质恢复或 NK2R 对照，不推断节省的调用比例或科学收益。 |
+
+首次运行 8 项失败涉及旧回执和路由诊断。修正后仅新增冷读用例失败，原因是用例未显式持久化引用。改用真实记录和 `DataStore.persist` 后得到上述结果。
+主机 `python3 scripts/validation/architecture_ratchet.py` 退出 0，23 项指标均未回退。Python 3.9 对未修改的 `posthoc/explorer_web.py`、`utils/base.py` 仅做 token 检查。
+其余条目 N/A。本次未改模型、突变预算、缓存、调度、安装、CLI 或科学实验。
+
+**四项正确性修复复验（2026-12-18）。** 同一工作树与环境，修复前新增的 13 个用例均失败。修复后用上方七文件命令得到：
+
+```text
+.................................................................        [100%]
+65 passed in 40.96s
+```
+
+- A6、C7、D6、F1、G2、G3 PASS。`tests/test_beam_diversity_and_stagnation.py` 通过 `drive` 核对缺失序列时的两项 null、两种多样性选择及救援报错。评价预算 2 与停滞上限 1 同代触发时，终态和该代都记录 `evaluation_budget`。`BranchingPolicy.selected` 拒绝经 `branch_codec` 回读的重复 ID、分数逆序、同分 ID 逆序和超过 K=2 的档案。
+- C6、F5、G1 PASS。`tests/test_protein_beam_routing.py` 通过 `run_configured_branching` 验证 `max_stagnant_generations` 的整数 1 和布尔 true 在派发前被判为冲突。
+- B1、F3、F4、G4、G6 PASS。复用上述入口、测试环境与记录，不改变检查点格式。主机架构检查结果与上述相同。仅覆盖 CPU 控制逻辑，不验证跨版本执行恢复、模型或 GPU。
+
 <a id="score-consumers-archive-20261214"></a>
 ## Astrolabe-4o9.6 · 归档回放与评分收据完整性（2026-12-14）
 

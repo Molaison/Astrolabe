@@ -249,13 +249,16 @@ def _verify_control_projection(state, data, record_codec, control):
             raise ValueError("Beam checkpoint added an unverified candidate field")
     if [member.id for member in control.frontier] != [int(record["id"]) for record in state["beam"]]:
         raise ValueError("Beam checkpoint frontier differs from the control journal")
+    from .protein_beam import _protein_stop_reason, protein_beam_report
     expected = {
         "generation": control.generation,
         "proposals": control.proposals,
         "rejected_proposals": control.rejected,
         "duplicate_proposals": control.duplicates,
-        "stop_reason": control.stop_reason,
+        "stop_reason": _protein_stop_reason(control.stop_reason),
     }
+    if control.generations is not None:
+        expected.update(protein_beam_report(control))
     if any(state.get(key) != value for key, value in expected.items()):
         raise ValueError("Beam checkpoint terminal counters differ from the control journal")
 
@@ -318,14 +321,12 @@ def _verify_root_context(cfg, output, state):
 
 
 def _verify_exports(cfg, output, state):
+    from astrolabe.design.beam.protein_beam import terminal_summary
     from astrolabe.design.beam.protein_beam_policy import pareto_select
 
     settings = cfg.protein_beam
     holes_ranking = str(settings.get("holes_ranking", "raw_sum"))
-    expected_final = {
-        key: state[key]
-        for key in ("beam", "status", "budget_complete", "wall_s", "config_hash")
-    }
+    expected_final = terminal_summary(state)
     final_path = Path(output) / "final_beam.json"
     if not final_path.is_file():
         raise FileNotFoundError(f"Completed final export is missing: {final_path}")
@@ -437,6 +438,14 @@ def validate_completed_beam(
     holes_ranking = str(cfg.protein_beam.get("holes_ranking", "raw_sum"))
     if str(cfg.protein_beam.get("selection", "weighted")) == "pareto":
         selected = pareto_select(copy.deepcopy(expected_records), int(cfg.protein_beam.width), holes_ranking)
+    elif (cfg.protein_beam.get("selection_rule", "score") != "score"
+          or cfg.protein_beam.get("stagnation_ancestor_rescue")):
+        # Global score truncation cannot reproduce a path-dependent frontier.
+        # Resolve the committed IDs against verified, eligible observations.
+        by_id = {row["id"]: row for row in expected_records if row["eligible"]}
+        if any(item.id not in by_id for item in control.frontier):
+            raise ValueError("Completed beam contains an ineligible or missing parent")
+        selected = [by_id[item.id] for item in control.frontier]
     else:
         selected = select_beam(expected_records, int(cfg.protein_beam.width))
     if [record["id"] for record in selected] != [record["id"] for record in state["beam"]]:

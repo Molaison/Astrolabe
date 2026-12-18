@@ -6,15 +6,19 @@ search control.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import inspect
+from itertools import combinations
 import math
+import re
 from typing import Literal
 
+from astrolabe.config.configuration import BeamOptions, BeamSelection
 from astrolabe.profiling import event as profile_event, span
 
 from .branch_types import (
+    BeamGeneration,
     BranchAction,
     BranchEvent,
     BranchJob,
@@ -38,6 +42,8 @@ from .types import Blob, Key, key_for
 QuotaMode = Literal["admitted", "attempts"]
 Expansion = Literal["balanced", "round_robin"]
 ProposalSeed = Callable[[int, int], int]
+SequenceParts = Mapping[str, Sequence[str]]
+MemberSequences = Callable[[BranchMember], SequenceParts | None]
 Selection = Callable[
     [tuple[BranchMember, ...], int], tuple[BranchMember, ...]
 ]
@@ -121,6 +127,71 @@ def _default_selection(
     width: int,
 ) -> tuple[BranchMember, ...]:
     return tuple(sorted(members, key=lambda item: (-item.score, item.id))[:width])
+
+
+def _sequence_key_parts(member: BranchMember) -> SequenceParts:
+    # Protein/RNA adapters use sequence keys. Opaque labels need a projection.
+    return {str(index): chain for index, chain in enumerate(re.split(r"[:/|]", member.key))}
+
+
+def _required_sequences(member: BranchMember, extract: MemberSequences) -> SequenceParts:
+    parts = extract(member)
+    if not parts:
+        raise ValueError(f"Beam member {member.id} has no extractable sequence for Hamming distance")
+    return parts
+
+
+def _hamming(left: SequenceParts, right: SequenceParts) -> int:
+    """Compare aligned tokens per variable. Unpaired suffix tokens each cost one."""
+    distance = 0
+    for name in left.keys() | right.keys():
+        a, b = left.get(name, ()), right.get(name, ())
+        distance += abs(len(a) - len(b)) + sum(x != y for x, y in zip(a, b))
+    return distance
+
+
+def _frontier_distances(
+    members: tuple[BranchMember, ...], extract: MemberSequences,
+) -> list[int]:
+    sequences = []
+    for member in members:
+        parts = extract(member)
+        if not parts:
+            return []
+        sequences.append(parts)
+    return [_hamming(a, b) for a, b in combinations(sequences, 2)]
+
+
+def _diverse_selection(
+    members: tuple[BranchMember, ...], width: int, options: BeamOptions,
+    sequences: MemberSequences,
+) -> tuple[BranchMember, ...]:
+    ranked = sorted(members, key=lambda item: (-item.score, item.id))
+    parts = {member.id: _required_sequences(member, sequences) for member in ranked}
+    if options.min_beam_hamming == 0:
+        return tuple(ranked[:width])
+    remaining = set(parts)
+    leaders = []
+    for member in ranked:
+        if member.id not in remaining:
+            continue
+        leaders.append(member)
+        if len(leaders) == width:
+            return tuple(leaders)
+        remaining.remove(member.id)
+        # Niching removes only the leader's neighbours. Single linkage also
+        # visits their neighbours, so a lower-scoring bridge can join clusters.
+        pending = [member.id]
+        while pending:
+            source = parts[pending.pop()]
+            neighbours = {i for i in remaining
+                          if _hamming(source, parts[i]) < options.min_beam_hamming}
+            remaining.difference_update(neighbours)
+            if options.selection_rule == "cluster_top1":
+                pending.extend(neighbours)
+    chosen = {item.id for item in leaders}
+    backfill = [item for item in ranked if item.id not in chosen]
+    return tuple(leaders + backfill[:width - len(leaders)])
 
 
 def _proposal_seed(value: object) -> int:
@@ -286,8 +357,16 @@ class BranchingPolicy:
         algorithm: Literal["beam", "feynman_kac", "mcts"] = "beam",
         inverse_temperature: float | None = None,
         resampling: Literal["systematic"] | None = None,
-        selection_rule: Literal["uct"] | None = None,
+        selection_rule: BeamSelection | Literal["uct"] | None = None,
         exploration_constant: float | None = None,
+        min_beam_hamming: int = 0,
+        elitist_archive_size: int | None = None,
+        max_stagnant_generations: int | None = None,
+        stagnation_min_delta: float = 0.0,
+        stagnation_anneal_after: int | None = None,
+        stagnation_ancestor_rescue: bool = False,
+        member_sequences: MemberSequences | None = None,
+        member_sequences_identity: str | Key | None = None,
     ) -> None:
         self.width = _positive_int("width", width)
         self.proposals_per_parent = _positive_int(
@@ -339,9 +418,28 @@ class BranchingPolicy:
             raise TypeError("cap_error must be boolean")
         if algorithm not in ("beam", "feynman_kac", "mcts"):
             raise ValueError("algorithm must be beam, feynman_kac or mcts")
+        self.beam = BeamOptions(
+            selection_rule=selection_rule if algorithm == "beam" and selection_rule is not None else "score",
+            min_beam_hamming=min_beam_hamming,
+            elitist_archive_size=elitist_archive_size,
+            max_stagnant_generations=max_stagnant_generations,
+            stagnation_min_delta=stagnation_min_delta,
+            stagnation_anneal_after=stagnation_anneal_after,
+            stagnation_ancestor_rescue=stagnation_ancestor_rescue,
+        )
+        self.member_sequences = member_sequences or _sequence_key_parts
+        sequence_identity = _callback_identity(
+            "member_sequences", member_sequences, member_sequences_identity,
+            default="sequence-key-parts/v1",
+        )
+        if algorithm != "beam" and (self.beam != BeamOptions() or member_sequences is not None):
+            raise ValueError("Beam options require algorithm='beam'")
         if algorithm == "beam":
+            selection_rule = self.beam.selection_rule
+            if selection is not None and selection_rule != "score":
+                raise ValueError("custom selection conflicts with diversity selection_rule")
             if any(value is not None for value in (
-                inverse_temperature, resampling, selection_rule, exploration_constant,
+                inverse_temperature, resampling, exploration_constant,
             )):
                 raise ValueError("beam does not accept Feynman-Kac or MCTS fields")
         elif algorithm == "feynman_kac":
@@ -443,6 +541,8 @@ class BranchingPolicy:
                 self.resampling,
                 self.selection_rule,
                 self.exploration_constant,
+                self.beam,
+                sequence_identity,
             )
         )
 
@@ -548,6 +648,18 @@ class BranchingPolicy:
         if self.algorithm == "beam":
             if state.feynman_kac is not None or state.mcts is not None:
                 raise ValueError("beam checkpoint contains another algorithm's state")
+            archive = state.elitist_archive
+            if archive:
+                capacity = self.beam.elitist_archive_size or self.width
+                if len(archive) > capacity:
+                    raise ValueError(f"Beam elitist_archive exceeds capacity {capacity}")
+                if len({item.id for item in archive}) != len(archive):
+                    raise ValueError("Beam elitist_archive contains duplicate member IDs")
+                if archive != _default_selection(archive, capacity):
+                    raise ValueError("Beam elitist_archive must be sorted by (-score, id)")
+                by_id = {member.id: member for member in state.records}
+                if any(by_id.get(item.id) != item for item in archive):
+                    raise ValueError("Beam archive refers to an unknown evaluation")
         elif self.algorithm == "feynman_kac":
             if state.feynman_kac is None or state.mcts is not None:
                 raise ValueError("Feynman-Kac checkpoint has invalid algorithm state")
@@ -995,6 +1107,8 @@ class BranchingPolicy:
             BranchingState(
                 next_evaluation=1,
                 queued=(root,),
+                generations=() if self.algorithm == "beam" else None,
+                elitist_archive=() if self.algorithm == "beam" else None,
                 feynman_kac=(FeynmanKacState() if self.algorithm == "feynman_kac" else None),
                 mcts=(MCTSTreeState() if self.algorithm == "mcts" else None),
             )
@@ -1366,8 +1480,15 @@ class BranchingPolicy:
 
         if stopped:
             stop_reason = "native_call_budget"
+        archive = state.elitist_archive
+        if self.algorithm == "beam":
+            # Rank observations, not the selected parents. Hard gates still
+            # apply to selection and rescue, including for archived members.
+            pool = tuple(records) if archive is None else (*archive, *records[len(state.records):])
+            archive = _default_selection(pool, self.beam.elitist_archive_size or self.width)
         return replace(
             state,
+            elitist_archive=archive,
             records=tuple(sorted(records, key=lambda member: member.id)),
             frontier=tuple(sorted(frontier, key=lambda member: member.id)),
             pending=remain,
@@ -1492,17 +1613,11 @@ class BranchingPolicy:
         eligible = tuple(member for member in members if member.eligible)
         if not eligible:
             return ()
-        contexts = {
-            member.comparison_context
-            for member in eligible
-            if member.comparison_context is not None
-        }
-        if len(contexts) > 1:
-            raise ValueError(
-                "comparison_context mismatch requires explicit reassessment"
-            )
         with span("beam.selection", candidates=len(eligible), width=self.width):
-            selected = self.selection(eligible, self.width)
+            if self.selection_rule != "score":
+                selected = _diverse_selection(eligible, self.width, self.beam, self.member_sequences)
+            else:
+                selected = self.selection(eligible, self.width)
         if not isinstance(selected, tuple):
             raise TypeError("selection callback must return a tuple")
         by_id = {member.id: member for member in eligible}
@@ -1521,6 +1636,67 @@ class BranchingPolicy:
                 "selection callback returned a member outside its candidate set"
             )
         return tuple(selected)
+
+    def _finish_beam_generation(
+        self, state: BranchingState, selected: tuple[BranchMember, ...], reason: str | None,
+    ) -> tuple[BranchingState, tuple[BranchMember, ...], str | None]:
+        options = self.beam
+        history = state.generations or ()
+        archive = state.elitist_archive
+        if archive is None:  # v1 checkpoint from before archive tracking
+            archive = _default_selection(state.records, options.elitist_archive_size or self.width)
+        best = archive[0].score if archive else None
+        previous = history[-1].best_score if history else None
+        stagnant = 0
+        if previous is not None and (best is None or best <= previous + options.stagnation_min_delta):
+            stagnant = state.stagnant_generations + 1
+        if (selected and reason is None and options.max_stagnant_generations is not None
+                and stagnant >= options.max_stagnant_generations):
+            reason = "stagnant_generations_exhausted"
+
+        anneal = options.stagnation_anneal_after
+        # Advisory only: the mutation owner still enforces stages.*.mutation_num.
+        hint = 1 if anneal is not None and stagnant >= anneal else None
+        rescue_reason = rescued_id = None
+        if (reason is None and options.stagnation_ancestor_rescue
+                and stagnant == (anneal or 1)):
+            active = {item.id for item in selected}
+            historical = (
+                item for item in state.records
+                if item.eligible and item.id not in active and item.id < history[-1].next_evaluation
+            )
+            frontier = None
+            rescue_reason = "no_diverse_ancestor"
+            for ancestor in sorted(historical, key=lambda item: (-item.score, item.id)):
+                if frontier is None:
+                    frontier = [_required_sequences(item, self.member_sequences) for item in selected]
+                parts = _required_sequences(ancestor, self.member_sequences)
+                if all(_hamming(parts, other) >= max(1, options.min_beam_hamming) for other in frontier):
+                    # Backfilled parents need not be in score order.
+                    if len(selected) == self.width:
+                        worst = min(selected, key=lambda item: (item.score, -item.id))
+                        selected = tuple(item for item in selected if item.id != worst.id)
+                    selected += (ancestor,)
+                    rescued_id = ancestor.id
+                    rescue_reason = "ancestor_rescued"
+                    break
+
+        distances = _frontier_distances(selected, self.member_sequences)
+        row = BeamGeneration(
+            generation=state.generation,
+            next_evaluation=state.next_evaluation,
+            frontier_ids=tuple(item.id for item in selected),
+            frontier_pairwise_hamming_mean=sum(distances) / len(distances) if distances else None,
+            frontier_pairwise_hamming_min=min(distances, default=None),
+            best_score=best,
+            stagnant_generations=stagnant,
+            elitist_archive=tuple((item.id, item.score) for item in archive),
+            proposal_step_hint=hint,
+            rescue_reason=rescue_reason,
+            rescued_member_id=rescued_id,
+            stop_reason=reason,
+        )
+        return replace(state, generations=history + (row,), elitist_archive=archive), selected, reason
 
     def _advance_generation(self, state: BranchingState) -> BranchingState:
         if self.algorithm == "feynman_kac":
@@ -1547,6 +1723,10 @@ class BranchingPolicy:
                 ),
             )[:self.width])
         else:
+            contexts = {item.comparison_context for item in (*state.records, *state.frontier)
+                        if item.comparison_context is not None}
+            if len(contexts) > 1:
+                raise ValueError("comparison_context mismatch requires explicit reassessment")
             candidates = (
                 state.records if self.archive_selection else state.frontier
             )
@@ -1568,6 +1748,8 @@ class BranchingPolicy:
                 reason = "proposal_cap"
             elif self.algorithm == "mcts" and self._mcts_parent(state) is None:
                 reason = "no_expandable_mcts_node"
+        if self.algorithm == "beam":
+            state, selected, reason = self._finish_beam_generation(state, selected, reason)
         if reason is not None:
             return replace(
                 state,

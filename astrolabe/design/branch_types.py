@@ -64,6 +64,22 @@ class BranchTerminal:
 
 
 @dataclass(frozen=True)
+class BeamGeneration:
+    generation: int
+    next_evaluation: int
+    frontier_ids: tuple[int, ...]
+    frontier_pairwise_hamming_mean: float | None
+    frontier_pairwise_hamming_min: int | None
+    best_score: float | None
+    stagnant_generations: int
+    elitist_archive: tuple[tuple[int, float], ...]
+    proposal_step_hint: int | None
+    rescue_reason: str | None
+    rescued_member_id: int | None
+    stop_reason: str | None
+
+
+@dataclass(frozen=True)
 class BranchingState:
     generation: int = 0
     proposals: int = 0
@@ -89,6 +105,21 @@ class BranchingState:
     credit_epoch: int = 0
     feynman_kac: FeynmanKacState | None = field(default=None, metadata={"omit_none": True})
     mcts: MCTSTreeState | None = field(default=None, metadata={"omit_none": True})
+    # Optional on the v1 wire: pre-niching checkpoints have no generation log.
+    generations: tuple[BeamGeneration, ...] | None = field(default=None, metadata={"omit_none": True})
+    elitist_archive: tuple[BranchMember, ...] | None = field(default=None, metadata={"omit_none": True})
+
+    @property
+    def best_score(self) -> float | None:
+        return self.elitist_archive[0].score if self.elitist_archive else None
+
+    @property
+    def stagnant_generations(self) -> int:
+        return self.generations[-1].stagnant_generations if self.generations else 0
+
+    @property
+    def proposal_step_hint(self) -> int | None:
+        return self.generations[-1].proposal_step_hint if self.generations else None
 
 
 @dataclass(frozen=True)
@@ -112,5 +143,5 @@ def branch_codec(value_type):
     return DataclassCodec(value_type,
         f"astrolabe.design.branching.{value_type.__name__}/v1",
         nested_types=(BranchMember, BranchProposal, BranchJob, BranchTerminal,
-                      BranchingState, BranchAction, BranchEvent, FeynmanKacState,
+                      BranchingState, BeamGeneration, BranchAction, BranchEvent, FeynmanKacState,
                       FeynmanKacParticle, MCTSTreeNode, MCTSTreeState))

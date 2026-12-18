@@ -11,7 +11,7 @@ import argparse
 from collections.abc import Mapping
 from contextlib import contextmanager
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import copy
 import csv
 import fcntl
@@ -32,6 +32,8 @@ import uuid
 
 from astrolabe.config.configuration import (
     BEAM_CONTROL_FIELDS,
+    BEAM_OPTION_FIELDS,
+    BeamOptions,
     beam_control_values,
     native_beam_limits,
     load_composed_config as load_config,
@@ -41,6 +43,7 @@ from astrolabe.config.configuration import (
 from astrolabe.profiling import event as profile_event, profiled, span
 
 from .protein_beam_policy import DIRECTIONS, comparable_records
+from .reporting import beam_report
 
 METRICS = tuple(DIRECTIONS)
 _RUNTIME = None
@@ -55,12 +58,13 @@ _EXECUTION_FIELDS = frozenset(
         "retry_interrupted",
     }
 )
+_PROTEIN_CONTROLS = BEAM_CONTROL_FIELDS + BEAM_OPTION_FIELDS
 _SEARCH_FIELDS = frozenset(
     {
         "algorithm",
         "execution",
         "summary_format",
-        *BEAM_CONTROL_FIELDS,
+        *_PROTEIN_CONTROLS,
     }
 )
 
@@ -225,12 +229,24 @@ def _beam_settings(cfg):
     search = cfg.get("search") or {}
     fields = OmegaConf.to_container(native, resolve=False)
     controls = beam_control_values(search, historical=native, historical_path="protein_beam")
+    for name in BEAM_OPTION_FIELDS:
+        if name in search and name in native and (
+            type(native[name]) is not type(search[name]) or native[name] != search[name]
+        ):
+            raise ValueError(f"Conflicting search.{name} and protein_beam.{name}")
+        if name in search or name in native:
+            controls[name] = search[name] if name in search else native[name]
+    options = BeamOptions.from_mapping(controls)
+    if native.get("selection") == "pareto" and (
+        options.selection_rule != "score" or options.stagnation_ancestor_rescue
+    ):
+        raise ValueError("Pareto selection cannot be combined with score-based niching or ancestor rescue")
     # Keep native field order stable and preserve the task's interpolation root.
     resolved = copy.deepcopy(cfg)
     with read_write(resolved), open_dict(resolved):
         resolved.protein_beam = {
             **{name: value for name, value in fields.items()
-               if name not in BEAM_CONTROL_FIELDS},
+               if name not in _PROTEIN_CONTROLS},
             **controls,
         }
     return resolved.protein_beam
@@ -496,7 +512,7 @@ def _canonical_replay_config(
             del replay.repeat_plan
         canonical_search = {
             "algorithm": PROTEIN_BEAM_SEARCH_ALGORITHM,
-            **{name: settings[name] for name in BEAM_CONTROL_FIELDS
+            **{name: settings[name] for name in _PROTEIN_CONTROLS
                if name in settings},
             "execution": {
                 "socket_path": (
@@ -513,7 +529,7 @@ def _canonical_replay_config(
         }
         if summary_format is not None:
             canonical_search["summary_format"] = summary_format
-        for name in BEAM_CONTROL_FIELDS:
+        for name in _PROTEIN_CONTROLS:
             if name in settings:
                 replay.protein_beam[name] = "${search." + name + "}"
         replay.search = canonical_search
@@ -958,6 +974,7 @@ def _branching_policy_settings(settings, workers):
     )
     return dict(
         **limits,
+        **asdict(BeamOptions.from_mapping(settings)),
         selection=str(settings.get("selection", "weighted")),
         holes_ranking=str(settings.get("holes_ranking", "raw_sum")),
     )
@@ -1258,18 +1275,21 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                     state["unevaluated"] = [dict(native_task(job), status="af3_budget_exhausted")
                                             for job in current.refused]
                     state["af3_budget_exhausted"] = True
-                if current.stop_reason:
-                    reason_names = {"native_call_budget": "af3_call_budget",
-                                    "proposal_cap": "distinct_sequence_proposal_cap"}
-                    state["stop_reason"] = reason_names.get(current.stop_reason, current.stop_reason)
+                if current.finished:
+                    state.update(protein_beam_report(current))
+                elif current.stop_reason:
+                    state["stop_reason"] = _protein_stop_reason(current.stop_reason)
                 atomic_json(checkpoint, state)
 
+            native_selection = controls["selection_rule"] == "score"
             policy = BranchingPolicy(width=width, proposals_per_parent=per_parent,
                 max_evaluations=budget, proposal_cap=controls["proposal_cap"], seed=seed,
                 evaluation_seed=seed, quota_mode="admitted", expansion="balanced",
                 proposal_batch_size=proposal_batch_size, evaluation_width=in_flight,
                 pipeline=bool(settings.get("pipeline_proposals", False)),
-                selection=select_members, selection_identity=digest + "/selection",
+                **{name: controls[name] for name in BEAM_OPTION_FIELDS},
+                selection=select_members if native_selection else None,
+                selection_identity=digest + "/selection" if native_selection else None,
                 archive_selection=str(settings.get("selection", "weighted")) == "pareto",
                 max_generations=settings.get("max_generations"))
             root_task = next(iter(state["pending"]), None)
@@ -1385,10 +1405,31 @@ def pareto_cleanup_plan(state, output, metadata, retention):
     return {"action": "pruned", "paths": sorted(set(paths))}
 
 
+def _protein_stop_reason(reason):
+    return {"native_call_budget": "af3_call_budget",
+            "proposal_cap": "distinct_sequence_proposal_cap"}.get(reason, reason)
+
+
+def protein_beam_report(control):
+    report = beam_report(control)
+    report["stop_reason"] = _protein_stop_reason(control.stop_reason)
+    if report["generations"]:
+        report["generations"][-1]["stop_reason"] = report["stop_reason"]
+    return report
+
+
+def terminal_summary(state):
+    summary = {k: state[k] for k in ("beam", "status", "budget_complete", "wall_s", "config_hash")}
+    if "generations" in state:
+        for key in ("generations", "best_score", "stagnant_generations", "stop_reason", "elitist_archive"):
+            summary[key] = state[key]
+    return summary
+
+
 def export_results(state, output, settings, holes_ranking):
     """Idempotent CPU exports, including recovery after a complete checkpoint."""
     output = Path(output)
-    summary = {k: state[k] for k in ("beam", "status", "budget_complete", "wall_s", "config_hash")}
+    summary = terminal_summary(state)
     retention = None
     if str(settings.get('selection','weighted'))=='pareto':
         archive, metadata, retention = pareto_retention_export(state, holes_ranking)
