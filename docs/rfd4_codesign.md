@@ -7,10 +7,9 @@ Astrolabe 仍把候选序列交给配置的 evaluator。
 默认的独立预测路线中，生成结构保留 `generated_unrefolded` 来源标记，不覆盖预测的 `StandardScores.complex_paths`。
 下面的 `generated_structure` evaluator 是显式选择的另一条路线；两者都不伪造 pLDDT 或 ipTM。
 
-联合提案不能按独立位点概率处理。
-RFD4 在推理前获得允许改变的位置，输出后提交完整生成序列。
-Astrolabe 不截断生成后的突变，也不把部分新序列拼到旧结构上。
-默认等长路线中，`mutation_num` 限制释放的独立序列位置数，并不保证这些位置全部发生替换。
+结构联合提案不能按独立位点概率处理。默认结构模式在推理前以 `mutation_num`
+限制释放位置，提交完整生成序列与坐标，不截断联合样本。
+等长逆折叠的 `sequence_only` 不交付生成坐标，使用下述实际替换上限。
 显式变长重构使用整条序列替换，由 `feedback.reconstruction` 的长度范围控制。
 相同序列的不同生成构象可以分别保存。
 
@@ -81,7 +80,14 @@ seqs:
   --overlay "$PWD/examples/01_rfd4_inverse_folding.overlay.yaml" --dry-run
 ```
 
-`position_selector` 与 LigandMPNN 使用同一入口。每次提案都在当轮母本上选位，与可变位点、受保护位点和 stage 预算合成实际的序列释放集合。旧配置中的 `sequence_release` 仍可作为物理链白名单重放。新实验只写 selector。已有 RFD4 case 可以直接叠加[动态 6 Å 口袋示例](../examples/02_rfd4_pocket_selectors.overlay.yaml)，它会清除继承的静态白名单和坐标门限，沿用 case 的预算、母本、配体和 evaluator。
+`position_selector` 与 LigandMPNN 使用同一入口。每次提案在当轮母本上选位，受 `seqs` 可变掩码、保护位点及原子条件限制。旧配置中的 `sequence_release` 仍可作为物理链白名单重放。新实验只写 selector。已有 RFD4 case 可以直接叠加[动态 6 Å 口袋示例](../examples/02_rfd4_pocket_selectors.overlay.yaml)，它会清除继承的静态白名单和坐标门限，沿用 case 的预算、母本、配体和 evaluator。
+
+在 `generation.mode: inverse_folding` 且 `generation.output_kind: sequence_only` 时，
+正的阶段分配额不预先缩小合格选区。原生 CIF 和全部差异仍须通过校验，再从与当前父本
+不同的位置按冻结的 RFD4 优先级选择替换（沿用原位点评分和种子打平）。例如额度为 8，
+模型给出 15 个实际差异时只采用 8 个，给出 5 个时全部采用，不补抽。零额度不派发。
+超出额度的选区在请求的 `planning.sequence_edit_priority` 中记录优先顺序。
+送评的是派生序列，不是原生 CIF 的序列；不能用该 CIF 代表它的结构。
 
 若 case 配置 `bootstrap_structures: {AB: /absolute/parent.cif}`，初始母本由该文件提供。`structure_source: mutator.rfd4.structure` 让后续轮次从上一次接受的 RFD4 提案读取坐标。一次拒绝会沿用原母本。省略 `structure_source` 时，后续轮次使用当轮已接受的 evaluator 坐标。
 
@@ -248,7 +254,7 @@ paths = materialize_generated_structure(proposal, data_store, "exported_proposal
 仅使用同名 scorefunction 而遗漏初始化选项，仍可能改变氢键判定。比较时需记录初始化参数及 PyRosetta 版本。
 
 选择策略保留有利氢键参与位置，并可保留短程界面能量最有利的位置。
-其余可设计位置与 `position_selector`、固定序列掩码和位点预算相交。
+其余可设计位置与 `position_selector` 和固定序列掩码相交，预算按上述输出模式执行。
 空选择不自动扩大到所有可变位置。
 固定残基使用序列条件 `C_SEQ` 和模型可表示的重原子坐标条件 `C_CRD`。
 

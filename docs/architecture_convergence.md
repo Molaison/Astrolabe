@@ -1,5 +1,31 @@
 # Architecture convergence implementation ledger
 
+## RFD4 sequence-only actual edit budget (2026-12-18)
+
+Baseline `e7d9a776`, local branch `zewu/rfd4-edit-budget-20261218`. Only the
+RFD4 planner and decoder change. No new public options. Old frozen requests
+without deferred priority retain their original selection.
+
+CPU replay on f102: A13 `Astrolabe_a13_schema_runtime_20261118.sif`,
+`/alphafold3_venv/bin/python -B -` using the project BVBP58 trial-001
+(`BVBP58-RFD4AF3.v1-cCavitySCDRing`, Uplift `f78f0f5ea6874160bd2997226698f39c`).
+Inputs: the respective YAMLs and existing `source.cif`, `generated.cif`,
+`manifest.json` under their `cache_dir` for
+`bvbp58_04_p31_warm12_m14_chb_t1` seed 40561009 and
+`bvbp58_02_p23_warm12_m12_chb_t1` seed 40561005.
+Loaded each recorded current parent and covalent topology, ran
+`RFD4Mutator.prepare_generation(..., allocation=8)`, then replayed the saved
+native output through `apply_prepared_generation`. These are archived outputs,
+not predictions with the broader masks.
+
+| Gate | Result | Evidence |
+|---|---|---|
+| A3, B4, F5, G2, G3 | PASS (CPU) | Before: 31 eligible, 8 released. After: 31 and 23 released; 10 and 7 actual changes yielded 8 and 7. Zero allocation returned no request. Protected A20 caused rejection with no pending changes. |
+| A4, D6 | PASS (CPU boundary) | Structure mode still released 8. Both restored requests reproduced the selected edits. Replaying the first case with its original 14-site allowlist and stage budget 8 through prepare_native_mutation, restore_prepared_request and backend request serialization retained 14 released and 8 applied. No derived sequence published native coordinates. |
+| B1, B3, F1–F4, F6, G1 | PASS (local scope) | Branch/worktree and task inventory, shared stage allocation unchanged, ordinary and coupled adapters use the same decoder. See rfd4_codesign.md. |
+| E5, G6 | PASS (scope) | No GPU inference, full trajectory, multi-model comparison, speedup or design quality claim. No edits to MPNN, global mutation policy, acceptance or run configuration. |
+| Other rows | N/A | No new backend, evaluator, worker, scheduling, deployment, dataset or production run. |
+
 <a id="beam-2du"></a>
 ## Wave 1 审计复验 · Astrolabe-8gn、kb4、2du（2026-12-18）
 

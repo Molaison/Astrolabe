@@ -186,6 +186,32 @@ def _request_from_record(record: dict, structure_path: str, *, expected_mode=Non
     )
 
 
+def _sequence_edit_sites(request, sequences):
+    """Project a validated native sequence onto the current parent's edit budget.
+
+    A historical request released at most its allocation and needs no projection.
+    The planner freezes site priority so replay never consults live policy or RNG.
+    """
+    planning = json.loads(request.plan.feedback_json).get("planning", {})
+    priority = planning.get("sequence_edit_priority")
+    budget = planning.get("budget")
+    released = request.plan.mutable_sites
+    if priority is None and (budget is None or len(released) <= budget):
+        return None
+    if type(budget) is not int or budget <= 0 or not priority:
+        raise ValueError("Invalid frozen RFD4 sequence edit budget or priority")
+    ordered = [ResidueRef(**site) for site in priority]
+    if len(ordered) != len(released) or set(ordered) != set(released):
+        raise ValueError("RFD4 edit priority does not match released sequence sites")
+    changed = {
+        ResidueRef(chain.chain, i)
+        for chain in request.chains if chain.kind == "protein"
+        for i, (before, after) in enumerate(zip(chain.sequence, sequences[chain.chain]), 1)
+        if before != after
+    }
+    return set([ref for ref in ordered if ref in changed][:budget])
+
+
 class RFD4Mutator(Mutator):
     name = "rfd4"
     requires_exclusive_mutation = True
@@ -585,6 +611,7 @@ class RFD4Mutator(Mutator):
                 )
             else:
                 plan = plan_conditions(chains, eligible, budget, feedback=feedback,
+                                       sequence_only=self.output_kind == "sequence_only",
                                        policy=policy,
                                        site_scores=site_scores, seed=seed,
                                        excluded_amino_acids=excluded_aa,
@@ -604,7 +631,9 @@ class RFD4Mutator(Mutator):
                                      plan.reconstruction)
         if not plan.released:
             return None
-        if len(set(plan.released)) != len(plan.released) or len(plan.released) > budget or not set(plan.released) <= set(eligible):
+        if (len(set(plan.released)) != len(plan.released)
+                or (self.output_kind != "sequence_only" and len(plan.released) > budget)
+                or not set(plan.released) <= set(eligible)):
             raise ValueError("RFD4 condition plan exceeds the eligible mutation budget")
         if self.selector_geometry:
             ligands = tuple(ResidueRef(c.chain, 1) for c in chains if c.kind == "ligand")
@@ -836,10 +865,13 @@ class RFD4Mutator(Mutator):
                     segment.mutations = mutations
             active_protomers = resolve_runtime_context().design_state.protomers
             for chain in request.chains:
-                proposed = "".join(manager.segments[name].mutated_sequence
-                                   for name in active_protomers[chain.protomer].components)
-                if proposed != dict(generated.sequences)[chain.chain]:
-                    raise ValueError("RFD4 pending mutations do not exactly reproduce generated sequences")
+                components = [manager.segments[name] for name in active_protomers[chain.protomer].components]
+                proposed = "".join(segment.mutated_sequence for segment in components)
+                expected = dict(generated.sequences)[chain.chain]
+                if request.output_kind == "sequence_only" and chain.kind == "protein":
+                    expected = "".join(staged[id(segment)][1] for segment in components)
+                if proposed != expected:
+                    raise ValueError("RFD4 pending mutations do not reproduce the decoded proposal")
             self._observe_hbond_attempt(request, generated)
         except Exception:
             for segment, _, _ in staged.values():
@@ -883,6 +915,8 @@ class RFD4Mutator(Mutator):
             return GenerationResult(request.assembly, request.chains, generated, request.topology), staged
         staged = {}
         released = set(request.plan.mutable_sites)
+        selected = (_sequence_edit_sites(request, generated_sequences)
+                    if request.output_kind == "sequence_only" else None)
         for chain in request.chains:
             sequence = generated_sequences[chain.chain]
             if chain.kind == "ligand":
@@ -895,18 +929,25 @@ class RFD4Mutator(Mutator):
             for component, region in zip(proto.components, proto.components_slices):
                 segment = segments[component]
                 mutations = []
+                proposed = list(sequence[region])
                 for position in range(region.start, region.stop):
                     before, after = chain.sequence[position], sequence[position]
                     if before == after:
                         continue
-                    if ResidueRef(chain.chain, position + 1) not in released or not proto.mutable_mask[position]:
+                    site = ResidueRef(chain.chain, position + 1)
+                    if site not in released or not proto.mutable_mask[position]:
                         raise ValueError("RFD4 changed a nonreleased or fixed sequence position")
                     if after in request.plan.excluded_amino_acids:
                         raise ValueError("RFD4 generated an excluded amino acid")
+                    # Validate even changes outside the selected subset. Never
+                    # mutate the native CIF or publish it for a derived sequence.
+                    if selected is not None and site not in selected:
+                        proposed[position - region.start] = before
+                        continue
                     mutations.append((position - region.start, before, after, 0.0, 0.0))
                 if id(segment) in staged and staged[id(segment)][2] != mutations:
                     raise ValueError("RFD4 output couples shared sequence variables inconsistently")
-                staged[id(segment)] = (segment, sequence[region], mutations)
+                staged[id(segment)] = (segment, "".join(proposed), mutations)
         # The native CIF remains immutable evidence for the sequence and chemistry
         # checks above. Only structure-mode proposals may publish it as coordinates.
         result = (None if request.output_kind == "sequence_only" else

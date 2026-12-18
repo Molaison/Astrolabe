@@ -546,12 +546,21 @@ def analyze_pose_interface(
                              tuple(pairs), float(sc), tuple(sorted(provenance.items())), interface_empty)
 
 
+def _point_release(candidates, rank, budget, sequence_only):
+    """Only a derived sequence proposal can defer selection until after inference."""
+    ranked = sorted(candidates, key=rank)
+    if sequence_only and 0 < budget < len(ranked):
+        # Freeze the existing ranking (including seeded ties) with the request.
+        return tuple(sorted(ranked)), {"sequence_edit_priority": [asdict(ref) for ref in ranked]}
+    return tuple(sorted(ranked[:budget])), {}
+
+
 def _plan_local_repair(
     universe, allowed, local_allowed, observations, preserved, feedback, budget,
     binder, target, excluded, seed, scores, radius, hbond_cutoff, energy_cutoff,
     top_k, max_conditions, freeze_hbonds, native_unrepresented,
     native_omission_reason, native_retention_omissions, failed_hbond_attempts,
-    segment_length=None,
+    segment_length=None, sequence_only=False,
 ):
     """Pure geometry/contact/energy proxy selection; no local SC inference."""
     candidates = sorted(local_allowed - set(preserved))
@@ -592,8 +601,9 @@ def _plan_local_repair(
                       -obs.short_range_interface_pair_energy, ref)
         return (goal_distance(ref, goal), *proxy_rank) if goal else proxy_rank
 
+    edit_policy = {}
     if segment_length is None:
-        released = tuple(sorted(sorted(selection_candidates, key=rank)[:budget]))
+        released, edit_policy = _point_release(selection_candidates, rank, budget, sequence_only)
     else:
         windows = [window for window in windows if goal is None
                    or min(goal_distance(ref, goal) for ref in window) <= radius]
@@ -652,6 +662,7 @@ def _plan_local_repair(
         "feedback": feedback.to_dict() if feedback else None,
         "planning": {
             "budget": budget, "seed": seed, "binder_chains": binder, "target_chains": target,
+            **edit_policy,
             "policy": {"local_repair": True, "freeze_hbonds": freeze_hbonds,
                        "repair_radius": radius, "hbond_retention_cutoff": hbond_cutoff,
                        "energy_retention_cutoff": energy_cutoff, "energy_top_k": top_k,
@@ -706,9 +717,9 @@ def _plan_local_repair(
 def plan_conditions(
     chains: tuple[ChainSpec, ...], eligible: tuple[ResidueRef, ...], budget: int, *,
     feedback: InterfaceFeedback | None = None, policy=None, site_scores=None,
-    seed=0, excluded_amino_acids=(), failed_hbond_attempts=None,
+    seed=0, excluded_amino_acids=(), failed_hbond_attempts=None, sequence_only=False,
 ) -> ConditionPlan:
-    """Release at most the global budget before inference, without broadening masks.
+    """Limit coupled releases up front; rank sequence-only edits within the same masks.
 
     Policy defaults freeze_hbonds=True, energy_top_k=0, max_hbond_conditions=8
     are configurable protocol choices. Explicit chain groups are required when
@@ -847,7 +858,7 @@ def plan_conditions(
             binder, target, excluded, seed, scores, radius, hbond_cutoff, energy_cutoff,
             top_k, max_conditions, freeze_hbonds, native_unrepresented,
             native_omission_reason, native_retention_omissions, failed_hbond_attempts,
-            segment_length=segment_length,
+            segment_length=segment_length, sequence_only=sequence_only,
         )
     rng = random.Random(seed)
     ties = {ref: rng.random() for ref in candidates}
@@ -859,7 +870,7 @@ def plan_conditions(
         return (-(obs.short_range_interface_pair_energy if obs else 0),
                 -(obs.unsatisfied_interface_polar_count if obs else 0), ties[ref], ref)
 
-    released = tuple(sorted(sorted(candidates, key=rank)[:budget]))
+    released, edit_policy = _point_release(candidates, rank, budget, sequence_only)
     fixed = tuple(ref for ref in universe if ref not in set(released))
     conditions = []
     if feedback:
@@ -889,6 +900,7 @@ def plan_conditions(
         "feedback": feedback.to_dict() if feedback else None,
         "planning": {
             "budget": budget, "seed": seed, "binder_chains": binder, "target_chains": target,
+            **edit_policy,
             "policy": {"freeze_hbonds": freeze_hbonds, "energy_top_k": top_k,
                        "max_hbond_conditions": max_conditions},
             "protocol_defaults_status": "configurable protocol choices; not validated optima",

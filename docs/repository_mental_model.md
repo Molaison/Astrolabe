@@ -523,6 +523,12 @@ how they consume that policy. A joint sample cannot be made budget-compliant by
 silently replacing some of its residues afterwards. Sample multiplicity,
 trajectory acceptance and mutation-budget resolution remain separate owners.
 
+RFD4 inverse folding with `sequence_only` derives a sequence proposal, not
+a joint sample. Freeze the eligible sites and their priority with the request;
+apply the stage allocation to actual substitutions against the current parent.
+Validate all native residues before staging and never attach native coordinates
+to a derived sequence. Coupled structure and reconstruction contracts do not change.
+
 `mutator.proposal_batch.count` limits composition draws, not mutation count or
 native MPNN sample count. The default `unordered` batch mode uses canonical alias
 order to settle equal budget remainders, then samples overlapping sites from
