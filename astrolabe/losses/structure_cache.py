@@ -19,6 +19,7 @@ from astrolabe.evaluators.async_io import wait_for_path
 T = TypeVar("T")
 
 _DEFAULT_CACHE_SIZE = 64
+_MAX_LOAD_ATTEMPTS = 3
 
 # BioPython parsers temporarily install process-global warning filters while
 # parsing. Serialize every parse so concurrent ``catch_warnings`` contexts
@@ -182,22 +183,41 @@ def freeze_biopdb_model(model: Any) -> ReadOnlyModel:
     )
 
 
+def _stat_fingerprint(resolved: Path) -> tuple[int, int, int, int, int]:
+    st = os.stat(resolved)
+    return (
+        int(st.st_dev),
+        int(st.st_ino),
+        int(st.st_size),
+        int(st.st_mtime_ns),
+        int(st.st_ctime_ns),
+    )
+
+
+def _resolve_stat_cache_key(
+    path: str | os.PathLike[str],
+    kind: str,
+    extra_key: tuple[Any, ...] = (),
+) -> tuple[Path, tuple[Any, ...]]:
+    resolved = Path(path).expanduser().resolve(strict=True)
+    fingerprint = _stat_fingerprint(resolved)
+    base: tuple[Any, ...] = (str(resolved), *fingerprint, str(kind))
+    if extra_key:
+        return resolved, base + tuple(extra_key)
+    return resolved, base
+
+
 def _stat_cache_key(
     path: str | os.PathLike[str],
     kind: str,
     extra_key: tuple[Any, ...] = (),
 ) -> tuple[Path, tuple[Any, ...]]:
     wait_for_path(path)
-    resolved = Path(path).expanduser().resolve(strict=True)
-    st = os.stat(resolved)
-    base: tuple[Any, ...] = (str(resolved), int(st.st_mtime_ns), int(st.st_size), str(kind))
-    if extra_key:
-        return resolved, base + tuple(extra_key)
-    return resolved, base
+    return _resolve_stat_cache_key(path, kind, extra_key=extra_key)
 
 
 class StructureCache:
-    """Thread-safe bounded LRU cache keyed by (resolved_path, mtime_ns, size, kind)."""
+    """Thread-safe bounded LRU cache keyed by (resolved_path, dev, ino, size, mtime_ns, ctime_ns, kind)."""
 
     def __init__(self, maxsize: int = _DEFAULT_CACHE_SIZE) -> None:
         if int(maxsize) < 1:
@@ -240,43 +260,60 @@ class StructureCache:
         extra_key: tuple[Any, ...] = (),
         freeze: bool = True,
     ) -> T:
-        """Return cached entry for ``(resolved_path, mtime_ns, size, kind, *extra_key)``.
+        """Return cached entry for ``(resolved_path, dev, ino, size, mtime_ns, ctime_ns, kind, *extra_key)``.
 
         Uses per-key singleflight coordination so concurrent threads requesting the
         same cold file/kind parse it once instead of duplicating parser work.
         """
-        resolved, key = _stat_cache_key(path, kind, extra_key=extra_key)
-        while True:
-            with self._lock:
-                if key in self._entries:
-                    self._hits += 1
-                    self._entries.move_to_end(key)
-                    return self._entries[key]
-                inflight = self._inflight.get(key)
-                if inflight is None:
-                    event = threading.Event()
-                    self._inflight[key] = event
-                    self._misses += 1
-                    break
-            inflight.wait()
+        for _attempt in range(1, _MAX_LOAD_ATTEMPTS + 1):
+            resolved, key = _stat_cache_key(path, kind, extra_key=extra_key)
+            while True:
+                with self._lock:
+                    if key in self._entries:
+                        self._hits += 1
+                        self._entries.move_to_end(key)
+                        return self._entries[key]
+                    inflight = self._inflight.get(key)
+                    if inflight is None:
+                        event = threading.Event()
+                        self._inflight[key] = event
+                        self._misses += 1
+                        break
+                inflight.wait()
+                # Re-stat in case the inflight loader observed a mid-parse mutation.
+                resolved, key = _resolve_stat_cache_key(
+                    path, kind, extra_key=extra_key
+                )
 
-        # Execute loader outside the cache lock so distinct files/kinds parse concurrently.
-        try:
-            value = loader(resolved)
-            if freeze:
-                value = _freeze_value(value)
-            with self._lock:
-                self._entries[key] = value
-                self._entries.move_to_end(key)
-                while len(self._entries) > self._maxsize:
-                    self._entries.popitem(last=False)
-                    self._evictions += 1
-                return value
-        finally:
-            with self._lock:
-                done_event = self._inflight.pop(key, None)
-            if done_event is not None:
-                done_event.set()
+            # Execute loader outside the cache lock so distinct files/kinds parse concurrently.
+            try:
+                value = loader(resolved)
+                try:
+                    _post_resolved, post_key = _resolve_stat_cache_key(
+                        path, kind, extra_key=extra_key
+                    )
+                except OSError:
+                    post_key = None
+                if post_key == key:
+                    if freeze:
+                        value = _freeze_value(value)
+                    with self._lock:
+                        self._entries[key] = value
+                        self._entries.move_to_end(key)
+                        while len(self._entries) > self._maxsize:
+                            self._entries.popitem(last=False)
+                            self._evictions += 1
+                    return value
+            finally:
+                with self._lock:
+                    done_event = self._inflight.pop(key, None)
+                if done_event is not None:
+                    done_event.set()
+
+        raise RuntimeError(
+            f"Structure file {path} changed during parsing after "
+            f"{_MAX_LOAD_ATTEMPTS} attempts; refusing to return potentially torn data."
+        )
 
 
 def _default_cache_size() -> int:

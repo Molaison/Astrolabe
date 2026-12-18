@@ -970,10 +970,68 @@ def validate_startup_config(
                     continue
                 if kind not in processor_names:
                     errors.append(f"{path}._type: unknown predocker {kind!r}")
+            allow_unresolved_loss = False
+            unresolved_loss_keys: set[str] | None = None
+            unresolved_loss_list_indices: dict[str, set[int]] = {}
+            loss_options = resolved
+            if (
+                family == "loss"
+                and kind in {
+                    "ligand_aligned_reference_pose_distance",
+                    "ligand_pocket_cavity",
+                    "ligand_geometric_shape_complementarity",
+                    "ligand_ring_orientation",
+                }
+            ):
+                unresolved_loss_keys = set()
+                if not resolve_environment and OmegaConf.is_config(selected_term_cfg):
+                    updated_options = dict(resolved)
+                    for key in resolved:
+                        if key in {"_type", "_for", "oligomer_specific"}:
+                            continue
+                        try:
+                            node = selected_term_cfg[key]
+                        except (InterpolationResolutionError, MissingMandatoryValue):
+                            unresolved_loss_keys.add(key)
+                            if kind == "ligand_aligned_reference_pose_distance" and key == "distance_mode":
+                                allow_unresolved_loss = True
+                            continue
+                        if OmegaConf.is_list(node):
+                            resolved_items = []
+                            bad_indices: set[int] = set()
+                            raw_list = resolved.get(key)
+                            for idx in range(len(node)):
+                                try:
+                                    elem = node[idx]
+                                except (InterpolationResolutionError, MissingMandatoryValue):
+                                    bad_indices.add(idx)
+                                    raw_elem = (
+                                        raw_list[idx]
+                                        if isinstance(raw_list, list) and idx < len(raw_list)
+                                        else None
+                                    )
+                                    resolved_items.append(raw_elem)
+                                    continue
+                                if OmegaConf.is_dict(elem) or OmegaConf.is_list(elem):
+                                    resolved_items.append(
+                                        OmegaConf.to_container(elem, resolve=False)
+                                    )
+                                else:
+                                    resolved_items.append(elem)
+                            updated_options[key] = resolved_items
+                            if bad_indices:
+                                unresolved_loss_list_indices[key] = bad_indices
+                        elif OmegaConf.is_dict(node):
+                            updated_options[key] = OmegaConf.to_container(node, resolve=False)
+                        else:
+                            updated_options[key] = node
+                    loss_options = updated_options
             if family in {"loss", "predocker"}:
                 errors.extend(validate_scoring_settings(
-                    family, kind, resolved, path=path,
+                    family, kind, loss_options if family == "loss" else resolved, path=path,
                     check_paths=bool(resolve_environment and not raw.get("dry_run")),
+                    allow_unresolved=bool(not resolve_environment and OmegaConf.is_config(selected_term_cfg)) if unresolved_loss_keys is None else False,
+                    unresolved_keys=unresolved_loss_keys,
                     record_resource=record_backend_resource, resource_literals=resource_literals.get(path),
                 ))
             if family == "loss":
@@ -985,24 +1043,12 @@ def validate_startup_config(
                     metadata = losses_module.loss_registry.get_metadata(kind)
                 if metadata is not None:
                     loss_result_scopes[alias] = metadata.result_scope
-                    allow_unresolved_loss = False
-                    loss_options = resolved
-                    if (
-                        kind == "ligand_aligned_reference_pose_distance"
-                        and not resolve_environment
-                        and OmegaConf.is_config(selected_term_cfg)
-                        and "distance_mode" in resolved
-                    ):
-                        try:
-                            resolved_mode = selected_term_cfg["distance_mode"]
-                        except (InterpolationResolutionError, MissingMandatoryValue):
-                            allow_unresolved_loss = True
-                        else:
-                            loss_options = {**resolved, "distance_mode": resolved_mode}
                     errors.extend(loss_parameter_errors(
                         loss_options, path=path, kind=kind, required=metadata.required_params,
                         optional=metadata.optional_params,
                         allow_unresolved=allow_unresolved_loss,
+                        unresolved_keys=unresolved_loss_keys or (),
+                        unresolved_list_indices=unresolved_loss_list_indices,
                     ))
                 if kind == "sequence_residue_fraction":
                     positions = resolved.get("positions")

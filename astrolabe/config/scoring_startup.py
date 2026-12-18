@@ -21,6 +21,7 @@ _HADDOCK = {"haddock3", "haddock3_nucleic", "HADDOCK3_nucleic"}
 
 
 def validate_scoring_settings(family, kind, options, *, path, check_paths,
+                              allow_unresolved=False, unresolved_keys=None,
                               record_resource=None, resource_literals=None) -> list[str]:
     """Return field-qualified errors for common resolved loss/predocker values.
 
@@ -32,6 +33,7 @@ def validate_scoring_settings(family, kind, options, *, path, check_paths,
     errors = validate_backend_settings(
         family, "haddock3" if kind in _HADDOCK else kind, options,
         path=path, check_paths=check_paths,
+        allow_unresolved=allow_unresolved, unresolved_keys=unresolved_keys,
         record_resource=record_resource, resource_literals=resource_literals,
     )
 

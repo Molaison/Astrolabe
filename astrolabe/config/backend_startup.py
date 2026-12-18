@@ -394,8 +394,8 @@ def _validate_af2_initial_guess(guess, *, path, base, check_paths, allow_unresol
 
 
 def validate_backend_settings(family, kind, options, *, path, check_paths,
-                              allow_unresolved=False, record_resource=None,
-                              resource_literals=None) -> list[str]:
+                              allow_unresolved=False, unresolved_keys=None,
+                              record_resource=None, resource_literals=None) -> list[str]:
     """Return field-specific errors without side effects.
 
     ``allow_unresolved`` is solely for the caller's intentional unresolved
@@ -478,9 +478,11 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
 
     recorded_fields = set()
     backend_kind = kind
+    unresolved_set = set(unresolved_keys) if unresolved_keys is not None else None
 
     def asset(field, *, required=False, kind='file', explicit_only=False,
-              base=None, executable=False, path_only=False, default=None):
+              base=None, executable=False, path_only=False, default=None,
+              strip_whitespace=False):
         raw = value(field)
         if raw in _MISSING:
             raw = default
@@ -492,6 +494,34 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             fail(field, 'must be a path')
             return None
         raw_path = os.fspath(raw)
+        if strip_whitespace and isinstance(raw_path, str):
+            raw_path = raw_path.strip()
+            if not raw_path:
+                if required:
+                    fail(field, 'is required')
+                return None
+        is_unresolved = (
+            field in unresolved_set
+            if unresolved_set is not None
+            else bool(allow_unresolved and ('${' in raw_path or raw_path == '???'))
+        )
+        if is_unresolved:
+            target = Path(raw_path)
+            if record_resource is not None and field not in recorded_fields:
+                literal = lookup(resource_literals, field)
+                record_resource({
+                    "component": family,
+                    "backend": backend_kind,
+                    "scope": root,
+                    "field": field,
+                    "path": raw_path,
+                    "literal": os.fspath(literal) if isinstance(literal, (str, os.PathLike)) else raw_path,
+                    "kind": kind,
+                    "executable": executable,
+                    "required": required,
+                })
+                recorded_fields.add(field)
+            return target
         target = Path(raw_path).expanduser()
         bare = os.sep not in raw_path and not raw_path.startswith('~')
         if explicit_only and bare and '${' not in raw_path:
@@ -515,8 +545,6 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                 "required": required,
             })
             recorded_fields.add(field)
-        if allow_unresolved and '${' in raw_path:
-            return target
         if check_paths:
             found = shutil.which(raw_path) if executable and bare and not path_only else None
             if executable and bare and not path_only and not found:
@@ -1305,4 +1333,25 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                 asset('tmscore_cpp', required=check_paths)
                 if check_paths and not shutil.which('g++'):
                     fail('tmscore_cpp', 'compiler is not on PATH: g++')
+        elif kind == 'ligand_ring_orientation':
+            raw_ref = value('reference_ligand_path')
+            is_unresolved_ref = (
+                'reference_ligand_path' in unresolved_set
+                if unresolved_set is not None
+                else bool(
+                    allow_unresolved
+                    and isinstance(raw_ref, (str, os.PathLike))
+                    and ('${' in os.fspath(raw_ref) or os.fspath(raw_ref).strip() == '???')
+                )
+            )
+            if is_unresolved_ref:
+                if record_resource is not None:
+                    asset('reference_ligand_path', required=True, strip_whitespace=True)
+            elif isinstance(raw_ref, (str, os.PathLike)):
+                stripped_ref = os.fspath(raw_ref).strip()
+                if stripped_ref and stripped_ref != '???':
+                    if '${' in stripped_ref:
+                        fail('reference_ligand_path', f'contains unresolved interpolation: {stripped_ref}')
+                    else:
+                        asset('reference_ligand_path', required=True, strip_whitespace=True)
     return errors

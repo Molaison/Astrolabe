@@ -437,6 +437,7 @@ def validate_biotite_sasa_pair(chain_a, chain_b):
 
 
 LIGAND_REFERENCE_POSE_DISTANCE_MODES = ("centroid", "atom_rmsd")
+LIGAND_POCKET_CAVITY_METRICS = ("total_volume", "largest_cluster_volume")
 
 
 def normalize_ligand_reference_pose_distance_mode(distance_mode: object) -> str:
@@ -454,11 +455,211 @@ def normalize_ligand_reference_pose_distance_mode(distance_mode: object) -> str:
     return normalized
 
 
+def normalize_ligand_pocket_cavity_metric(metric: object) -> str:
+    if not isinstance(metric, str):
+        raise ValueError(
+            "ligand_pocket_cavity metric must be a string "
+            f"in {LIGAND_POCKET_CAVITY_METRICS!r}, got {metric!r}."
+        )
+    normalized = metric.strip().lower()
+    if normalized not in LIGAND_POCKET_CAVITY_METRICS:
+        raise ValueError(
+            f"ligand_pocket_cavity unknown metric={metric!r} "
+            f"(expected one of {', '.join(LIGAND_POCKET_CAVITY_METRICS)})."
+        )
+    return normalized
+
+
+def validate_positive_finite_float(
+    value: object, *, loss_name: str, param_name: str
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real) or not isfinite(float(value)):
+        raise ValueError(f"{loss_name} {param_name} must be a finite positive number, got {value!r}.")
+    parsed = float(value)
+    if parsed <= 0.0:
+        raise ValueError(f"{loss_name} {param_name} must be > 0, got {value!r}.")
+    return parsed
+
+
+def validate_nonnegative_finite_float(
+    value: object, *, loss_name: str, param_name: str
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real) or not isfinite(float(value)):
+        raise ValueError(
+            f"{loss_name} {param_name} must be a finite nonnegative number, got {value!r}."
+        )
+    parsed = float(value)
+    if parsed < 0.0:
+        raise ValueError(f"{loss_name} {param_name} must be >= 0, got {value!r}.")
+    return parsed
+
+
+def validate_bounded_int(
+    value: object,
+    *,
+    loss_name: str,
+    param_name: str,
+    min_value: int,
+    max_value: int | None = None,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{loss_name} {param_name} must be an integer, got {value!r}.")
+    if value < min_value or (max_value is not None and value > max_value):
+        bounds = f"[{min_value}, {max_value}]" if max_value is not None else f">= {min_value}"
+        raise ValueError(f"{loss_name} {param_name} must be in {bounds}, got {value!r}.")
+    return value
+
+
+def normalize_ligand_ring_atom_list(
+    value: object,
+    *,
+    loss_name: str,
+    param_name: str,
+    min_atoms: int = 3,
+    unresolved_indices: set[int] | None = None,
+    reject_template_syntax: bool = False,
+) -> tuple[str, ...]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise ValueError(
+            f"{loss_name} {param_name} must be a sequence of at least {min_atoms} "
+            f"unique non-empty atom names, got {value!r}."
+        )
+    if len(value) < min_atoms:
+        raise ValueError(
+            f"{loss_name} {param_name} requires at least {min_atoms} unique atom names, "
+            f"got {len(value)}."
+        )
+    deferred = unresolved_indices or set()
+    names: list[str] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(value):
+        if idx in deferred:
+            continue
+        if not isinstance(item, str) or not item.strip() or item.strip() == "???":
+            raise ValueError(
+                f"{loss_name} {param_name} entries must be non-empty strings, got {item!r}."
+            )
+        token = item.strip()
+        if reject_template_syntax and "${" in token:
+            raise ValueError(
+                f"{loss_name} {param_name} entry contains unresolved interpolation: {token!r}."
+            )
+        if token in seen:
+            raise ValueError(
+                f"{loss_name} {param_name} contains duplicate atom name {token!r}."
+            )
+        seen.add(token)
+        names.append(token)
+    if not deferred and len(names) < min_atoms:
+        raise ValueError(
+            f"{loss_name} {param_name} requires at least {min_atoms} unique atom names, "
+            f"got {len(names)}."
+        )
+    return tuple(names)
+
+
+def validate_nonempty_string_param(
+    value: object,
+    *,
+    loss_name: str,
+    param_name: str,
+    reject_template_syntax: bool = False,
+) -> str:
+    if not isinstance(value, str) or not value.strip() or value.strip() == "???":
+        raise ValueError(
+            f"{loss_name} {param_name} must be a non-empty string, got {value!r}."
+        )
+    stripped = value.strip()
+    if reject_template_syntax and "${" in stripped:
+        raise ValueError(
+            f"{loss_name} {param_name} contains unresolved interpolation: {stripped!r}."
+        )
+    return stripped
+
+
+def validate_bool_param(
+    value: object, *, loss_name: str, param_name: str
+) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{loss_name} {param_name} must be a boolean, got {value!r}.")
+    return value
+
+
+def validate_optional_chain_selector_param(
+    value: object,
+    *,
+    loss_name: str,
+    param_name: str,
+    unresolved_indices: set[int] | None = None,
+    reject_template_syntax: bool = False,
+) -> None:
+    if value is None:
+        return
+    if isinstance(value, str):
+        stripped = value.strip()
+        parts = [chunk.strip() for chunk in value.split(",")]
+        if not stripped or stripped == "???" or not all(parts) or any(part == "???" for part in parts):
+            raise ValueError(
+                f"{loss_name} {param_name} must be a non-empty chain selector string "
+                f"or sequence of selectors, got {value!r}."
+            )
+        if reject_template_syntax and "${" in stripped:
+            raise ValueError(
+                f"{loss_name} {param_name} contains unresolved interpolation: {stripped!r}."
+            )
+        return
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        if len(value) == 0:
+            raise ValueError(
+                f"{loss_name} {param_name} sequence entries must be non-empty strings, got {value!r}."
+            )
+        deferred = unresolved_indices or set()
+        for idx, item in enumerate(value):
+            if idx in deferred:
+                continue
+            if not isinstance(item, str) or not item.strip() or item.strip() == "???":
+                raise ValueError(
+                    f"{loss_name} {param_name} sequence entries must be non-empty strings, got {value!r}."
+                )
+            if reject_template_syntax and "${" in item:
+                raise ValueError(
+                    f"{loss_name} {param_name} sequence entry contains unresolved interpolation: {item!r}."
+                )
+        return
+    raise ValueError(
+        f"{loss_name} {param_name} must be a string, sequence of strings, or null, got {value!r}."
+    )
+
+
+def _is_unresolved_template(value: object) -> bool:
+    if isinstance(value, str):
+        return "${" in value or value == "???"
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        return any(_is_unresolved_template(item) for item in value)
+    return False
+
+
 def loss_parameter_errors(
-    options, *, path, kind, required, optional, allow_unresolved=False
+    options,
+    *,
+    path,
+    kind,
+    required,
+    optional,
+    allow_unresolved=False,
+    unresolved_keys=(),
+    unresolved_list_indices=None,
 ):
     required = set(required or ())
     optional = set(optional or ())
+    unresolved_set = set(unresolved_keys or ())
+    unresolved_lists = unresolved_list_indices or {}
+
+    def _skip_unresolved(key: str) -> bool:
+        if key in unresolved_set:
+            return True
+        return bool(allow_unresolved and _is_unresolved_template(options.get(key)))
+
     for key in sorted(required):
         if options.get(key) is None:
             yield f"{path}.{key}: required by loss {kind!r}"
@@ -481,13 +682,126 @@ def loss_parameter_errors(
         if (has_mask and has_selector) or (kind == "ph_binding_endpoint" and not (has_mask or has_selector)):
             yield f"{path}: specify {'exactly one' if kind == 'ph_binding_endpoint' else 'at most one'} of local_residues and selector"
     if kind == "ligand_aligned_reference_pose_distance" and "distance_mode" in options:
-        raw_mode = options.get("distance_mode")
-        if not (
-            allow_unresolved
-            and isinstance(raw_mode, str)
-            and ("${" in raw_mode or raw_mode == "???")
-        ):
+        if not _skip_unresolved("distance_mode"):
             try:
-                normalize_ligand_reference_pose_distance_mode(raw_mode)
+                normalize_ligand_reference_pose_distance_mode(options.get("distance_mode"))
             except ValueError as exc:
                 yield f"{path}.distance_mode: {exc}"
+    if kind == "ligand_pocket_cavity":
+        if "metric" in options and not _skip_unresolved("metric"):
+            try:
+                normalize_ligand_pocket_cavity_metric(options.get("metric"))
+            except ValueError as exc:
+                yield f"{path}.metric: {exc}"
+        for key in ("radius", "probe_radius", "grid_spacing", "ray_max_distance", "ray_hit_radius"):
+            if key in options and not _skip_unresolved(key):
+                try:
+                    validate_positive_finite_float(options.get(key), loss_name=kind, param_name=key)
+                except ValueError as exc:
+                    yield f"{path}.{key}: {exc}"
+        if "enclosure_min_rays" in options and not _skip_unresolved("enclosure_min_rays"):
+            try:
+                validate_bounded_int(
+                    options.get("enclosure_min_rays"),
+                    loss_name=kind,
+                    param_name="enclosure_min_rays",
+                    min_value=1,
+                    max_value=26,
+                )
+            except ValueError as exc:
+                yield f"{path}.enclosure_min_rays: {exc}"
+        for key in ("ligand_targets", "protein_chains"):
+            if key in options and not _skip_unresolved(key):
+                try:
+                    validate_optional_chain_selector_param(
+                        options.get(key),
+                        loss_name=kind,
+                        param_name=key,
+                        unresolved_indices=unresolved_lists.get(key),
+                        reject_template_syntax=not allow_unresolved,
+                    )
+                except ValueError as exc:
+                    yield f"{path}.{key}: {exc}"
+    if kind == "ligand_geometric_shape_complementarity":
+        for key in ("interface_cutoff", "probe_radius", "neighbor_cutoff"):
+            if key in options and not _skip_unresolved(key):
+                try:
+                    validate_positive_finite_float(options.get(key), loss_name=kind, param_name=key)
+                except ValueError as exc:
+                    yield f"{path}.{key}: {exc}"
+        if "distance_weight" in options and not _skip_unresolved("distance_weight"):
+            try:
+                validate_nonnegative_finite_float(
+                    options.get("distance_weight"), loss_name=kind, param_name="distance_weight"
+                )
+            except ValueError as exc:
+                yield f"{path}.distance_weight: {exc}"
+        if "n_sphere_points" in options and not _skip_unresolved("n_sphere_points"):
+            try:
+                validate_bounded_int(
+                    options.get("n_sphere_points"),
+                    loss_name=kind,
+                    param_name="n_sphere_points",
+                    min_value=12,
+                )
+            except ValueError as exc:
+                yield f"{path}.n_sphere_points: {exc}"
+        for key in ("ligand_targets", "protein_chains"):
+            if key in options and not _skip_unresolved(key):
+                try:
+                    validate_optional_chain_selector_param(
+                        options.get(key),
+                        loss_name=kind,
+                        param_name=key,
+                        unresolved_indices=unresolved_lists.get(key),
+                        reject_template_syntax=not allow_unresolved,
+                    )
+                except ValueError as exc:
+                    yield f"{path}.{key}: {exc}"
+    if kind == "ligand_ring_orientation":
+        if (
+            "reference_ligand_path" in options
+            and options.get("reference_ligand_path") is not None
+            and not _skip_unresolved("reference_ligand_path")
+        ):
+            try:
+                validate_nonempty_string_param(
+                    options.get("reference_ligand_path"),
+                    loss_name=kind,
+                    param_name="reference_ligand_path",
+                    reject_template_syntax=not allow_unresolved,
+                )
+            except ValueError as exc:
+                yield f"{path}.reference_ligand_path: {exc}"
+        for key in ("frame_atoms", "target_atoms"):
+            if key in options and options.get(key) is not None and not _skip_unresolved(key):
+                try:
+                    normalize_ligand_ring_atom_list(
+                        options.get(key),
+                        loss_name=kind,
+                        param_name=key,
+                        unresolved_indices=unresolved_lists.get(key),
+                        reject_template_syntax=not allow_unresolved,
+                    )
+                except ValueError as exc:
+                    yield f"{path}.{key}: {exc}"
+        if "signed_orientation" in options and not _skip_unresolved("signed_orientation"):
+            try:
+                validate_bool_param(
+                    options.get("signed_orientation"),
+                    loss_name=kind,
+                    param_name="signed_orientation",
+                )
+            except ValueError as exc:
+                yield f"{path}.signed_orientation: {exc}"
+        if "ligand_targets" in options and not _skip_unresolved("ligand_targets"):
+            try:
+                validate_optional_chain_selector_param(
+                    options.get("ligand_targets"),
+                    loss_name=kind,
+                    param_name="ligand_targets",
+                    unresolved_indices=unresolved_lists.get("ligand_targets"),
+                    reject_template_syntax=not allow_unresolved,
+                )
+            except ValueError as exc:
+                yield f"{path}.ligand_targets: {exc}"
