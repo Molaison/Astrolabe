@@ -180,7 +180,8 @@ class VdmLigandMutator(DesignEngine, Mutator):
                                 excluded_aas=tuple(TOKEN_TO_CANONICAL_AA[token] for token in
                                     tokens_for_excluded_aas(context.mutation_policy.excluded_amino_acids)
                                     if token in TOKEN_TO_CANONICAL_AA),
-                                covalent_bonds=bonds, seed=runtime.get("vdm_ligand_proposal_seed"),
+                                covalent_bonds=bonds,
+                                seed=runtime.get("vdm_ligand_proposal_seed", runtime.get("proposal_seed")),
                                 edit_budget=budget, assembly=name, run_id=context.run_id,
                                 parent_id=parent_id)
         if self._native_validation_adapter is not None:

@@ -1,11 +1,12 @@
 """Mutator configuration rules shared by preflight and construction."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 import json
 import math
 import os
 from pathlib import Path
+from typing import Literal
 
 
 DISABLED_MUTATOR_TYPES = frozenset({"surfdesign", "surfpro"})
@@ -39,6 +40,9 @@ MCMC_PROPOSAL_TYPES = frozenset({"mcmc", "pore_blocker_mcmc"})
 LOCAL_EDIT_PROPOSAL_TYPES = MCMC_PROPOSAL_TYPES | {"xmix"}
 MPNN_PROPOSAL_TYPES = frozenset(
     kind for kind, defaults in MUTATOR_DEFAULTS.items() if defaults == ("LigandMPNN",)
+)
+LIGANDMPNN_RUNNER_TYPES = frozenset(
+    kind for kind, defaults in MUTATOR_DEFAULTS.items() if "LigandMPNN" in defaults
 )
 STRUCTURE_PROPOSAL_TYPES = frozenset({"vdm_pair", "vdm_ligand", "rfd4"})
 SEQUENCE_PROPOSAL_TYPES = frozenset({"esmif", "esm2", "esm3", "dplm", "carbondesign"})
@@ -391,6 +395,43 @@ def structure_source_alias(reference):
 
 
 @dataclass(frozen=True)
+class SequenceDedupPolicy:
+    enabled: bool = False
+    max_resample_attempts: int = 8
+    temperature_boost_step: float = 0.0
+    on_exhausted: Literal["skip", "stop"] = "skip"
+
+    def __post_init__(self):
+        path = "mutator.deduplicate_proposals"
+        if type(self.enabled) is not bool:
+            raise ValueError(f"{path}.enabled: expected true or false")
+        if type(self.max_resample_attempts) is not int or self.max_resample_attempts < 0:
+            raise ValueError(f"{path}.max_resample_attempts: expected a nonnegative integer")
+        boost = self.temperature_boost_step
+        if type(boost) not in (int, float) or not math.isfinite(boost) or boost < 0:
+            raise ValueError(f"{path}.temperature_boost_step: expected a finite nonnegative number")
+        if type(self.on_exhausted) is not str or self.on_exhausted not in ("skip", "stop"):
+            raise ValueError(f"{path}.on_exhausted: expected skip or stop")
+
+    @classmethod
+    def parse(cls, raw):
+        if not isinstance(raw, Mapping):
+            raise ValueError("mutator.deduplicate_proposals: expected a mapping")
+        unknown = set(raw) - {item.name for item in fields(cls)}
+        if unknown:
+            raise ValueError(f"mutator.deduplicate_proposals: unknown keys {sorted(map(str, unknown))}")
+        return cls(**raw)
+
+    @classmethod
+    def from_mutator(cls, mutator):
+        get = mutator.get if isinstance(mutator, Mapping) else lambda key, default: getattr(mutator, key, default)
+        policy = cls.parse(get("deduplicate_proposals", {}))
+        if policy.enabled and get("proposal_batch", None) is not None:
+            raise ValueError("mutator.deduplicate_proposals cannot be combined with proposal_batch")
+        return policy
+
+
+@dataclass(frozen=True)
 class ProposalBatchConfig:
     count: int
     mode: str = "unordered"
@@ -506,8 +547,30 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
     raw = mutator.get("proposal_batch")
     batch = None if raw is None else ProposalBatchConfig.parse(raw)
     capacity = trajectory_buffer_capacity(cfg, batch)
+    dedup = SequenceDedupPolicy.from_mutator(mutator)
     for alias, options in (effective_mutators or {}).items():
         mutator_sequence_visibility(options, alias=alias)
+        if dedup.enabled:
+            kind = mutator_implementation(options)
+            if kind == "rfd4":
+                raise ValueError("mutator.deduplicate_proposals cannot discard joint RFD4 proposals")
+            if kind == "nemo":
+                raise ValueError(
+                    f"mutator.deduplicate_proposals cannot use NeMO ({alias!r}): "
+                    "its worker restores a private RNG stream and cannot accept a per-attempt seed"
+                )
+            if kind == "dplm":
+                raise ValueError(
+                    f"mutator.deduplicate_proposals cannot use DPLM ({alias!r}): "
+                    "ordinary cached samples are not bound to the resample seed"
+                )
+            if kind == "dynamicmpnn":
+                from astrolabe.mutators.wrappers.dynamicmpnn_multichain import FACTORY
+                if options.get("backend_factory") not in (FACTORY, FACTORY.replace(":", ".")):
+                    raise ValueError(
+                        f"mutator.deduplicate_proposals requires the seed-aware built-in "
+                        f"DynamicMPNN multichain backend for {alias!r}"
+                    )
     validate_stack_pre_update_entropy(cfg, stages, effective_mutators or terms)
     exclusive = {
         "nemo": "NeMO",

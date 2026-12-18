@@ -94,6 +94,9 @@ class NativeSequenceRunner:
         config = _json_config(runner_config)
         if not isinstance(config, dict):
             raise TypeError("Native sequence runner config must resolve to a mapping.")
+        self._base_temperature = config.get("temperature")
+        self.temperature = self._base_temperature
+        self.seed = None
         self.client = NativeModelClient(
             backend,
             factory,
@@ -113,7 +116,15 @@ class NativeSequenceRunner:
             raise
 
     def design_sequences(self, **features: Any) -> dict[str, Any]:
-        result = self.client.request({"features": features})
+        if self.temperature != self._base_temperature:
+            features["_sampling_temperature"] = self.temperature
+        payload = {"features": features}
+        if self.seed is not None:
+            # NativeModelClient transfers the advancing RNG state. Identify
+            # the stream without rewinding it between guided sampling rounds.
+            payload["rng_seed"] = self.seed
+            features["proposal_seed"] = self.seed
+        result = self.client.request(payload)
         capture = getattr(self, "_proposal_requests", None)
         if capture is not None:
             capture.append(proposal_daemon_receipt(self.client))

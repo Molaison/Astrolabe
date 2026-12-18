@@ -1,3 +1,4 @@
+from copy import copy
 import inspect
 import json
 import logging
@@ -165,6 +166,7 @@ class LigandMPNN:
             return None
 
     def prepare_design(self, *args, **features):
+        temperature = features.pop("_sampling_temperature", None)
         bound = inspect.signature(self._design_device).bind(*args, **features)
         bound.apply_defaults()
         arguments = dict(bound.arguments)
@@ -190,10 +192,19 @@ class LigandMPNN:
                 runtime_context=arguments.get("runtime_context"),
             )
         arguments["_parsed"] = parsed
+        if temperature is not None:
+            arguments["_sampling_temperature"] = temperature
         return arguments
 
     @guarded_device("ligandmpnn")
     def execute_design(self, prepared):
+        if "_sampling_temperature" in prepared:
+            # A resident worker may overlap requests. Share weights, never
+            # change the worker's base temperature or a sibling's bias scaling.
+            runner = copy(self)
+            prepared = dict(prepared)
+            runner.temperature = prepared.pop("_sampling_temperature")
+            return runner._design_device(**prepared)
         return self._design_device(**prepared)
 
     @staticmethod
@@ -283,6 +294,7 @@ class LigandMPNN:
         batch_size=1,
         conditional_context=None,
         proposal_all_samples=False,
+        proposal_seed=None,
         _parsed=None,
         user_ccd=None,
         runtime_context=None,
@@ -711,7 +723,7 @@ class LigandMPNN:
                 out_dict["native_sequence"] = feature_dict["S"][0].cpu()
                 out_dict["mask"] = feature_dict["mask"][0].cpu()
                 out_dict["chain_mask"] = feature_dict["chain_mask"][0].cpu()
-                out_dict["seed"] = self.seed
+                out_dict["seed"] = self.seed if proposal_seed is None else proposal_seed
                 out_dict["temperature"] = self.temperature
                 if proposal_all_samples:
                     output_dict = {

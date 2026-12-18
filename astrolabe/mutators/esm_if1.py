@@ -264,6 +264,8 @@ class ESMIF1Mutator(Mutator):
                 "coords": coords,
                 "partial_seq": masked_sequence,
             }
+            if runtime_config is not None and "proposal_seed" in runtime_config:
+                mutation_input_features[oligo_name]["proposal_seed"] = runtime_config["proposal_seed"]
         return mutation_input_features
 
     def prepare_mutation_output(

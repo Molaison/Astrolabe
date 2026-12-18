@@ -261,10 +261,19 @@ def proposal_mutator_cycle(cfg: Any) -> tuple[str, ...]:
 def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
     """Validate trajectory/search routing before planning or model execution."""
 
+    from astrolabe.config.mutator_config import SequenceDedupPolicy
     from astrolabe.design.decision_policy import validate_rejection_penalty
 
     validate_rejection_penalty(cfg)
     algorithm = selected_search_target(cfg)
+    dedup = SequenceDedupPolicy.from_mutator(cfg.get("mutator"))
+    if dedup.enabled and (
+        algorithm not in (None, SearchAlgorithm.SEQUENTIAL)
+        or selects_repeat_design(cfg) or selects_proposal_only(cfg)
+    ):
+        raise ValueError("mutator.deduplicate_proposals requires an ordinary sequential trajectory")
+    if dedup.enabled and cfg.get("recovery") is not None and cfg["recovery"].get("owner") != "trajectory":
+        raise ValueError("mutator.deduplicate_proposals requires recovery.owner: trajectory for durable runs")
     if (cfg.get("recovery") or {}).get("retry_failed_attempt") is not None:
         from astrolabe.design.trajectory_recovery import ordinary_retry_approval
 

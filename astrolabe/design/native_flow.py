@@ -20,7 +20,7 @@ import os
 from pathlib import Path
 import sys
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from astrolabe.evaluators.aggregation import ConfirmedMemberFailure
 from astrolabe.evaluators.contract import CoreProjectionRejected
@@ -37,9 +37,12 @@ from .types import (
 )
 
 from astrolabe.evaluators.scores import Scores
-from astrolabe.config.mutator_config import requested_proposal_buffer_size, trajectory_buffer_capacity, ProposalBatchConfig
+from astrolabe.config.mutator_config import (
+    ProposalBatchConfig, SequenceDedupPolicy, requested_proposal_buffer_size, trajectory_buffer_capacity,
+)
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.decision_maker import Decisions
+from astrolabe.design.sequence_dedup import SequenceDeduplication
 from astrolabe.evaluators.async_io import flush_default_writer
 from astrolabe.losses.base import LossEngine
 from astrolabe.design.stage_manager import StageManager
@@ -226,6 +229,8 @@ def _trajectory_callback_buffer(args, *, recoverable=False):
     """Bind a process-only callback or verify the canonical same-parent supply."""
     batch = getattr(getattr(args, "mutator", None), "proposal_batch", None)
     with _PROPOSAL_BUFFER_LOCK:
+        if _PROPOSAL_BUFFER is not None and SequenceDedupPolicy.from_mutator(getattr(args, "mutator", None)).enabled:
+            raise ValueError("mutator.deduplicate_proposals cannot resample a proposal buffer")
         _validate_proposal_buffer_request(buffer_state=_PROPOSAL_BUFFER, batch_configured=batch is not None,
                                           batch=batch, recoverable=recoverable)
         return _capture_proposal_buffer()
@@ -683,10 +688,10 @@ class NativeFlow(NativeDecisionBindings):
         with self.active(runtime):
             result = advance_optimization(NativeStepRequest(
                 self.scientific_context, self.current, self.decisions, int(work.sample.index)))
-            self.current, stopped = result.scores, result.stopped
+            self.current = result.scores
             successor = self.scored(runtime)
         return TrialOutcome(work.identity, "completed", (), (), (),
-                            Continuation(successor, "scientific_early_stop" if stopped else None))
+                            Continuation(successor, result.stop_reason))
 
     def close(self):
         try:
@@ -736,7 +741,7 @@ def run_native_optimization(args, loss_computer, stage_manager, runtime_config, 
                         with stage_span(
                             "controller", "checkpoint", alias="execution_summary",
                         ):
-                            _write_execution_summary(args, runtime, state=state)
+                            _write_execution_summary(args, runtime, state=state, decisions=flow.decisions)
                     except Exception:
                         logging.exception("Could not write the native execution summary")
                     finally:
@@ -749,7 +754,7 @@ def run_native_optimization(args, loss_computer, stage_manager, runtime_config, 
             flow.close()
 
 
-def _write_execution_summary(args, runtime, *, state, recovery="process_lifetime"):
+def _write_execution_summary(args, runtime, *, state, recovery="process_lifetime", decisions=None):
     out_dir = getattr(args, "out_dir", None)
     if out_dir is None:
         return
@@ -785,6 +790,8 @@ def _write_execution_summary(args, runtime, *, state, recovery="process_lifetime
         advances = len(history.records)
     payload = {"runner": "astrolabe.design.coordinator", "recovery": recovery,
                "state": state, "advances": advances, "attempts": attempts}
+    if decisions is not None and decisions.sequence_dedup is not None:
+        payload["sequence_dedup"] = decisions.sequence_dedup.totals()
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     temporary.replace(path)
@@ -801,6 +808,10 @@ class NativeScientificContext:
     evaluate_proposal: Callable[..., Scores]
     # Per-trajectory owned proposal buffer state (``_ProposalBufferState``).
     proposal_buffer: Any = None
+
+    @property
+    def dedup_policy(self) -> SequenceDedupPolicy:
+        return SequenceDedupPolicy.from_mutator(getattr(self.args, "mutator", None))
 
 
 @dataclass(frozen=True)
@@ -839,6 +850,17 @@ class NativeStepResult:
     scores: Scores
     accepted: bool
     stopped: bool
+    duplicate_action: Literal["skip", "stop"] | None = None
+
+    @property
+    def duplicate_exhausted(self) -> bool:
+        return self.duplicate_action is not None
+
+    @property
+    def stop_reason(self) -> str | None:
+        if not self.stopped:
+            return None
+        return "duplicate_exhausted" if self.duplicate_action == "stop" else "scientific_early_stop"
 
 
 def _evaluation_journal():
@@ -898,6 +920,8 @@ def initialize_optimization(request: NativeInitializationRequest) -> NativeIniti
     decisions = Decisions.create(
         initial_evaluation_result, runtime_config, loss_computer.compute_loss
     )
+    if context.dedup_policy.enabled:
+        decisions.sequence_dedup = SequenceDeduplication.from_decisions(decisions)
     runtime_context = resolve_runtime_context()
     runtime_context.components.decisions = decisions
     step0_reference_gate = runtime_config.get("reference_gate_result")
@@ -1115,6 +1139,9 @@ def _advance_optimization_body(
     else:
         parent_key = None
     preceding_stage = stage_manager.current_stage
+    policy = context.dedup_policy
+    dedup = None
+    duplicate_action = None
     try:
         if buffered:
             # Same-parent FIFO consumption: a reject streak reuses prefetched
@@ -1137,18 +1164,38 @@ def _advance_optimization_body(
         else:
             ordinary_proposals = resolve_runtime_context().components.ordinary_mutation_proposals
             with stage_span("mutator", "propose", step=step, alias="ordinary_mutation"):
-                rejection = execute_mutation(MutationStepRequest(
+                mutation = MutationStepRequest(
                     stage_manager.current_mutators, mutation_input_scores, runtime_config, step,
                     cooperative=False, record_rejection=True, ordinary_proposals=ordinary_proposals,
                     accepted_revision=decisions.last_accepted,
-                )).rejection
-        if rejection is not None:
+                )
+                if policy.enabled:
+                    if decisions.sequence_dedup is None:
+                        decisions.sequence_dedup = SequenceDeduplication.from_decisions(decisions)
+                    dedup = decisions.sequence_dedup
+                    proposal = dedup.propose(mutation, policy, int(getattr(args, "seed", 0)))
+                    if proposal is None:
+                        duplicate_action = policy.on_exhausted
+                else:
+                    proposal = execute_mutation(mutation)
+                rejection = proposal.rejection if proposal is not None else None
+        if duplicate_action is not None:
+            # No Decision will write the initial row if every draw is a duplicate.
+            dump_results_checkpoint(
+                decisions, resolve_runtime_context().runtime_resources.out_dir,
+                step=step, incremental=True,
+            )
+            if duplicate_action == "stop":
+                return NativeStepResult(evaluation_result, False, True, duplicate_action)
+        elif rejection is not None:
             finalize_mutation_stack(runtime_config, accepted=False)
             if buffered:
                 # The stack was finalized and this path returns before a
                 # Decision; queued prefetched draws are no longer valid.
                 buffer_state.buffer.invalidate("infeasible_proposal")
             native_call("decision", decisions.reject_infeasible_proposal, step, rejection)
+        if duplicate_action is not None or rejection is not None:
+            # Stage entry belongs to the step, even without a candidate to evaluate.
             early_stop = False
             if stage_manager.transition_consistency_gate_context is None:
                 stage_result = _stage_entry(context, step=step, scores=evaluation_result, decisions=decisions)
@@ -1163,7 +1210,7 @@ def _advance_optimization_body(
             ))
             if supply is not None and preceding_stage != stage_manager.current_stage:
                 supply.invalidate("stage_changed")
-            return NativeStepResult(evaluation_result, False, early_stop)
+            return NativeStepResult(evaluation_result, False, early_stop, duplicate_action)
 
         # Evaluation phase
         if supply is None:
@@ -1183,8 +1230,9 @@ def _advance_optimization_body(
         )
 
     except BaseException:
-        if supply is not None:
+        if dedup is not None or supply is not None:
             resolve_runtime_context().design_state.segment_manager.clear_mutations()
+        if supply is not None:
             supply.invalidate()
         if buffered:
             buffer_state.buffer.invalidate("proposal_error")

@@ -1,5 +1,36 @@
 # Architecture convergence implementation ledger
 
+## Astrolabe-8gn · 顺序轨迹折叠前序列去重（2026-12-18）
+
+基线 `abeea759`，活动分支 `feat/opt-seq-core`，仅在指定工作树交接，不提交、不合并。
+见[配置与计数定义](repository_mental_model.md#普通顺序轨迹的折叠前序列去重)。
+验收使用指定 Apptainer A13 容器和脚本化 CPU 组件。执行命令如下。
+
+```bash
+cd /tmp/zpzeng/astrolabe-opt-wt/wt-seq
+/tmp/zpzeng/astrolabe-opt-wt/run_pytest.sh /tmp/zpzeng/astrolabe-opt-wt/wt-seq -q \
+  tests/test_sequence_dedup.py tests/test_native_flow_parity.py \
+  tests/test_native_refinement_recovery.py tests/test_decision_assessments.py \
+  tests/test_native_launcher.py tests/test_native_scores_retention.py
+python3 scripts/validation/architecture_ratchet.py
+git diff --check
+```
+
+复审修复后，容器结果为 `86 passed in 40.12s`。以下路径相对于 `tests/`，输出在各用例的 pytest 临时目录。
+修复前，五个回归场景均失败。第 2 步跳过后仍在 default 阶段，B 读到 A 的编辑，
+不同母本在同一步取得相同种子，guided MembraneMPNN 未升温，NeMO 未拒绝去重配置。
+
+| Gate | 状态 | 依据及范围 |
+|---|---|---|
+| A3, A6, B3, F1, G1, G2 | PASS | `test_sequence_dedup.py` 通过现有 NativeFlow 和 Decisions 比较开关行为。seed 23，AAAA 起步，验证已接受、拒绝、第二个可变 protomer、预更新、独立 Python/NumPy 随机流和第三次重抽成功。检查异常后温度恢复。 |
+| A3, A6, G3 | PASS | `test_sequence_dedup.py` 在第 2 步耗尽后按 `step == 2` 进入 second，Evaluator 只收到步 0、1、3。三变异器栈仅 C 开启上游可见性。第 2 步首抽和两次重抽时，B 均读到 AAAA，C 均读到 GAAA。 |
+| A3, B4, C6 | PASS | 同步号、同版本的 GAAA 和 CAAA 母本取得不同重抽种子，同一母本跨步也不同。核对 NA-MPNN 普通 daemon 参数 42、123456、42，Proton 显式种子优先级，guided MembraneMPNN 的常驻请求种子、Torch 初始种子及温度 0.5、0.75、0.5。检查止于 CPU 请求边界。 |
+| B1, B4, C6, D2, F4 | PASS | 复用普通提案与顺序搜索入口，未另建预算。检查 `validate_execution_selection`、策略非法值、beam 和 proposal_batch 冲突及保存配置。`validate_proposal_batch` 在启用去重时拒绝 NeMO、普通 DPLM 和无请求种子合同的外部 DynamicMPNN。 |
+| C7, D6, E2, E9, G5 | PASS | `test_durable_resume_blocks_precrash_sequences_and_preserves_totals` 在第 4 步抽样前中断，重新打开同一 trajectory journal 后只评估 VAAA。前后共拦截 5 次，核对 `execution.json`。不支持仅用旧版 `scores.csv` 恢复去重历史和计数。原生 refinement 恢复用例保留未知请求围栏。 |
+| F2, F3, F5, F6, G3, G4 | PASS | 基线 `_snapshot_result(result, details)` 与生产调用签名一致。参数不匹配来自 `test_decision_assessments.py` 的单参数测试替身。当前由 assessment 追加损失定义，原有错误记录用例通过。宿主 Python 3.9.21 架构检查 23 项零回归，`explorer_web.py` 和 `utils/base.py` 使用 token 回退。`git diff --check` 通过。 |
+| E5, G6 | PASS | 验证的是顺序控制和持久恢复，未运行真实 MPNN 权重、GPU 折叠、集群或速度比较，不据此推断科学收益。 |
+| A1, A2, A4, A5, B2, B5, C1–C5, D1, D3–D5, D7, E1, E3, E4, E6–E8 | N/A | 不新增后端、联合生成、评分缓存、安装或 CLI，不交付实验批次、科学结构或性能基准。 |
+
 <a id="score-consumers-archive-20261214"></a>
 ## Astrolabe-4o9.6 · 归档回放与评分收据完整性（2026-12-14）
 

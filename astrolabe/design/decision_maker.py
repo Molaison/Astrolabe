@@ -43,6 +43,7 @@ from astrolabe.utils.logging_utils import (
 )
 
 if TYPE_CHECKING:
+    from astrolabe.design.sequence_dedup import SequenceDeduplication
     from astrolabe.design.stage_manager import StageState
 
 
@@ -91,18 +92,22 @@ def _copy_evidence(value):
     return {"unserialized_type": f"{type(value).__module__}.{type(value).__qualname__}"}
 
 
-def _snapshot_result(result, details):
-    snapshot = {
+def pending_sequences() -> dict[str, str]:
+    """Read the full pending segment combination under the persisted protomer keys."""
+    return {
+        f"{p.type.value}{name}": p.mutated_sequence
+        for name, p in resolve_runtime_context().design_state.protomers.items()
+    }
+
+
+def _snapshot_result(result):
+    return {
         name: _copy_evidence(getattr(result, name, None) or default)
         for name, default in (
             ("complex_paths", {}), ("evaluation_records", ()),
             ("derived_structures", {}), ("candidate_groups", ()),
         )
     }
-    definitions = history_definitions(details)
-    if definitions:
-        snapshot["loss_definitions"] = definitions
-    return snapshot
 
 
 class _HistoricalScores(dict):
@@ -157,6 +162,7 @@ class Decisions:
     row_history: List[Dict[str, object]] = field(default_factory=list)
     assessments: List[DecisionAssessment] = field(default_factory=list, init=False)
     observation_errors: List[dict] = field(default_factory=list, init=False)
+    sequence_dedup: SequenceDeduplication | None = field(default=None, init=False, repr=False, compare=False)
     _attempt_count: int = field(default=0, init=False, repr=False)
     _accepted_attempt: int | None = field(default=None, init=False, repr=False)
     _revision_known: bool = field(default=True, init=False, repr=False)
@@ -226,6 +232,10 @@ class Decisions:
         else:
             attempt_id = None
         result = self.evaluation_results.get(step)
+        snapshot = _snapshot_result(result)
+        definitions = history_definitions(self.scores_detail.get(step))
+        if definitions:
+            snapshot["loss_definitions"] = definitions
         record = DecisionAssessment(
             assessment_id=len(self.assessments), kind=kind, step=step,
             attempt_id=attempt_id, accepted_revision=revision, accepted=accepted,
@@ -234,7 +244,7 @@ class Decisions:
             score_details=_copy_evidence(self.scores_detail.get(step, {}) or {}),
             sequences=dict(self.sequences.get(step, {}) or {}),
             evaluation_result=result,
-            evidence_snapshot=_snapshot_result(result, self.scores_detail.get(step)),
+            evidence_snapshot=snapshot,
             decision_reason=decision_reason,
             deterministic_rejection=deterministic_rejection,
             sequence_plan=_copy_evidence(sequence_plan),
@@ -653,6 +663,12 @@ class Decisions:
             ],
         )
 
+    def _record_evaluated_sequences(self, step: int) -> None:
+        sequences = pending_sequences()
+        self.sequences[step] = sequences
+        if self.sequence_dedup is not None:
+            self.sequence_dedup.seen_sequences.add(tuple(sorted(sequences.items())))
+
     def _evaluate_mutation(
         self,
         step: int,
@@ -676,10 +692,7 @@ class Decisions:
         current_stage = _current_stage_name()
         _include_typed_transition_assessment(scores_detail, _current_stage_state())
         self.stage_history[step] = current_stage
-        self.sequences[step] = {
-            f"{p.type.value}{name}": p.mutated_sequence
-            for name, p in resolve_runtime_context().design_state.protomers.items()
-        }
+        self._record_evaluated_sequences(step)
         return score, scores_detail, context.early_stop, context.soft_accepted
 
     def _accept_mutation(
@@ -852,10 +865,7 @@ class Decisions:
         current_stage = _current_stage_name()
         _include_typed_transition_assessment(scores_detail, stage_state)
         self.stage_history[step] = current_stage
-        self.sequences[step] = {
-            f"{p.type.value}{name}": p.mutated_sequence
-            for name, p in resolve_runtime_context().design_state.protomers.items()
-        }
+        self._record_evaluated_sequences(step)
         self._log_score_deltas(
             step=step,
             previous_weighted=previous_weighted,

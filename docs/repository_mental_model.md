@@ -355,6 +355,47 @@ cursor. See [request coordinate binding](architecture_convergence.md#rapidock-re
 
 ## Configuration and mutation ownership
 
+### 普通顺序轨迹的折叠前序列去重
+
+在任务 YAML 的 `mutator` 下设置以下字段。示例展示默认值，开启时将 `enabled` 改为 `true`。
+
+```yaml
+mutator:
+  deduplicate_proposals:
+    enabled: false
+    max_resample_attempts: 8
+    temperature_boost_step: 0.0
+    on_exhausted: skip
+```
+
+`SequenceDedupPolicy` 只接受以上四个键。开关必须是布尔值。重抽次数是非负整数，不含第一次提案。
+温度增量是非负有限数，单位与 MPNN 采样温度相同。第 k 次重抽使用原温度加 k 倍增量，
+仅影响采用 LigandMPNN runner 的 MPNN 家族，包括 ProteinMPNN 和带 `membrane_reference` 的
+guided MembraneMPNN。返回或抛错均恢复原温度。
+运行 seed、步号、已接受母本的版本和全部序列、重抽序号共同确定重抽种子。
+每次重抽从原来的 `stack_pre_update` 和各 alias 的 `see_previous_mutations` 设置开始。
+重抽使用独立随机流，不改变接受判定的温度或随机流。
+
+NA-MPNN 的普通请求只覆盖种子，保留原执行模式和最佳序列输出。Proton-PottsMPNN 优先使用
+`proposal_seed`。LigandMPNN 常驻请求传递重抽种子和当前随机状态，同一次重抽的多轮引导采样
+继续推进该随机流。NeMO 的 worker 自行恢复随机状态，DPLM 的普通采样池不按重抽种子绑定，
+因此启动校验拒绝它们与去重组合。DynamicMPNN 只允许支持请求种子的内置 multichain 后端。
+
+`NativeFlow` 在完整变异栈生成候选后、调用 Evaluator 前比较所有具名 protomer 的整条序列。
+任一 protomer 有差异就不是同一个组合。历史覆盖初始序列和每个已评估候选，包括被拒者。
+重复时先撤销工作序列和待应用编辑，再从同一已接受母本重抽。阶段切换所需的重评估不受此规则影响。
+用尽重抽次数后，`skip` 跳过重复候选的评估，仍在当前步检查阶段入口。`stop` 直接结束轨迹。
+两者均不为重复候选增加评分行或拒绝记录。若进入新阶段，原阶段事务仍可重评已接受母本。
+
+适用于普通顺序提案，不与 `proposal_batch`、预取回调、联合 RFD4 提案、分支搜索、
+`repeat_design` 或仅提案模式组合。持久化运行使用 `recovery: {owner: trajectory, mode: durable, resume: false}`，
+省略 `search`，恢复同一运行时设置 `resume: true`。`DurableTrajectory` 从 journal 的 Decisions 评分历史和
+assessments 重建序列集合，从同一 checkpoint 恢复累计计数。不支持仅凭旧版 `scores.csv` 恢复去重状态。
+
+每个提案步的日志记录重抽次数 `duplicate_resamples`、拦截的重复提案数 `saved_evaluations`、
+耗尽事件数 `duplicate_exhausted` 和对应的 `total_*` 累计值。`execution.json` 的 `sequence_dedup` 保存累计值。
+例如，第一次提案和两次重抽都重复时，三个计数分别是 2、3、1。拦截次数不是相对于关闭去重的净耗时收益。
+
 在串行 beam 中，`search.proposal_mutator_cycle` 指定每个父本的 slot 顺序，不改变
 父本选择和去重规则。配置解析校验 stage alias；configured refinement 从已加载的
 mutator 中取一个，将该父本的 Scores 和完整 stage 位点预算交给原有提案入口。

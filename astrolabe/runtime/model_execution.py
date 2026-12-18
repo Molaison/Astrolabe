@@ -1995,9 +1995,8 @@ def _shared_model_metadata(metadata, owner, spec, identity, broker):
     return metadata
 
 
-@contextmanager
-def independent_initialization(seed: int):
-    """Give an explicitly seeded model load a private random stream."""
+def seeded_random_state(seed: int) -> dict:
+    """Build a private Python, NumPy and loaded Torch stream without advancing the caller."""
     import numpy as np
 
     algorithm, keys, position, has_gauss, cached = np.random.RandomState(seed).get_state()
@@ -2010,7 +2009,13 @@ def independent_initialization(seed: int):
     torch = sys.modules.get("torch")
     if torch is not None:
         state["torch"] = torch.Generator(device="cpu").manual_seed(seed).get_state().tolist()
-    token = _INITIALIZATION_RANDOM_STATE.set(state)
+    return state
+
+
+@contextmanager
+def independent_initialization(seed: int):
+    """Give an explicitly seeded model load a private random stream."""
+    token = _INITIALIZATION_RANDOM_STATE.set(seeded_random_state(seed))
     try:
         yield
     finally:

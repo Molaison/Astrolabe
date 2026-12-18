@@ -1029,6 +1029,8 @@ class DurableTrajectory(NativeDecisionBindings):
                 "invocations", "transitions", "cache_reuses", "observation_errors",
             )}),
         }
+        if self.decisions.sequence_dedup is not None:
+            state["sequence_dedup"] = self.decisions.sequence_dedup.totals()
         gate = self.stages.snapshot_transition_gate(lambda scores: snapshot_scores(scores, self.data))
         if gate is not None:
             state["transition_gate"] = gate
@@ -1063,6 +1065,12 @@ class DurableTrajectory(NativeDecisionBindings):
             raise ContractConflict("Ordinary trajectory predecessor checkpoint is missing or inconsistent")
         record = self.data.get(state["decisions"], DECISION_STATE_CODEC)
         decisions = restore_decision_state(record, self.data, self.root_dir, preserve_paths=True)
+        if self.scientific_context.dedup_policy.enabled:
+            from .sequence_dedup import SequenceDeduplication
+
+            decisions.sequence_dedup = SequenceDeduplication.from_decisions(
+                decisions, **state.get("sequence_dedup", {}),
+            )
         accepted = next(item.value for item in record.evaluation_scores if item.step == record.last_accepted)
         current = (decisions.evaluation_results[record.last_accepted] if state["current"] == accepted
                    else self._restore_scores(state["current"]))
@@ -1119,10 +1127,11 @@ class DurableTrajectory(NativeDecisionBindings):
         from .native_flow import NativeStepRequest, advance_optimization
         result = advance_optimization(NativeStepRequest(
             self.scientific_context, self.current, self.decisions, int(work.sample.index)))
-        self.current, stopped = result.scores, result.stopped
+        self.current = result.scores
         successor = self._snapshot()
-        return TrialOutcome(work.identity, "completed", (), (successor,), (),
-                            Continuation(successor, "scientific_early_stop" if stopped else None))
+        children = () if result.duplicate_exhausted else (successor,)
+        return TrialOutcome(work.identity, "completed", (), children, (),
+                            Continuation(successor, result.stop_reason))
 
     def optimize(self, loss, stages, runtime_config, *, initial_loader):
         from .coordinator import run
@@ -1196,7 +1205,7 @@ class DurableTrajectory(NativeDecisionBindings):
                 if state == "completed" or not self.previously_completed:
                     try:
                         _write_execution_summary(
-                            self.args, self.runtime, state=state, recovery="durable",
+                            self.args, self.runtime, state=state, recovery="durable", decisions=self.decisions,
                         )
                     except Exception:
                         logging.exception("Could not write ordinary trajectory execution summary")

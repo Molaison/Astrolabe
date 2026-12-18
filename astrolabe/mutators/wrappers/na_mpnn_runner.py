@@ -103,7 +103,16 @@ class NAMPNNRunner:
         fixed_residues: Sequence[str] | None = None,
         parse_these_chains_only: str | Sequence[str] | None = None,
         proposal_seed: int | None = None,
+        seed_override: int | None = None,
     ) -> Dict[str, object]:
+        if proposal_seed is not None and seed_override is not None:
+            raise ValueError("NA-MPNN proposal_seed and seed_override are mutually exclusive.")
+
+        # proposal_seed also selects the unified row contract. Ordinary
+        # retries override only the seed, keeping the best-entry response.
+        seed = proposal_seed if proposal_seed is not None else seed_override
+        if seed is None:
+            seed = self.extra_args.get("seed", self.seed)
         structure_path = pathlib.Path(structure_path).expanduser().resolve()
         if not structure_path.exists():
             raise FileNotFoundError(f"NA-MPNN input structure not found: {structure_path}")
@@ -120,7 +129,7 @@ class NAMPNNRunner:
             "chains_to_design": chains_to_design,
             "fixed_residues": fixed_residues,
             "parse_these_chains_only": parse_these_chains_only,
-            "seed": int(self.extra_args.get("seed", self.seed) if proposal_seed is None else proposal_seed),
+            "seed": int(seed),
             "extra_args": dict(self.extra_args),
         }
         logger.info("Running NA-MPNN design for %s", structure_path.name)
