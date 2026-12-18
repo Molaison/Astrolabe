@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 import math
+import logging
 import os
 import sys
 from copy import deepcopy
@@ -1050,7 +1051,7 @@ def validate_startup_config(
                         unresolved_keys=unresolved_loss_keys or (),
                         unresolved_list_indices=unresolved_loss_list_indices,
                     ))
-                if kind == "sequence_residue_fraction":
+                if kind in {"sequence_residue_fraction", "conserved_cys_preserved"}:
                     positions = resolved.get("positions")
                     if positions is not None and (
                         resolve_environment
@@ -1260,6 +1261,29 @@ def validate_startup_config(
         # Reference names are checked for all declared Mutator consumers before
         # their factories are allowed to initialize a native model.
         for _alias, _kind, options in active_mutators:
+            seed = options.get("initial_structure_reference")
+            if seed is not None:
+                path = f"mutator.{_alias}.initial_structure_reference"
+                references = raw.get("structure_references") or {}
+                if (raw.get("mutator") or {}).get("proposal_batch") is not None:
+                    errors.append(f"{path}: cannot combine with mutator.proposal_batch; "
+                                  "step-1 seed conditioning cannot span multi-step proposal batches")
+                elif (_kind != "mpnn" or options.get("multistate", "probability") != "probability"
+                        or options.get("backend") not in {"ligandmpnn", "proteinmpnn", "solublempnn"}):
+                    errors.append(f"{path}: requires probability MPNN (ligandmpnn, proteinmpnn or solublempnn)")
+                elif not isinstance(seed, str) or seed not in references:
+                    errors.append(f"{path}: unknown structure reference {seed!r}")
+                elif not references[seed].get("oligo"):
+                    errors.append(f"{path}: structure_references.{seed}.oligo is required")
+                elif oligos and references[seed]["oligo"] not in oligos:
+                    errors.append(f"{path}: reference assembly is absent from stages: {references[seed]['oligo']}")
+                elif references[seed].get("sequence_policy", "strict") != "strict":
+                    errors.append(f"{path}: step-1 input requires strict sequence identity")
+                elif options.get("structure_source") or options.get("supplemental_structures"):
+                    errors.append(f"{path}: cannot combine with structure_source or supplemental_structures")
+                elif preview_messages is not None:
+                    preview_messages.append(f"MPNN {_alias} step=1 initial_structure_reference={seed}; "
+                                            "step 0 evaluation unchanged")
             sources = options.get("supplemental_structures") or []
             sources = [sources] if isinstance(sources, str) else sources
             for source in sources:
@@ -1602,4 +1626,9 @@ def validate_startup_config(
             f"CONDITIONAL {component['name']}  ({component['reason']})"
             for component in selector_conditional_software(selector_backends)
         )
+    from astrolabe.config.task_references import unlocked_cys_warnings
+    for message in unlocked_cys_warnings(reference_info, raw.get("cyclization")):
+        logging.warning("%s", message)
+        if preview_messages is not None:
+            preview_messages.append(f"WARNING {message}")
     return active_losses

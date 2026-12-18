@@ -266,7 +266,7 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
             raise ValueError(f"ordinary trajectory recovery does not support mutator {alias!r} ({kind})")
         selector, _ = mutator_position_selector(alias, kind, term, legacy_selectors)
         if term.get("supplemental_structures") or any(term.get(name) for name in (
-            "membrane_selector", "membrane_label_selectors",
+            "membrane_selector", "membrane_label_selectors", "initial_structure_reference",
         )) or not _portable_selector(selector):
             raise ValueError(
                 f"ordinary trajectory recovery cannot restore {alias!r} Selector outside "

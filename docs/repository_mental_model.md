@@ -396,6 +396,23 @@ assessments 重建序列集合，从同一 checkpoint 恢复累计计数。不�
 耗尽事件数 `duplicate_exhausted` 和对应的 `total_*` 累计值。`execution.json` 的 `sequence_dedup` 保存累计值。
 例如，第一次提案和两次重抽都重复时，三个计数分别是 2、3、1。拦截次数不是相对于关闭去重的净耗时收益。
 
+[界面与序列指标](development/loss.md#可选界面目标和序列门槛)由 Loss 计算。链合并在方向归约前执行，序列门槛读取当前候选，参考 Cys 位置不是上次接受态。权重与截断由表达式决定，不改写预测。
+`smooth_ipsae` 用固定半分距离和固定列数计算行均值，是全局连续、逐元素单调的界面势。降低任一 PAE 不会降分。
+硬 `ipsae_min` 按阈值内条目计数，新增条目可能拉低均值，两者不逐点等价。
+
+`mutator.mutator_terms.<alias>.initial_structure_reference` 默认未设。
+例如 `{_type: mpnn, backend: ligandmpnn, initial_structure_reference: seed}`
+引用 `structure_references.seed: {file: template, oligo: AB, chain_map: {X: A, Y: B}}`，
+其中 `named_files.template` 指向外部复合物。仅支持 probability 模式的
+ligandmpnn、proteinmpnn 和 solublempnn，要求 strict 序列和单一匹配的活动复合物。
+不能同时指定 `supplemental_structures`、`structure_source` 或 `mutator.proposal_batch`，不支持普通轨迹 durable 恢复。
+启动时拒绝所有显式提案批次，包括 `structure_refs`、池化和预取。首步种子条件不能随批次跨步复用。
+`mutation_structure_input` 仅在全局 step=1 以具名参考的坐标副本作为主输入，
+再执行既有 Predocker 和可见序列处理。参考无预测置信度。step=0 评价和随后步骤不替换，
+首步拒绝也不延长有效期。`transition_consistency_gate` 的参考输入始终使用上一阶段的 `reference_scores`。
+核对日志中的 step、alias 和路径，以及
+`structure_references/<name>/manifest.json` 的原始文件、链映射和规范化路径。
+
 在串行 beam 中，`search.proposal_mutator_cycle` 指定每个父本的 slot 顺序，不改变
 父本选择和去重规则。配置解析校验 stage alias；configured refinement 从已加载的
 mutator 中取一个，将该父本的 Scores 和完整 stage 位点预算交给原有提案入口。

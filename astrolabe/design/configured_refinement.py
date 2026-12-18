@@ -1097,7 +1097,7 @@ def _validate_configured_losses(cfg: Any):
     if retain_pde_matrix and "pde" not in sample_metrics:
         raise ValueError("search.retain_pde_matrix requires an evaluator with configured sample PDE evidence")
     unsupported_frozen_losses = PAIR_PAE_LOSSES | {
-        "pae", "pde", "ipsae", "ipsae_min", "pae_min", "scaled_pae_min",
+        "pae", "pde", "ipsae", "ipsae_min", "smooth_ipsae", "pae_min", "scaled_pae_min",
         "target_hotspot_plddt", "binder_iptm", "binder_ptm", "chain_pair_iptm",
         "intra_contact_lis", "intra_iptm", "intra_lis", "intra_pae_min",
         "cross_contact_lis", "cross_iptm", "cross_lis", "cross_pae_min",

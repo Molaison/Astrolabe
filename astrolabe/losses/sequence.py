@@ -270,3 +270,71 @@ def sequence_edge_region_identity(
             total += 1
 
     return matches / total
+
+
+_HYDROPHOBIC = frozenset("AVILMFWY")
+
+
+def _candidate_sequences(included_protomers, loss_name):
+    names = _parse_included_protomers(
+        included_protomers, loss_name=loss_name, reject_duplicates=True,
+    )
+    return [_protein_sequence(name, loss_name=loss_name) for name in names]
+
+
+@loss_registry.register(required_params=["included_protomers"], optional_params=["ph"],
+                        result_scope="aggregate", unit="elementary_charge")
+def net_charge(eval_result, included_protomers, ph=7.4):
+    """Sum ProtParam charges with separate termini for each selected protein."""
+    from Bio.SeqUtils.ProtParam import ProteinAnalysis
+
+    if not 0 <= ph <= 14:
+        raise ValueError("net_charge ph must be in [0, 14]")
+    return sum(ProteinAnalysis(seq).charge_at_pH(ph)
+               for seq in _candidate_sequences(included_protomers, "net_charge"))
+
+
+@loss_registry.register(required_params=["included_protomers"], result_scope="aggregate", unit="fraction")
+def hydrophobic_fraction(eval_result, included_protomers):
+    sequences = _candidate_sequences(included_protomers, "hydrophobic_fraction")
+    return sum(aa in _HYDROPHOBIC for seq in sequences for aa in seq) / sum(map(len, sequences))
+
+
+@loss_registry.register(required_params=["included_protomers"], result_scope="aggregate", unit="count")
+def max_hydrophobic_patch(eval_result, included_protomers):
+    sequences = _candidate_sequences(included_protomers, "max_hydrophobic_patch")
+    return max((sum(1 for _ in run) for seq in sequences
+                for hydrophobic, run in itertools.groupby(seq, _HYDROPHOBIC.__contains__)
+                if hydrophobic), default=0)
+
+
+@loss_registry.register(required_params=["included_protomers"], result_scope="aggregate", unit="count")
+def cys_count(eval_result, included_protomers):
+    return sum(seq.count("C") for seq in _candidate_sequences(included_protomers, "cys_count"))
+
+
+@loss_registry.register(required_params=["included_protomers", "positions"],
+                        result_scope="aggregate", unit="fraction")
+def conserved_cys_preserved(eval_result, included_protomers, positions):
+    """Return 1 only if every specified 1-based reference site is still Cys."""
+    sequences = _candidate_sequences(included_protomers, "conserved_cys_preserved")
+    sites = _parse_region_positions(positions, loss_name="conserved_cys_preserved",
+                                    max_position=min(map(len, sequences)))
+    return float(all(seq[site - 1] == "C" for seq in sequences for site in sites))
+
+
+@loss_registry.register(required_params=["included_protomers", "reference_sequence", "pairs"],
+                        result_scope="aggregate", unit="count")
+def unpaired_cys_delta(eval_result, included_protomers, reference_sequence, pairs):
+    """Compare unpaired counts assuming only intact declared pairs are bonded."""
+    from astrolabe.config.loss_config import reference_cys_pairs
+
+    sites = reference_cys_pairs(reference_sequence, pairs)
+    baseline = reference_sequence.count("C") - 2 * len(sites)
+    delta = 0
+    for seq in _candidate_sequences(included_protomers, "unpaired_cys_delta"):
+        if len(seq) != len(reference_sequence):
+            raise ValueError("unpaired_cys_delta requires reference-length sequences")
+        intact = sum(seq[a - 1] == seq[b - 1] == "C" for a, b in sites)
+        delta += seq.count("C") - 2 * intact - baseline
+    return delta

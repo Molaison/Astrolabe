@@ -1248,7 +1248,62 @@ def ipsae(eval_result, chain_a, chain_b, pae_cutoff: float = 10.0):
     return scores
 
 
-def _native_token_ipsae_min(sample, state, chain_a, chain_b, cutoff):
+def _smooth_direction(block, cutoff):
+    """Best reference row, with the cutoff as a fixed half-score distance."""
+    if np.any(block < 0):
+        raise ValueError("smooth_ipsae requires nonnegative PAE")
+    # All partners contribute. Improving one pair cannot dilute existing contacts.
+    with np.errstate(over="ignore", under="ignore"):
+        pairs = _ptm_func(block.astype(float, copy=False), cutoff)
+    # Even a finite PAE/cutoff ratio can square beyond float64 range.
+    return float(max(np.finfo(float).tiny, pairs.mean(axis=1).max()))
+
+
+def _interface_groups(state, chain_a, chain_b, pool_chains):
+    left, right = _resolve_chain_pair_ids(state, chain_a=chain_a, chain_b=chain_b)
+    if not left or not right:
+        raise ValueError(f"ipSAE has no selected chain pairs for {state}")
+    if pool_chains:
+        if set(left).intersection(right):
+            raise ValueError("Pooled ipSAE requires disjoint chain groups")
+        for selector in (chain_a, chain_b):
+            for token in _selector_tokens(selector):
+                if not _selector_is_others(token) and not resolve_selector_chain_ids(state, token):
+                    raise ValueError(f"Unknown pooled chain {token!r} in {state}")
+        return [(left, right)]
+    pairs = [([a], [b]) for a in left for b in right if a != b]
+    if not pairs:
+        raise ValueError(f"ipSAE has no selected chain pairs for {state}")
+    return pairs
+
+
+def _interface_min(matrix, groups, chains, frames, cutoff, smooth):
+    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1] or not np.isfinite(matrix).all():
+        raise ValueError("ipSAE requires a finite square PAE matrix")
+    values = []
+    for left, right in groups:
+        for reference, partner in ((left, right), (right, left)):
+            if not set(reference).issubset(chains):
+                raise ValueError(f"ipSAE missing chain in {reference}")
+            rows = np.flatnonzero(np.isin(chains, reference) & frames)
+            columns = np.flatnonzero(np.isin(chains, partner))
+            if not rows.size or not columns.size:
+                raise ValueError(f"ipSAE undefined for {reference} to {partner}")
+            if max(rows.max(), columns.max()) >= len(matrix):
+                raise ValueError("ipSAE PAE is shorter than the structure")
+            if smooth:
+                values.append(_smooth_direction(matrix[np.ix_(rows, columns)], cutoff))
+            else:
+                values.append(_ipsae_directional(matrix, chain_a_idx=rows, chain_b_idx=columns,
+                                                  pae_cutoff=cutoff))
+    weakest = min(values)
+    if smooth:
+        # Retain a weakest-direction preference without silencing the other directions.
+        return 0.5 * (weakest + float(np.mean(values)))
+    return weakest
+
+
+def _native_token_ipsae_min(sample, state, chain_a, chain_b, cutoff, pool_chains=False, smooth=False):
     """Score both directions on the original PAE axes, filtering reference rows only."""
     pae_metrics = [m for m in sample.metrics if m.name in CONFIDENCE_ALIASES["pae"] and len(m.axes) == 2]
     masks = [m for m in sample.metrics if m.name == "reference_frame_mask"]
@@ -1264,70 +1319,63 @@ def _native_token_ipsae_min(sample, state, chain_a, chain_b, cutoff):
     if (frames.dtype.kind != "b" or frames.shape != chains.shape
             or matrix.shape != (len(chains), len(chains))):
         raise ValueError("native-token ipSAE requires one frame flag per PAE token")
-    left, right = _resolve_chain_pair_ids(state, chain_a=chain_a, chain_b=chain_b)
-    values = []
-    for a in left:
-        for b in right:
-            if a == b:
-                continue
-            for reference, partner in ((a, b), (b, a)):
-                rows = np.flatnonzero((chains == reference) & frames)
-                columns = np.flatnonzero(chains == partner)
-                if not rows.size or not columns.size:
-                    raise ValueError(f"native-token ipSAE undefined for {reference} to {partner}")
-                values.append(_ipsae_directional(matrix, chain_a_idx=rows, chain_b_idx=columns,
-                                                 pae_cutoff=cutoff))
-    if not values:
-        raise ValueError(f"native-token ipSAE has no selected chain pairs for {state}")
-    return min(values)
+    groups = _interface_groups(state, chain_a, chain_b, pool_chains)
+    return _interface_min(matrix, groups, chains, frames, cutoff, smooth)
+
+
+def _interface_ipsae(eval_result, chain_a, chain_b, pae_cutoff, pae_level, pool_chains, *, smooth):
+    name = "smooth_ipsae" if smooth else "ipsae_min"
+    if not isinstance(pool_chains, bool):
+        raise ValueError("pool_chains must be a boolean")
+    cutoff = float(pae_cutoff)
+    if smooth and (not np.isfinite(cutoff) or cutoff <= 0):
+        raise ValueError("smooth_ipsae requires a positive finite pae_cutoff")
+    if pae_level == "native_token":
+        return mean_sample_scores(
+            eval_result, name, protomers=resolve_loss_runtime_context().protomers,
+            measure=lambda sample, context, evidence: _native_token_ipsae_min(
+                sample, evidence.input.oligomer, chain_a, chain_b, cutoff, pool_chains, smooth,
+            ),
+        )
+    if pae_level != "residue":
+        raise ValueError(f"{name} pae_level must be residue or native_token")
+    scores = {}
+    for state in eval_result.names:
+        mats = _resolve_residue_level_pae_matrices(eval_result, oligo_name=state)
+        path = (eval_result.artifacts.structures or {}).get(state)
+        if not mats or path is None:
+            raise ValueError(f"{name} requires PAE and structure for {state}")
+        groups = _interface_groups(state, chain_a, chain_b, pool_chains)
+        chains = np.array([chain for chain, _ in _structure_residue_order(path)])
+        frames = np.ones(len(chains), dtype=bool)
+        scores[state] = float(np.mean([
+            _interface_min(matrix, groups, chains, frames, cutoff, smooth) for matrix in mats
+        ]))
+    return scores
 
 
 @loss_registry.register(
     name="ipsae_min",
-    description="Minimum directional ipSAE across all selected chain pairs",
+    description="Minimum bidirectional ipSAE over chain pairs or two pooled groups",
     required_params=["chain_a", "chain_b"],
-    optional_params=["pae_cutoff", "pae_level"],
+    optional_params=["pae_cutoff", "pae_level", "pool_chains"],
     supports_oligomer_specific=True,
     result_scope="object", unit="unitless",
 )
-def ipsae_min(eval_result, chain_a, chain_b, pae_cutoff: float = 10.0, pae_level="residue"):
-    """Take the minimum of both directions and every selected chain pair."""
-    if pae_level == "native_token":
-        return mean_sample_scores(
-            eval_result, "ipsae_min", protomers=resolve_loss_runtime_context().protomers,
-            measure=lambda sample, context, evidence: _native_token_ipsae_min(
-                sample, evidence.input.oligomer, chain_a, chain_b, pae_cutoff,
-            ),
-        )
-    if pae_level != "residue":
-        raise ValueError("ipsae_min pae_level must be residue or native_token")
-    scores = {}
-    for oligo_name in eval_result.names:
-        mats = _resolve_residue_level_pae_matrices(eval_result, oligo_name=oligo_name)
-        structure_path = (eval_result.artifacts.structures or {}).get(oligo_name)
-        if not mats or structure_path is None:
-            raise ValueError(f"ipsae_min requires PAE and structure for {oligo_name}")
-        selected_a, selected_b = _resolve_chain_pair_ids(oligo_name, chain_a=chain_a, chain_b=chain_b)
-        pairs = [(a, b) for a in selected_a for b in selected_b if a != b]
-        if not pairs:
-            raise ValueError(f"ipsae_min has no selected chain pairs for {oligo_name}")
-        matrix_scores = []
-        for matrix in mats:
-            if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1] or not np.isfinite(matrix).all():
-                raise ValueError(f"ipsae_min requires a finite square PAE matrix for {oligo_name}")
-            values = []
-            for a, b in pairs:
-                a_idx = _chain_residue_indices(structure_path, a)
-                b_idx = _chain_residue_indices(structure_path, b)
-                if not a_idx.size or not b_idx.size:
-                    raise ValueError(f"ipsae_min missing chain {a} or {b} in {oligo_name}")
-                if max(int(a_idx.max()), int(b_idx.max())) >= matrix.shape[0]:
-                    raise ValueError(f"ipsae_min PAE is shorter than the structure for {oligo_name}")
-                values.append(_ipsae_directional(matrix, chain_a_idx=a_idx, chain_b_idx=b_idx, pae_cutoff=pae_cutoff))
-                values.append(_ipsae_directional(matrix, chain_a_idx=b_idx, chain_b_idx=a_idx, pae_cutoff=pae_cutoff))
-            matrix_scores.append(min(values))
-        scores[oligo_name] = float(np.mean(matrix_scores))
-    return scores
+def ipsae_min(eval_result, chain_a, chain_b, pae_cutoff=10.0, pae_level="residue", pool_chains=False):
+    return _interface_ipsae(eval_result, chain_a, chain_b, pae_cutoff, pae_level, pool_chains, smooth=False)
+
+
+@loss_registry.register(
+    name="smooth_ipsae",
+    description="Continuous, elementwise-monotone interface potential over bidirectional PAE",
+    required_params=["chain_a", "chain_b"],
+    optional_params=["pae_cutoff", "pae_level", "pool_chains"],
+    supports_oligomer_specific=True,
+    result_scope="object", unit="unitless",
+)
+def smooth_ipsae(eval_result, chain_a, chain_b, pae_cutoff=10.0, pae_level="residue", pool_chains=False):
+    return _interface_ipsae(eval_result, chain_a, chain_b, pae_cutoff, pae_level, pool_chains, smooth=True)
 
 
 def _pae_min_between_chains(

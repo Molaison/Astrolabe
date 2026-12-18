@@ -467,6 +467,17 @@ def _validate_where(node):
         raise ValueError("either both x and y or neither must be provided")
 
 
+def _validate_clamp(node):
+    arguments = dict(zip(("x", "lo", "hi"), node.args))
+    arguments.update((keyword.arg, keyword.value) for keyword in node.keywords)
+    try:
+        lo, hi = (ast.literal_eval(arguments[name]) for name in ("lo", "hi"))
+    except ValueError:
+        return  # A bound can depend on the current candidate.
+    if lo > hi:
+        raise ValueError("clamp requires lo <= hi")
+
+
 def _numpy_ufunc_signature(function):
     parameters = [Parameter(f"x{i}", Parameter.POSITIONAL_ONLY) for i in range(function.nin)]
     if function.nout > 1:
@@ -579,6 +590,12 @@ def score_function(name):
         output = INTEGER if name == "len" else NUMBER
     elif name in {"exp", "log", "sqrt", "tanh", "sigmoid"}:
         function, output = getattr(math, name if name != "sigmoid" else "exp"), NUMBER
+    elif name == "clamp":
+        parameters = Signature([
+            Parameter(key, Parameter.POSITIONAL_OR_KEYWORD) for key in ("x", "lo", "hi")
+        ])
+        return FunctionSpec(parameters, NUMBER, tuple((key, SCALAR) for key in parameters.parameters),
+                            validate=_validate_clamp)
     else:
         return None
     try:

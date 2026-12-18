@@ -63,6 +63,7 @@ class LigandMPNNMutator(Mutator):
         enforce_mutation_distribution="raw_log_probs",
         map_sequence_positions_to_pdb_residues=False,
         grouped=False,
+        initial_structure_reference=None,
     ):
         self.runner = sequence_model_runner
         self.position_selector = position_selector
@@ -80,6 +81,7 @@ class LigandMPNNMutator(Mutator):
         )
         self.global_transmembrane_label = global_transmembrane_label
         self.predocker = predocker
+        self.initial_structure_reference = initial_structure_reference
         self.supplemental_structures = supplemental_structures
         self.supplemental_structure_weight = float(supplemental_structure_weight)
         if self.supplemental_structure_weight < 0.0:

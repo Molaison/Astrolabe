@@ -185,13 +185,13 @@ Rosetta Crystal 可进一步从现有注册表逐键定位：replicate 指标为
 
 | 源文件 | 静态注册名称；其实际结果 → 按上述合同 |
 | --- | --- |
-| [confidence.py](../../astrolabe/losses/confidence.py) | `pae`, `pde`, `ptm`, `plddt`, `iptm`, `binder_iptm`, `chain_pair_iptm`, `binder_ptm`, `target_hotspot_plddt`, `intra_contact_lis`, `intra_iptm`, `intra_lis`, `intra_pae_min`, `cross_contact_lis`, `cross_iptm`, `cross_lis`, `cross_pae_min`, `ipsae`, `ipsae_min`, `pae_min`, `scaled_pae_min`。原始置信度/PAE 的取值与经过 selector、归约及变换的 Loss 分开。 |
+| [confidence.py](../../astrolabe/losses/confidence.py) | `pae`, `pde`, `ptm`, `plddt`, `iptm`, `binder_iptm`, `chain_pair_iptm`, `binder_ptm`, `target_hotspot_plddt`, `intra_contact_lis`, `intra_iptm`, `intra_lis`, `intra_pae_min`, `cross_contact_lis`, `cross_iptm`, `cross_lis`, `cross_pae_min`, `ipsae`, `ipsae_min`, `smooth_ipsae`, `pae_min`, `scaled_pae_min`。原始置信度/PAE 的取值与经过 selector、归约及变换的 Loss 分开。 |
 | [pair_pae.py](../../astrolabe/losses/pair_pae.py) | `contact_pae`, `interchain_pae`。保留两个选区、接触定义、方向和样本。 |
 | [frozen_af3.py](../../astrolabe/losses/frozen_af3.py) | `frozen_af3_confidence`, `frozen_af3_region_ipsae2`, `frozen_af3_mixed_ipsae2`, `frozen_af3_mixed_ipsae2_summary`。保留 frozen 证据和各混合/区域归约定义。 |
 | [structure.py](../../astrolabe/losses/structure.py) | `interface_backbone_rmsd`, `binder_pair_tmscore`, `tmscore`, `single_chain_rog`, `single_chain_ca_rog`, `secondary_structure_fraction`, `longest_secondary_structure_run_fraction`, `min_dssp_fractions`。绑定参考结构和 query/reference 选区。 |
 | [interaction.py](../../astrolabe/losses/interaction.py) | `cd47_antibody_like_epitope_score`, `ipae`, `ipae_min`, `ipae_minimal`, `ipae_max`, `protomer_shape_complementarity`, `ligand_shape_complementarity`, `contact_molecular_surface`, `contact_molecular_surface_norm`, `interface_buried_unsatisfied_hbonds`, `ligand_protein_hbond`, `hotspot_dsasa`, `hotspot_buried_ratio`, `buried_contribution_diff`, `chain_holes_diff`, `ligand_delta_sasa_fraction`, `ligand_pocket_occupancy`, `ligand_protein_interface_ca90`, `ligand_protein_interface_occupancy`, `ligand_protein_interface_cb_alpha_shape_occupancy`, `ligand_aligned_reference_pose_distance`, `ligand_aligned_reference_pocket_box_occupancy`, `ligand_aligned_reference_pocket_cb_alpha_shape_occupancy`, `ligand_protein_iptm`, `ligand_local_holes`, `ligand_buried_unsat_hbonds`, `chain_buried_fraction`, `buried_fraction_allala`, `com_distance`。配体/蛋白侧、参考结构、面积或距离定义不能合并。 |
 | [design_screening.py](../../astrolabe/losses/design_screening.py) | `bfactor_mean`, `bfactor_mean_norm`, `plddt_mean_norm`, `plddt_mean`, `bindcraft_binder_plddt_norm`, `halludesign_plddt`, `halludesign_plddt_chain_A`, `halludesign_plddt_chain_B`, `halludesign_key_res_plddt`, `odesign_tmscore`, `complex_rmsd`, `binder_rmsd`, `binder_bound_unbound_binder_rmsd`, `clash_pairs`, `clash_pairs_ca`, `bindcraft_hotspot_rmsd`, `bindcraft_binder_rmsd`, `bindcraft_target_rmsd`, `bindcraft_binder_loop_pct`, `bindcraft_interface_loop_pct`, `bindcraft_interface_plddt_norm`, `bindcraft_ss_plddt_norm`, `halludesign_af3_iptm`, `halludesign_af3_ipae`, `physical_interface_score`, `sap_score`, `bindcraft_interface_sc`, `bindcraft_interface_dG`, `bindcraft_interface_dSASA`, `bindcraft_interface_nres`, `bindcraft_interface_interface_hbonds`, `bindcraft_interface_delta_unsat_hbonds`, `bindcraft_binder_score`, `bindcraft_surface_hydrophobicity`, `bindcraft_interface_hydrophobicity`, `bindcraft_interface_aa_count_{A,C,D,E,F,G,H,I,K,L,M,N,P,Q,R,S,T,V,W,Y}`, `ipae_mean`, `interchain_pae_block_min`。B-factor 不一定是 pLDDT；最后一个注册名与实现函数名不同，动态氨基酸族不是单一指标。 |
-| [sequence.py](../../astrolabe/losses/sequence.py) | `sequence_residue_fraction`, `sequence_region_identity`, `sequence_edge_region_identity`。绑定具体序列、参考和选区，不要求虚构结构。 |
+| [sequence.py](../../astrolabe/losses/sequence.py) | `sequence_residue_fraction`, `sequence_region_identity`, `sequence_edge_region_identity`, `net_charge`, `hydrophobic_fraction`, `max_hydrophobic_patch`, `cys_count`, `conserved_cys_preserved`, `unpaired_cys_delta`。绑定具体序列、参考和选区，不要求虚构结构。 |
 | [binding_site.py](../../astrolabe/losses/binding_site.py) | `binding_site_allowed_min_dist`, `dynamic_binding_site_allowed_min_dist`, `binder_target_min_dist`, `binding_site_framework_min_dist`。绑定所用几何与两侧选区。 |
 | [interface_motif.py](../../astrolabe/losses/interface_motif.py) | `interface_motif_rmsd`, `interface_motif_rmsd_norm`。参考模板、配准和归一化分别绑定。 |
 | [interface_holes.py](../../astrolabe/losses/interface_holes.py) | `interface_holes`。保留所用结构及方法配置。 |
@@ -335,6 +335,32 @@ Rosetta Crystal 可进一步从现有注册表逐键定位：replicate 指标为
 - **`ipsae` 和 `ipsae_min` 不互为别名。** 按 IPSAE2，不含虚拟组的同类对象对取有效方向较大者，混型对固定以 `prot > nuc > lig > ion` 中较高一侧作参考；含组的对取有效方向较大者。按方向选择最佳 frame，同分取原生 token 轴中较早的一项，不随 Selector 枚举顺序改变；保存实际参考 frame、原始方向值与相应 iPAE。优先使用已验证的原生 frame mask；没有 mask 时，只有适配器已用同样本映射和固定版 [frame 识别规则](https://github.com/DunbrackLab/IPSAE2/blob/01b8a0e8d160e37de6b4d230a6b99c458ab26f59/src/ipsae/readers.py)完成等价验收才允许推断，并记录来源；不可验证则缺失。Astrolabe 的 `ipsae_min` 要求请求的**两方向**都定义后取较小值；若是显式多个链对，再取这些链对结果的最小值。不要隐式把一个多链复合物的所有对压成一个数；也不要把两个链组的 token 并集评分当成多个独立链对评分的均值。
 - **有效零、方向缺失、没有计分单元分别记录。** 有有效 frame 但无 PAE 合格单元时 ipSAE 为 0、相应 iPAE 缺失；没有对齐 frame 时方向未定义，例如以离子为参考。不能在缺一方向时取剩下一条伪造 `ipsae_min`。选区为空、映射错误、后端不支持分别报告。
 - **旧默认不静默替换。** [当前 `confidence.py`](../../astrolabe/losses/confidence.py) 的残基公式使用 1 Å 下限和严格小于 cutoff；`ipsae_min` 按样本取最小后再在样本间取均值。旧结果在兼容协议中保留其轴域、尺度、阈值、样本集合与归约，不给同名新值套用旧阈值。已发布的方向值及逐样本候选不是旧样本均值的替代物。
+
+### 可选界面目标和序列门槛
+
+以下片段用于已有的 ABCD 阶段。A、B、C、D 是物理链，D 也是此例的 protomer 名。
+位点和阈值只是配置示例，不是经过验证的筛选标准。
+
+```yaml
+loss:
+  loss_terms:
+    smooth_ipsae: {_type: smooth_ipsae, chain_a: [A, B, C], chain_b: D, pool_chains: true}
+    binder_ptm: {_type: binder_ptm, binder_chain: D}
+    charge: {_type: net_charge, included_protomers: D, ph: 7.4}
+    kept: {_type: conserved_cys_preserved, included_protomers: D, positions: "22,95"}
+stages:
+  default:
+    weighted_score_expression: "smooth_ipsae + 0.5 * clamp(binder_ptm, 0.0, 0.88)"
+    acceptance_gate: "kept == 1 and abs(charge) <= 4"
+```
+
+- `clamp(x, lo, hi)` 只限制该标量在表达式中的贡献，不修改原始测量。上下界可相等。非有限的 `x` 或反序的上下界会报错。
+- `ipsae_min` 和 `smooth_ipsae` 默认 `pool_chains: false`，逐链对计算两个方向。设为 true 时，先分别合并两个非空且不相交的选区，再计算两个方向。两者都先在样本内归约，再取样本均值。默认 `pae_level: residue`；`native_token` 需要逐样本 PAE 和参考帧掩码。
+- `ipsae_min` 只计入 PAE 严格小于 `pae_cutoff`（默认 10 Å）的条目。每行按合格数计算 d0 和均值，无合格条目时为零。每个方向取最高行分，再取所有链对、方向的最小值。新条目进入均值时硬分数可能下降。
+- `smooth_ipsae` 是全局连续、逐元素单调的界面势，取值在 `(0, 1]`，不与硬分数逐点等价。令 `c = pae_cutoff > 0`，每个非负 PAE 值 `x` 的分数为 `p(x) = 1 / (1 + (x/c)²)`。这里 c 是半分距离，不筛掉远端条目。每行对全部伙伴取算术均值，每个方向取最高行分。所有链对、方向的最低分和平均分各占一半。因此较弱方向权重更高，较强方向的改善也有贡献。
+  对固定选区，`p′(x) = −2x / (c²(1 + (x/c)²)²) ≤ 0`。固定分母的均值、最大值、最小值和正权重求和都连续且保持单调。因此降低任一 PAE 不会降分，降低最高分行内的任一正 PAE 会提高分数。非最高分行改善后若仍未胜出，分数可不变。极值并列处不保证可微。
+- 以下六个序列指标支持 `evaluator: []`，使用当前候选的 `mutated_sequence`，`included_protomers` 是逗号分隔的蛋白名。`net_charge` 是各链 Biopython ProtParam 电荷之和，各有独立末端，`ph` 范围 0 到 14。疏水集合为 `AVILMFWY`，`hydrophobic_fraction` 按总长度计算，`max_hydrophobic_patch` 不跨链拼接。`cys_count` 统计 C 总数。
+- `conserved_cys_preserved` 要求所有指定的 1-based 位点均为 C，返回 1 或 0。`unpaired_cys_delta` 另需显式 `reference_sequence` 和不重复的 `pairs`，如 `reference_sequence: CAAC`、`pairs: [[1, 4]]`。每条链按 C 总数减去两倍完整参考对数，再减去参考游离数。该指标要求等长；两个指标均不证明实际成键。预检在已知序列或可读结构片段中发现至少两个未固定、未被 cyclization 锁定的 C 时提醒。此保守提示不判断几何、动态 Selector 或实际成键，不自动锁定。
 
 ### 数据生命周期和恢复
 

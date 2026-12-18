@@ -12,6 +12,8 @@ from astrolabe.runtime.runtime_usage import selected_losses
 
 
 SEQUENCE_ONLY_LOSSES = frozenset({
+    "net_charge", "hydrophobic_fraction", "max_hydrophobic_patch",
+    "cys_count", "conserved_cys_preserved", "unpaired_cys_delta",
     "sequence_residue_fraction", "sequence_region_identity",
     "sequence_edge_region_identity", "rna_ensemble_defect",
     "nupack_ensemble_defect", "rna_structure_probability", "rna_ensemble_free_energy",

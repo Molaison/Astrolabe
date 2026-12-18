@@ -2,6 +2,7 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import math
+from pathlib import Path
 import re
 
 from astrolabe.core.binding_site import parse_binding_site
@@ -22,6 +23,7 @@ class SegmentInventory:
     # None denotes a type or length that a pending input has yet to determine.
     by_alias: dict[str, tuple[str | None, int | None]] = field(default_factory=dict)
     pending_kinds: set[str] = field(default_factory=set)
+    mutable_cys: dict[str, list[int]] = field(default_factory=dict)
 
 
 def _unresolved(value):
@@ -51,27 +53,33 @@ def sequence_inventory(seqs, types, files, *, check_paths, fail):
         if not _unresolved(value) and (not isinstance(value, str) or value.lower() not in _TYPE_ALIASES):
             fail(f"types.{proto}", "expected a supported protomer type (protein/RNA/DNA/SMILES/CCD)")
 
-    def structure(alias):
+    def structure(alias, *, preview_sequence=False):
         filename = files.get(alias)
-        if not check_paths or not isinstance(filename, str) or _unresolved(filename):
+        if (not check_paths and not preview_sequence) or not isinstance(filename, str) or _unresolved(filename):
             return None
         if alias not in structures:
             try:
+                if not check_paths and not Path(filename).is_file():
+                    return None
                 structures[alias] = create_structure_parser(filename).parse()
-                if not structures[alias]:
+                if check_paths and not structures[alias]:
                     fail(f"named_files.{alias}", "structure contains no readable residues")
-            except (OSError, ValueError, TypeError, UnicodeError) as exc:
-                fail(f"named_files.{alias}", f"cannot read structure: {exc}")
+            except (OSError, ValueError, TypeError, UnicodeError, EOFError) as exc:
+                if check_paths:
+                    fail(f"named_files.{alias}", f"cannot read structure: {exc}")
                 structures[alias] = {}
         return structures[alias]
 
-    def segment_length(token, kind, path):
+    cys_by_alias = {}
+
+    def segment_length(token, kind, path, cysteines):
         if kind not in _ALPHABETS:
             return None  # A pending type or a chemical literal has no residue bound here.
         token = token.removeprefix("+")
         clean = token.replace("+", "").split(":", 1)[0]
         binding = segments.by_alias.get(clean)
         if binding is not None and binding[0] in {None, kind}:
+            cysteines.extend(cys_by_alias.get(clean, ()))
             return binding[1]
         if clean and binding is None and kind in segments.pending_kinds:
             return None  # A pending earlier statement could supply this alias.
@@ -83,24 +91,38 @@ def sequence_inventory(seqs, types, files, *, check_paths, fail):
             if ":" not in token or not token.split(":", 1)[1]:
                 raise ValueError("file segment requires alias:chain or alias:chain-range")
             ranges = parse_ranges(token.split(":", 1)[1])
-            data = structure(clean)
+            data = structure(clean, preview_sequence=True)
             if not data:
                 return None
             length = 0
             for chain, indices in ranges.items():
                 if chain not in data:
+                    if not check_paths:
+                        return None
                     fail(path, f"structure {clean!r} has no chain {chain!r}")
                     continue
                 available, sequence = data[chain]
                 missing = set(indices) - set(available)
                 if missing:
+                    if not check_paths:
+                        return None
                     fail(path, f"residues {sorted(missing)} not found in structure {clean!r} chain {chain!r}")
+                if not missing:
+                    if indices:
+                        by_number = dict(zip(available, sequence))
+                        selected = (by_number[i] for i in indices)
+                    else:
+                        selected = sequence
+                    cysteines.extend(length + i for i, aa in enumerate(selected) if aa == "C")
                 length += len(indices) if indices else len(sequence)
-            return length
+            # Optional preview reads must not tighten normal validation bounds.
+            return length if check_paths else None
         if ":" in token:
             raise ValueError(f"undefined named-file alias {clean!r}")
         literal = re.sub(r"[\[\(].+?[\]\)]", "?", clean)
         if literal and all(base in _ALPHABETS[kind] for base in literal):
+            if kind == "p":
+                cysteines.extend(i for i, aa in enumerate(literal) if aa == "C")
             return len(literal)
         raise ValueError("invalid sequence segment; expected literal, min-max, named-file or earlier segment alias")
 
@@ -124,17 +146,50 @@ def sequence_inventory(seqs, types, files, *, check_paths, fail):
             aliases = []
             if kind != "s":
                 token, *aliases = token.split("@")
+            cysteines = []
             try:
-                length = segment_length(token, kind, path)
+                length = segment_length(token, kind, path, cysteines)
             except (ValueError, TypeError) as exc:
                 fail(path, str(exc))
                 length = None
+            if token.startswith("+"):
+                cysteines.clear()
+            if total is not None and cysteines:
+                segments.mutable_cys.setdefault(proto, []).extend(total + i for i in cysteines)
             for alias in (f"{proto}_{i}", *aliases):
                 if alias:
                     segments.by_alias[alias] = (kind, length)
+                    cys_by_alias[alias] = cysteines
             total = total + length if total is not None and length is not None else None
         bounds[proto] = total
     return bounds, segments, structure
+
+
+def unlocked_cys_warnings(inventory, cyclization):
+    """Report possible pairs, not a claim about S-S geometry or dynamic selectors."""
+    from astrolabe.core.cyclization import derive_locked_positions, parse_cyclization, resolve_cyclization_bonds
+
+    segments = inventory.get("segments")
+    if not segments or not segments.mutable_cys:
+        return
+    locked = {}
+    if cyclization:
+        if _contains_unresolved(cyclization):
+            return
+        try:
+            spec = parse_cyclization(cyclization)
+            if spec:
+                bonds = resolve_cyclization_bonds(spec, protomer_lengths=inventory["sequence_bounds"])
+                locked = derive_locked_positions(bonds)
+        except (ValueError, TypeError, KeyError):
+            # Only the runtime owner can resolve locks on unknown sequence lengths.
+            return
+    for proto, sites in segments.mutable_cys.items():
+        mutable = [i + 1 for i in sites if i not in locked.get(proto, ())]
+        if len(mutable) >= 2:
+            yield (f"seqs.{proto}: unlocked Cys positions {mutable} may include a conserved "
+                   "disulfide pair. Fix the Cys segments with +C or add a "
+                   "conserved_cys_preserved acceptance_gate. Pairing is not inferred.")
 
 
 def validate_references(values, *, check_paths, fail):

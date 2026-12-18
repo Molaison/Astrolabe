@@ -91,6 +91,7 @@ PAE_MATRIX_LOSSES = frozenset({
     "ipae_minimal",
     "ipsae",
     "ipsae_min",
+    "smooth_ipsae",
     "pae",
     "pae_min",
     "scaled_pae_min",

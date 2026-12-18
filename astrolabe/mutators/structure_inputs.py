@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from contextlib import contextmanager
 from contextvars import ContextVar
+import logging
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -64,7 +65,8 @@ def prepared_predocker_input(aliases, scores, input_role):
 
 @contextmanager
 def mutation_structure_input(mutator, scores, runtime=None, *, working_sequences: Mapping[str, str] | None = None,
-                             sequence_binding: VisibleSequenceBinding | None = None):
+                             sequence_binding: VisibleSequenceBinding | None = None,
+                             allow_initial_structure_reference: bool = True):
     """Prepare coordinates; synchronize only explicitly bound visible sequences.
 
     Existing adapters may ask for their Predocker again; that request resolves
@@ -81,6 +83,19 @@ def mutation_structure_input(mutator, scores, runtime=None, *, working_sequences
     """
     owner = getattr(mutator, "proposal_input_owner", mutator)
     from astrolabe.core.structure_chemistry import verify_declared_source_consumer
+
+    seed = getattr(owner, "initial_structure_reference", None)
+    if allow_initial_structure_reference and seed is not None and (runtime or {}).get("step") == 1:
+        reference = resolve_runtime_context().initializer_state.structure_references.resolve(seed)
+        active = owner.structure_input_assemblies(scores, runtime)
+        if active != [reference.oligo]:
+            raise ValueError(f"initial_structure_reference {seed!r} requires one active assembly "
+                             f"{reference.oligo!r}, got {active}")
+        # Never attach predicted confidence or poses to the reference coordinates.
+        scores = reference.scores().clone()
+        logging.info("MPNN %s step=1 initial_structure_reference=%s assembly=%s path=%s",
+                     getattr(owner, "alias", owner.name), seed, reference.oligo,
+                     scores.artifacts.structures[reference.oligo])
 
     verify_declared_source_consumer(
         scores, owner, (runtime or {}).get("proposal_selector_protomers", resolve_runtime_context().design_state.protomers),

@@ -31,6 +31,46 @@ git diff --check
 | E5, G6 | PASS | 验证的是顺序控制和持久恢复，未运行真实 MPNN 权重、GPU 折叠、集群或速度比较，不据此推断科学收益。 |
 | A1, A2, A4, A5, B2, B5, C1–C5, D1, D3–D5, D7, E1, E3, E4, E6–E8 | N/A | 不新增后端、联合生成、评分缓存、安装或 CLI，不交付实验批次、科学结构或性能基准。 |
 
+## Astrolabe-kb4 · 可选界面目标、序列门槛和首步结构来源（2026-12-18）
+
+基线 `abeea759`，`feat/opt-smooth-obj` 工作树，f102.hn.org，A13 Apptainer CPU。
+[配置与公式](development/loss.md#可选界面目标和序列门槛)；[首步输入](repository_mental_model.md#configuration-and-mutation-ownership)。
+
+```bash
+/tmp/zpzeng/astrolabe-opt-wt/run_pytest.sh /tmp/zpzeng/astrolabe-opt-wt/wt-obj -q \
+  tests/test_smooth_objective_and_gates.py \
+  tests/test_loss_registration.py \
+  tests/test_losses_boundary_hygiene.py \
+  tests/test_sequence_residue_fraction.py \
+  tests/test_phase6_losses_pure.py
+python3 scripts/validation/architecture_ratchet.py
+```
+
+```text
+..................................................................       [100%]
+66 passed in 7.87s
+```
+
+- B1、F1、F3 PASS。用 `git --no-optional-locks status --short --branch` 和 `git --no-optional-locks diff --check` 核对工作树。复用 confidence、sequence、LossEngine、StructureReferences 和 mutation_structure_input，未新增搜索或初始化循环。
+- A5、C6、D2、D7 PASS。上述 pytest 的 `tests/test_smooth_objective_and_gates.py` 使用合成 AB、ABCD 坐标和 PAE，独立核对双向计数及归约、边界两侧和混合行。复用同一 Scores 改变工作序列，七个门槛对照各验证放行和拒绝。预检覆盖不可用参数、Cys 固定与环化锁、结构片段和表达式类型。
+- A3、B4、D6 PASS，限 CPU 准备入口。具名 X/Y 参考经 step 0、1、2 的 MPNN 特征路径、日志和临时 `structure_references/seed/manifest.json` 核对；预测 PAE 和路径保留。引用缺失、非严格策略和装配不符被拒绝。没有原生 MPNN 采样。
+- F4、F5、G1、G3、G4、G6 PASS。首轮 1 failed, 62 passed，负例缺少组件默认值，改用仓库 LigandMPNN 预设并增加正例后通过。仅本机即时 CPU；表达式注册单独委派，统一验证。架构检查退出 0，零回归。宿主 Python 3.9 对未修改的 explorer_web.py 和 utils/base.py 采用 token 检查。
+- 其余 ID N/A。未改预测后端、搜索预算、调度、CLI 或部署，不交付实验批次。原生 token 仅检查证据请求和缺失拒绝。未验证 GPU、真实模型、端到端轨迹、二硫键几何或实验效果。按任务要求不提交。
+
+### kb4 正确性修复复验
+
+同一工作树、环境及上列命令。修复前用首个测试文件加 `--tb=line -k "step_one_seed or sequence_gates_without or mixed_pae_improves or random_single or clamp_rejects"` 得到 `8 failed, 20 deselected in 4.79s`。首次全组复验有两项测试输入错误：三聚体对照漏算第二列，空 Evaluator 阶段缺 Mutator。按两列均值修正对照并补上随机 MCMC。最终输出：
+
+```text
+........................................................................ [ 96%]
+...                                                                      [100%]
+75 passed in 7.73s
+```
+
+- A5、E5、G2、G3 PASS。混合行 `[5, x]` 在 x 从 10 降到 9.5 Å 时旧分数从 0.03846 降到 0.02471。固定尺度和列数后，指定七点严格递增。随机种子 42 的 8 个 AB 矩阵各检查 24 个跨链单项扰动，均未降分。硬分数保留逐对及合并链组的独立对照。NaN 在 clamp 和接受门均报错。
+- A3、B4、C6 PASS。四种显式批次与首步种子组合均被预检拒绝。记录 MPNN 特征的 CPU 替身收到种子路径和上一阶段路径，不再连续收到两次种子。六个序列 Loss 在 `evaluator: []` 下通过启动校验。
+- B1、F1、F3、F4、F5、G1、G4、G6 PASS。沿用现有 Loss、序列白名单、启动校验和 Mutator 输入入口。只读协作者提供结构输入补丁，主代理集成。上列架构检查无回归，Python 3.9 限制同上。`git diff --check` 退出 0。其余 ID N/A，未改调度、模型或 CLI，未执行原生推理、GPU 或完整轨迹。
+
 <a id="score-consumers-archive-20261214"></a>
 ## Astrolabe-4o9.6 · 归档回放与评分收据完整性（2026-12-14）
 

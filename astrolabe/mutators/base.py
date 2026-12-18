@@ -151,8 +151,11 @@ class Mutator:
                 runtime_config["record_mutator_selector_scores"] = False
             try:
                 with span("proposal.prepare", part="reference_input", backend=type(self).__name__) if cooperative else nullcontext():
-                    with mutation_structure_input(self, transition_consistency_gate_context.reference_scores,
-                                                  runtime_config, **structure_kwargs) as prepared_scores:
+                    with mutation_structure_input(
+                        self, transition_consistency_gate_context.reference_scores,
+                        runtime_config, allow_initial_structure_reference=False,
+                        **structure_kwargs,
+                    ) as prepared_scores:
                         extra_input_feat = prepare_input(protomer, prepared_scores, runtime_config)
             finally:
                 if runtime_config is not None:

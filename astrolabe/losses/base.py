@@ -177,6 +177,14 @@ def _loss_scalar(raw):
     return scalar if math.isfinite(scalar) else None
 
 
+def _clamp(x, lo, hi):
+    if not math.isfinite(x):
+        raise ValueError(f"clamp requires finite x, got x={x!r}")
+    if not lo <= hi:
+        raise ValueError(f"clamp requires lo <= hi, got lo={lo!r}, hi={hi!r}")
+    return min(max(x, lo), hi)
+
+
 def _loss_measurements(item, scores):
     """Build one receipt for the event, expression context and publication."""
     def measurement(raw, object_id=None):
@@ -1249,6 +1257,7 @@ class LossEngine:
             "sqrt": math.sqrt,
             "tanh": math.tanh,
             "sigmoid": lambda x: 1.0 / (1.0 + math.exp(-x)),
+            "clamp": _clamp,
             "np.exp": np.exp,
             "np.log": np.log,
             "np.sqrt": np.sqrt,

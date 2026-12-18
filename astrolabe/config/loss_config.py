@@ -333,7 +333,9 @@ def loss_oligomers(options):
 
 def loss_needs_sample_evidence(options, states):
     kind = options.get("_type") if isinstance(options, Mapping) else None
-    if kind == "ligand_sample_weighted_score":
+    if kind == "ligand_sample_weighted_score" or (
+        kind in ("ipsae_min", "smooth_ipsae") and options.get("pae_level") == "native_token"
+    ):
         scoped = loss_oligomers(options)
         return scoped is None or bool(states.intersection(scoped))
     if not isinstance(kind, str) or kind not in SAMPLE_SELECTOR_LOSSES:
@@ -639,6 +641,23 @@ def _is_unresolved_template(value: object) -> bool:
     return False
 
 
+def reference_cys_pairs(reference_sequence, pairs):
+    if not isinstance(reference_sequence, str) or not re.fullmatch("[ACDEFGHIKLMNPQRSTVWY]+", reference_sequence):
+        raise ValueError("reference_sequence must be an uppercase protein sequence")
+    if not isinstance(pairs, Sequence) or isinstance(pairs, str) or not pairs:
+        raise ValueError("pairs must be a nonempty list of 1-based Cys pairs")
+    seen = set()
+    for pair in pairs:
+        if not isinstance(pair, Sequence) or isinstance(pair, str) or len(pair) != 2:
+            raise ValueError("each entry in pairs must contain two positions")
+        for site in pair:
+            if (type(site) is not int or not 1 <= site <= len(reference_sequence)
+                    or reference_sequence[site - 1] != "C" or site in seen):
+                raise ValueError(f"pairs requires distinct reference Cys positions, got {site!r}")
+            seen.add(site)
+    return pairs
+
+
 def loss_parameter_errors(
     options,
     *,
@@ -666,6 +685,24 @@ def loss_parameter_errors(
     unexpected = set(options) - {"_type", "_for"} - INTRINSIC_PARAMS - required - optional - legacy_loss_params(kind)
     for key in sorted(unexpected):
         yield f"{path}.{key}: invalid parameter for loss {kind!r}"
+    if kind == "net_charge":
+        ph = options.get("ph", 7.4)
+        if isinstance(ph, bool) or not isinstance(ph, Real) or not 0 <= ph <= 14:
+            yield f"{path}.ph: expected a number in [0, 14]"
+    if kind == "unpaired_cys_delta":
+        try:
+            reference_cys_pairs(options.get("reference_sequence"), options.get("pairs"))
+        except ValueError as exc:
+            yield f"{path}: {exc}"
+    if kind in {"ipsae_min", "smooth_ipsae"}:
+        if not isinstance(options.get("pool_chains", False), bool):
+            yield f"{path}.pool_chains: expected a boolean"
+        if options.get("pae_level", "residue") not in ("residue", "native_token"):
+            yield f"{path}.pae_level: expected residue or native_token"
+        if kind == "smooth_ipsae":
+            cutoff = options.get("pae_cutoff", 10.0)
+            if isinstance(cutoff, bool) or not isinstance(cutoff, Real) or not isfinite(cutoff) or cutoff <= 0:
+                yield f"{path}.pae_cutoff: expected a finite positive number"
     if kind == "biotite_interface_delta_sasa":
         try:
             validate_biotite_sasa_pair(options.get("chain_a"), options.get("chain_b"))
