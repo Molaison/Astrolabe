@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import builtins
+from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
 import hashlib
@@ -683,13 +684,15 @@ class _Server:
         # Transport items retain active IDs while the lifetime set fences a
         # second admission of the same scientific request.
         self.active_requests: dict[int, str] = {}
-        self.seen_request_ids: set[str] = set()
+        self.seen_request_ids: set[tuple[str, str]] = set()
         self.peak_active_requests = 0
         self.tasks: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=max_pending)
         self.completed_responses: queue.Queue[Any] = queue.Queue(maxsize=self.max_inflight)
         self.admission = threading.RLock()
         self.available = threading.Condition(self.admission)
-        self.next_response_sequence = 1
+        # Only admitted, unsent requests occupy these FIFOs. The sequence
+        # on the wire remains daemon-wide for diagnostics and receipts.
+        self.response_order: dict[str, deque[int]] = defaultdict(deque)
         self.drain_lock = threading.Lock()
         self.workers_stopped = False
         self.stopping = False
@@ -783,13 +786,19 @@ class _Server:
             if value is None:
                 self.completed_responses.task_done()
                 return
-            item, frame, successful, unknown, cancelled = value
-            ready[item["queue_sequence"]] = value
-            value = None
+            generation = value[0]["generation"]
+            ready[value[0]["queue_sequence"]] = value
+            del value
             self.completed_responses.task_done()
-            del item, frame, successful, unknown, cancelled
-            while self.next_response_sequence in ready:
-                item, frame, successful, unknown, cancelled = ready.pop(self.next_response_sequence)
+            while True:
+                with self.admission:
+                    order = self.response_order.get(generation)
+                    if not order or order[0] not in ready:
+                        break
+                    sequence = order.popleft()
+                    if not order:
+                        del self.response_order[generation]
+                item, frame, successful, unknown, cancelled = ready.pop(sequence)
                 try:
                     if frame is not None:
                         self._send_bytes(item["connection"], frame, accounted=True)
@@ -801,7 +810,6 @@ class _Server:
                     unknown = True
                 finally:
                     item["response_order_released"] = True
-                    self.next_response_sequence += 1
                     with self.admission:
                         self.active_requests.pop(id(item), None)
                         if unknown:
@@ -1093,8 +1101,11 @@ class _Server:
                 "retain_terminal": request.get("retain_terminal") is True,
                 "connection": connection,
             }
+            # Match the outcomes journal. Attached clients own independent
+            # generations, and a replay within one must still be rejected.
+            request_key = (generation, request_id)
             with self.admission:
-                if request_id in self.seen_request_ids:
+                if request_key in self.seen_request_ids:
                     raise DuplicateDaemonRequest(
                         "request identity was already admitted; refusing replay"
                     )
@@ -1113,7 +1124,8 @@ class _Server:
                 except queue.Full as error:
                     rejected_receipt = queue_receipt
                     raise ModelDaemonError("daemon pending queue is full") from error
-                self.seen_request_ids.add(request_id)
+                self.response_order[generation].append(item["queue_sequence"])
+                self.seen_request_ids.add(request_key)
                 self.requests += 1
                 self.available.notify()
             del request, payload

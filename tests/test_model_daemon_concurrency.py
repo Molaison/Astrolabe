@@ -121,6 +121,48 @@ def _submit(pool, daemon, token, *, request_id=None, timeout=10, **payload):
                         "payload": {"token": token, **payload}}, timeout=timeout)
 
 
+def test_same_generation_replay_is_refused_while_active_and_after_completion(tmp_path):
+    with _owner(tmp_path, 2) as (daemon, pool):
+        first = _submit(pool, daemon, "first", request_id="same")
+        _wait(lambda: _marker(tmp_path, "entered", "first").exists())
+        for duplicate in ("active", "completed"):
+            with pytest.raises(RequestOutcomeUnknown, match="already admitted"):
+                _submit(pool, daemon, duplicate, request_id="same", wait=False).result(10)
+            assert not _marker(tmp_path, "calls", duplicate).exists()
+            if duplicate == "active":
+                _marker(tmp_path, "release", "first").touch()
+                assert first.result(10)["result"]["token"] == "first"
+        assert _marker(tmp_path, "calls", "first").read_text().splitlines() == ["call"]
+
+
+@pytest.mark.parametrize("owner_first", [True, False])
+def test_reply_order_is_local_to_each_client_generation(tmp_path, owner_first):
+    with _owner(tmp_path, 2) as (daemon, pool):
+        attached = OwnedModelDaemon(daemon.spec, socket_path=daemon.socket_path,
+                                    max_pending=daemon.max_pending)
+        blocked, other = (daemon, attached) if owner_first else (attached, daemon)
+        try:
+            first = _submit(pool, blocked, "first")
+            _wait(lambda: _marker(tmp_path, "entered", "first").exists())
+            second = _submit(pool, blocked, "second", wait=False)
+            _wait(lambda: _marker(tmp_path, "exited", "second").exists()
+                  and daemon.status()["output_responses"] == 1)
+            # A later independent reply must bypass both the running first
+            # request and its completed sibling, which still owes FIFO order.
+            reply = _submit(pool, other, "independent", request_id="first", wait=False).result(10)
+            assert reply["generation"] == other.generation
+            assert reply["queue_sequence"] == 3
+            assert not first.done() and not second.done()
+            _marker(tmp_path, "release", "first").touch()
+            assert first.result(10)["queue_sequence"] == 1
+            assert second.result(10)["queue_sequence"] == 2
+            _wait(lambda: daemon.status()["completed_count"] == 3)
+            status = daemon.status()
+            assert status["output_responses"] == status["output_frame_bytes"] == 0
+        finally:
+            attached.shutdown()
+
+
 def test_failure_and_colliding_request_ids_are_isolated_by_generation(tmp_path):
     with _owner(tmp_path, 2) as (daemon, pool):
         attached = OwnedModelDaemon(daemon.spec, socket_path=daemon.socket_path,
@@ -219,14 +261,15 @@ def _socket_transport(tmp_path, handler, *, max_pending=1, io_timeout=2,
         assert all(not worker.is_alive() for worker in server.workers)
 
 
-
-
-
-
-
-
-
-
+def test_finished_generations_release_response_queues(tmp_path):
+    with _socket_transport(tmp_path, lambda payload: payload) as (server, connect):
+        server.output_worker.start()
+        for sequence in range(1, 9):
+            client, future = connect("infer", f"client-{sequence}", token=sequence)
+            assert _read_frame(client)["queue_sequence"] == sequence
+            future.result(5)
+            assert not server.response_order
+            assert server._status()["output_frame_bytes"] == 0
 
 
 def test_disconnect_after_sent_inference_is_unknown_with_identity_and_no_replay(tmp_path):
