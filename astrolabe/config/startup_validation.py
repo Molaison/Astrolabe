@@ -62,7 +62,14 @@ def _first_seed_assemblies(stages, alias):
         entrance = str(candidate.get("_entrance")).strip()
         if entrance == "False":
             continue
-        if entrance != "True" or candidate.get("transition_consistency_gate"):
+        if entrance != "True":
+            return None
+        # Entrance only selects an attempt. A rejected target rolls back to
+        # default without trying later stages in the same transaction.
+        gate = candidate.get("acceptance_gate")
+        if gate is not None and str(gate).strip() == "False":
+            break
+        if candidate.get("transition_consistency_gate") or (gate is not None and str(gate).strip() != "True"):
             return None
         stage = candidate
         break

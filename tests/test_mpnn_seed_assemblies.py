@@ -67,3 +67,23 @@ def test_runtime_selection_and_preview_agree(tmp_path):
     )
     assert active == ["AB"]
     validate_startup_config(cfg, check_dependencies=False)
+
+
+def test_rejected_step_zero_transition_keeps_default_assembly(tmp_path):
+    cfg = _config(tmp_path, ["AB"])
+    cfg.stages.next = {"_entrance": "True", "oligo": ["AB", "A"], "acceptance_gate": "False"}
+    cfg.stages.later = {"_entrance": "True", "oligo": ["AB", "A"]}
+    validate_startup_config(cfg, check_dependencies=False)
+    cfg.stages.default.oligo = ["AB", "A"]
+    cfg.stages.next.oligo = ["AB"]
+    with pytest.raises(StartupValidationError, match=r"design.initial_structure_reference.*one active assembly"):
+        validate_startup_config(cfg, check_dependencies=False)
+
+
+def test_score_dependent_entry_commit_is_checked_at_runtime(tmp_path):
+    cfg = _config(tmp_path, ["AB"])
+    cfg.stages.next = {"_entrance": "True", "oligo": ["AB", "A"], "acceptance_gate": "stage_entry < 0"}
+    validate_startup_config(cfg, check_dependencies=False)
+    cfg.stages.next.acceptance_gate = "True"
+    with pytest.raises(StartupValidationError, match=r"design.initial_structure_reference.*one active assembly"):
+        validate_startup_config(cfg, check_dependencies=False)
