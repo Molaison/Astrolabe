@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from heapq import nsmallest
 import inspect
 from itertools import combinations
 import math
@@ -125,7 +126,14 @@ def _default_selection(
     members: tuple[BranchMember, ...],
     width: int,
 ) -> tuple[BranchMember, ...]:
-    return tuple(sorted(members, key=lambda item: (-item.score, item.id))[:width])
+    # History can dwarf the archive. Keep a bounded top-k, including the
+    # deterministic tie break, without retaining references across calls.
+    def rank(item: BranchMember) -> tuple[float, int]:
+        return -item.score, item.id
+
+    if width * 2 >= len(members):
+        return tuple(sorted(members, key=rank)[:width])
+    return tuple(nsmallest(width, members, key=rank))
 
 
 def _required_sequences(member: BranchMember, extract: MemberSequences) -> SequenceParts:
@@ -183,19 +191,19 @@ def _proposal_seed(value: object) -> int:
     return value
 
 
-def _check_text(name: str, value: object) -> str:
+def _check_text(name: str, value: object, suffix: str = "") -> str:
     if not isinstance(value, str) or not value:
-        raise ValueError(f"{name} must be a non-empty string")
+        raise ValueError(f"{name}{suffix} must be a non-empty string")
     return value
 
 
 def _check_blob(name: str, value: object) -> Blob:
     if not isinstance(value, Blob):
         raise TypeError(f"{name} must be a Blob")
-    _check_text(f"{name}.codec", value.codec)
+    _check_text(name, value.codec, ".codec")
     if not isinstance(value.identity, Key):
         raise TypeError(f"{name}.identity must be a Key")
-    _check_text(f"{name}.identity.digest", value.identity.digest)
+    _check_text(name, value.identity.digest, ".identity.digest")
     return value
 
 
@@ -204,7 +212,7 @@ def _check_member(value: object, *, label: str = "BranchMember") -> BranchMember
         raise TypeError(f"{label} must be a BranchMember")
     if type(value.id) is not int or value.id < 0:
         raise ValueError(f"{label}.id must be a non-negative integer")
-    _check_text(f"{label}.key", value.key)
+    _check_text(label, value.key, ".key")
     _check_blob(f"{label}.value", value.value)
     if type(value.score) is not float and type(value.score) is not int:
         raise TypeError(f"{label}.score must be numeric")
@@ -219,10 +227,17 @@ def _check_member(value: object, *, label: str = "BranchMember") -> BranchMember
             f"{label}.comparison_context.digest",
             value.comparison_context.digest,
         )
-    for name in ("parent_id", "generation", "particle_parent_id"):
-        item = getattr(value, name)
-        if item is not None and (type(item) is not int or item < 0):
-            raise ValueError(f"{label}.{name} must be non-negative or null")
+    # This runs for each historical record at every admission boundary.
+    # Access the fixed fields directly instead of resolving names in a loop.
+    parent = value.parent_id
+    if parent is not None and (type(parent) is not int or parent < 0):
+        raise ValueError(f"{label}.parent_id must be non-negative or null")
+    generation = value.generation
+    if generation is not None and (type(generation) is not int or generation < 0):
+        raise ValueError(f"{label}.generation must be non-negative or null")
+    particle = value.particle_parent_id
+    if particle is not None and (type(particle) is not int or particle < 0):
+        raise ValueError(f"{label}.particle_parent_id must be non-negative or null")
     return value
 
 
