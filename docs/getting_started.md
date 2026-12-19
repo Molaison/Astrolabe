@@ -68,6 +68,28 @@ The terminal prints the report path and a viewer command. Use `demo --json`
 with the same output option to print the metrics for a new demo. Redirected
 stdout keeps the JSON format. Read `onboarding.json` for an existing demo.
 
+## Upgrade an editable checkout
+
+After updating the checkout, rerun `python -m pip install -e .` in the same
+environment to refresh dependencies and console scripts. Existing scripts
+that import `astrolabe.launcher:main` delegate to the current CLI.
+
+## Optional vdM ligand sampler
+
+Tasks that select `vdm_ligand` require a `vdm-design[sampler]` build that
+ships `vdm_design/vdm_core`. Older builds also report version `0.2.0` but
+lack that module. The task's `repo_path` cannot supply a missing package module.
+
+With a local checkout of the compatible vdM source at commit
+`165e158e625a78cc2e545f2efdbc2a9133245c15`, run the following commands
+from the Astrolabe checkout in a Python 3.11 environment. Set `VDM_SOURCE`
+to that checkout. This route requires access to the source commit.
+
+```bash
+test "$(git -C "$VDM_SOURCE" rev-parse HEAD)" = 165e158e625a78cc2e545f2efdbc2a9133245c15 &&
+  python -m pip install "${VDM_SOURCE}[sampler]" -e '.[vdm-design]'
+```
+
 ## Inspect existing runs
 
 ```bash

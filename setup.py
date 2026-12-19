@@ -45,7 +45,7 @@ setup(
     extras_require={
         "selectors": ["gemmi>=0.7,<1", "biotite>=1.5,<2"],
         "antibody-selectors": ["anarcii>=2.0.8,<3"],
-        "vdm-design": ["vdm-design==0.2.0"],
+        "vdm-design": ["vdm-design[sampler]==0.2.0"],
         "vdm-library": ["polars==1.35.1"],
         "dev": [
             "pytest>=7.0",
