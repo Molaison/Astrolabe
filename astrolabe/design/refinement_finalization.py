@@ -91,7 +91,9 @@ def _historical_search_settings(cfg):
         owner = search.get("owner")
         if owner not in ("native_refinement", "archived_refinement"):
             raise ValueError("Unsupported historical finalization search owner")
-        settings_view = dict(search)
+        # These retired journals used the generic Beam control schema.
+        # Keep the recorded routing untouched for provenance and digest checks.
+        settings_view = dict(search, algorithm="beam")
         del settings_view["owner"]
         return _search_setting_values(cfg, settings_view), dict(algorithm="branching", owner=owner)
     settings = _search_settings(cfg)

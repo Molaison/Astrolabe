@@ -1,6 +1,8 @@
 """Explicit reuse of an existing root prediction under an unchanged AF3 contract."""
 from copy import deepcopy
+import hashlib
 import json
+import pickle
 from pathlib import Path
 
 
@@ -72,11 +74,42 @@ def load_root(cfg, source_state, contract):
     original=json.loads(native.read_text())
     if any(original[k]!=record[k] for k in ('sequence','seed','metrics','snapshot','structure_path','score')):
         raise ValueError('Root checkpoint differs from native terminal result')
-    record.pop('selection',None)
+    manifest = original.get("native_artifacts")
+    if manifest != record.get("native_artifacts"):
+        raise ValueError("Root artifact manifest differs from native terminal result")
+    if manifest is not None:
+        for key in ("snapshot", "structure_path"):
+            if Path(manifest[key]["path"]).resolve() != Path(record[key]).resolve():
+                raise ValueError(f"Root {key} differs from the native artifact path")
+    # A CPU rescore never claims the original run's paid inference token.
+    for field in ("selection", "af3_call_token", "attempt", "attempt_history"):
+        record.pop(field, None)
     record.update(evaluation_origin='reused_native',
                   imported_from=dict(beam_state=str(path),config_hash=prior['config_hash'],
                                      native_result=str(native),native_result_sha256=content_sha256(native),
                                      original_metrics=deepcopy(record['metrics']),
-                                     snapshot_sha256=content_sha256(record['snapshot']),
-                                     structure_sha256=content_sha256(record['structure_path'])))
+                                     snapshot_sha256=(manifest["snapshot"]["sha256"] if manifest is not None
+                                                      else content_sha256(record["snapshot"])),
+                                     structure_sha256=(manifest["structure_path"]["sha256"] if manifest is not None
+                                                       else content_sha256(record["structure_path"]))))
     return record
+
+
+def import_root_scores(task, worker_dir):
+    """Verify the admitted bytes and relocate only the delivered structure."""
+    from ..retention import materialize_structure
+
+    source = task["imported_from"]
+    snapshot = Path(task["snapshot"]).read_bytes()
+    if hashlib.sha256(snapshot).hexdigest() != source["snapshot_sha256"]:
+        raise ValueError("Imported root snapshot changed")
+    scores = pickle.loads(snapshot)
+    path = Path(task["structure_path"])
+    if Path(scores.artifacts.structures["AB"]).resolve() != path.resolve():
+        raise ValueError("Imported root snapshot references a different structure")
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != source["structure_sha256"]:
+        raise ValueError("Imported root structure changed")
+    target, _ = materialize_structure(worker_dir / "structures", content, suffix=path.suffix, sync=True)
+    scores.artifacts.structures["AB"] = target
+    return scores

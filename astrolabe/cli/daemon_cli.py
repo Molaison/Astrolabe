@@ -17,6 +17,7 @@ import signal
 import stat
 import sys
 import threading
+import time
 from typing import Any, Mapping, Sequence
 
 from astrolabe.evaluators.backend_catalog import catalog_payload
@@ -532,8 +533,9 @@ def serve_foreground(
                 socket_path,
                 active_owner.identity,
                 command="stop",
-                timeout=CONTROL_TIMEOUT_SECONDS * 3,
+                timeout=active_owner.shutdown_timeout,
                 max_frame_bytes=active_owner.max_frame_bytes,
+                expected_owner_generation=active_owner.generation,
             )
         except (IdentityMismatch, ModelDaemonError, OSError, PermissionError) as error:
             _event(
@@ -569,6 +571,7 @@ def serve_foreground(
             recorded_generation=recorded_generation,
             status=status,
         )
+        deadline = None
         while not stop_event.wait(poll_interval):
             try:
                 if owner.status().get("state") != "draining":
@@ -577,18 +580,17 @@ def serve_foreground(
                 detail = str(error)
             else:
                 detail = "daemon is draining"
-            # External stop closes the listener before active requests finish.
-            # A lost status connection proves neither failure nor a clean drain.
-            exit_code = owner.wait_for_exit()
-            drained = exit_code == 0 and _child_exited_after_acknowledged_drain(owner)
-            _event(
-                "service_stopped",
-                reason="drained" if drained else "child_failed",
-                detail=detail,
-            )
-            return 0 if drained else 2
-        drain_requested_owner(owner)
-        return 0
+            break
+        else:
+            detail = "shutdown signal received"
+            deadline = time.monotonic() + owner.shutdown_timeout
+            drain_requested_owner(owner)
+        # The listener closes before active work finishes. Both signal and
+        # external stops need the same generation-bound terminal evidence.
+        exit_code = owner.wait_for_exit(deadline=deadline)
+        drained = exit_code == 0 and _child_exited_after_acknowledged_drain(owner)
+        _event("service_stopped", reason="drained" if drained else "child_failed", detail=detail)
+        return 0 if drained else 2
     except (
         DaemonCliError,
         ModelDaemonError,

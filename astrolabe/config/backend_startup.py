@@ -895,7 +895,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                 bundled_sampler = None
                 spec = importlib.util.find_spec('vdm_design')
                 if spec is None:
-                    fail('vdm_design', 'vdm_design package is required for vdm_ligand mutator')
+                    fail('vdm_design', 'vdm_design package is required for vdm_ligand; install vdm-design[sampler] as described in docs/getting_started.md')
                 else:
                     for location in (spec.submodule_search_locations or ()):
                         candidate = Path(location) / 'vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py'
@@ -903,7 +903,9 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                             bundled_sampler = candidate
                             break
                     if bundled_sampler is None:
-                        fail('vdm_design', 'vdm_design package is missing vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py')
+                        fail('vdm_design', 'vdm_design package is missing vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py. '
+                             'Install the bundled vdm-design[sampler] build in docs/getting_started.md. '
+                             'Older 0.2.0 builds lack this module even with a valid repo_path.')
                     elif value('multi_site') is True and '--defer_clashes' not in bundled_sampler.read_text(encoding='utf-8'):
                         fail('vdm_design', 'multi_site requires vdm_design with deferred sidechain clash screening')
             def _validate_unified_catalog_dir(unified_dir, field_name):

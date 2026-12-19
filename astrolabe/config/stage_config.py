@@ -23,6 +23,27 @@ DECISION_EXPRESSION_TYPES = {
 }
 
 
+def split_stage_oligos(oligos):
+    """Decode the stage's names, ignored complexes and negative designs."""
+    names, ignored, negative = [], [], []
+    for item in oligos:
+        if item.startswith("-"):
+            item = item[1:]
+            negative.append(item)
+        elif item.startswith("~"):
+            item = item[1:]
+            ignored.append(item)
+        names.append(item)
+    return names, ignored, negative
+
+
+def active_structure_assemblies(names, ignored, negative):
+    """Default structure input selection, preserving evaluator order."""
+    excluded = set(ignored or ())
+    excluded.update(negative or ())
+    return [name for name in names if name not in excluded]
+
+
 def expression_text(value):
     """Render YAML scalar constants as expressions before parsing or truth testing."""
     if value is None or isinstance(value, str):

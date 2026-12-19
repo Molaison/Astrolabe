@@ -777,8 +777,8 @@ def worker_task(task):
             candidate = translate_legacy_state(assemblies=("AB",), data=raw_data).candidate
         native_sample_directories = []
         if task['kind']=='rescore':
-            with open(task['snapshot'],'rb') as handle:
-                scores=pickle.load(handle)
+            from .protein_beam_seeds import import_root_scores
+            scores = import_root_scores(task, Path(cfg.out_dir))
         else:
             if cfg.protein_beam.get('af3_call_budget'):
                 from astrolabe.design.beam.protein_beam_budget import claim_call

@@ -619,7 +619,7 @@ class _Server:
 
     def __init__(
         self,
-        handler: Callable[[dict[str, Any]], Any],
+        handler: Any,
         *,
         socket_path: Path,
         identity: str,
@@ -632,7 +632,9 @@ class _Server:
     ) -> None:
         if max_pending < 1 or max_frame_bytes < 1 or not 0 < io_timeout < float("inf"):
             raise ValueError("transport limits must be positive and finite")
-        self.handler = handler
+        # An infer-only adapter owns its close hook on the factory object.
+        self.close_handler = getattr(handler, "close", None)
+        self.handler = handler = _handler_from(handler)
         self.socket_path = socket_path
         self.identity = identity
         self.backend = backend
@@ -1197,9 +1199,8 @@ class _Server:
                 self.completed_responses.put(None)
                 self.output_worker.join()
                 try:
-                    close_handler = getattr(self.handler, "close", None)
-                    if callable(close_handler):
-                        close_handler()
+                    if callable(self.close_handler):
+                        self.close_handler()
                 except Exception as error:
                     self.handler_close_error = f"{type(error).__name__}: {error}"
                 self.workers_stopped = True
@@ -1350,7 +1351,7 @@ def serve(
     from astrolabe.runtime.model_execution import model_kernel_context
 
     with model_kernel_context(backend, identity):
-        handler = _handler_from(factory(settings))
+        handler = factory(settings)
     _event("model_load_end", backend=backend, model_load_count=1,
            model_load_count_scope="factory_initializations")
     _Server(
@@ -1982,13 +1983,14 @@ class OwnedModelDaemon:
             timeout=self.request_timeout if self.request_timeout is not None else min(self.startup_timeout, 10.0),
         )
 
-    def wait_for_exit(self) -> int:
-        """Observe an owned child during an external drain without sending another stop."""
+    def wait_for_exit(self, *, deadline: float | None = None) -> int:
+        """Observe an owned child without restarting its shutdown deadline."""
         proc = self._proc
         if proc is None:
             raise ModelDaemonError("no owned daemon child to wait for")
         try:
-            return proc.wait(timeout=self.shutdown_timeout)
+            timeout = self.shutdown_timeout if deadline is None else max(0.0, deadline - time.monotonic())
+            return proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired as error:
             raise ModelDaemonError(
                 f"{self.spec.backend} child {proc.pid} did not exit within "
@@ -2028,18 +2030,30 @@ class OwnedModelDaemon:
                 proc.wait(timeout=2.0)
         _signal_owned_group(proc, signal.SIGKILL)
         if self.temp_dir is not None:
-            _atomic_json(
-                self.temp_dir / "lifecycle.json",
-                {
-                    "status": "stopped",
-                    "pid": proc.pid,
-                    "parent_pid": os.getpid(),
-                    "socket": str(self._socket_path) if self._socket_path else None,
-                    "identity": self.identity,
-                    "exit_code": proc.returncode,
-                    "stopped_at": time.time(),
-                },
-            )
+            path = self.temp_dir / "lifecycle.json"
+            record = {
+                "status": "stopped", "pid": proc.pid, "parent_pid": os.getpid(),
+                "socket": str(self._socket_path) if self._socket_path else None,
+                "identity": self.identity, "generation": self.generation,
+                "exit_code": proc.returncode, "stopped_at": time.time(),
+            }
+            if self._ready and (proc.returncode or not drained):
+                # A separate stop client may have received the only drain RPC.
+                # Keep the child's failure details across process cleanup.
+                try:
+                    child = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    child = {}
+                if (not isinstance(child, dict) or child.get("pid") != proc.pid
+                        or child.get("identity") != self.identity
+                        or child.get("generation") != self.generation):
+                    child = {}
+                if proc.returncode or child.get("status") != "exited" or child.get("drained") is not True:
+                    record.update(status="failed", drained=False)
+                    for key in ("error_type", "message"):
+                        if key in child:
+                            record[key] = child[key]
+            _atomic_json(path, record)
         self._proc = None
         self._remove_owned_socket()
         self._close_log()
