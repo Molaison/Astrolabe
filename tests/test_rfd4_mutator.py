@@ -121,6 +121,11 @@ def setup(tmp_path, monkeypatch):
             self.override = None
             self.shift = 0.0
 
+        cache_session = "test-rfd4-session"
+
+        def execution_settings(self):
+            return self.fingerprint()
+
         def fingerprint(self):
             return {"weights": hashlib.sha256(weights.read_bytes()).hexdigest(),
                     "software": hashlib.sha256(software.read_bytes()).hexdigest()}
@@ -128,7 +133,7 @@ def setup(tmp_path, monkeypatch):
         def _generate_native(self, request: GenerationRequest) -> GeneratedStructure:
             self.calls.append(request)
             sequences = {chain.chain: list(chain.sequence) for chain in request.chains}
-            for site in request.plan.released:
+            for site in request.plan.mutable_sites:
                 original = sequences[site.chain][site.position - 1]
                 sequences[site.chain][site.position - 1] = "T" if original != "T" else "A"
             sequences = {chain: "".join(sequence) for chain, sequence in sequences.items()}

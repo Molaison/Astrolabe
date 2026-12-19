@@ -19,6 +19,8 @@ from astrolabe.design.configured_refinement import (
 )
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.runtime import OutcomeUnknown
+from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import CoreExecution, CoreInputField, EvaluatorContract
 from astrolabe.evaluators.scores import Scores
 from astrolabe.design.stage_manager import StageManager
 
@@ -50,6 +52,9 @@ def _base_config(root: Path) -> dict:
         "post_eval_hooks": None,
         "initializer": None,
         "mutator": {
+            "MCMC": yaml.safe_load(
+                (Path(__file__).resolve().parents[1] / "config/components/mutator/MCMC.yaml").read_text()
+            ),
             "mutator_terms": {
                 "first": {"_type": "fake"},
                 "second": {"_type": "fake"},
@@ -78,14 +83,14 @@ def _base_config(root: Path) -> dict:
         },
         "loss": {"loss_terms": {}, "expression_terms": {}},
         "search": {
-            "algorithm": "branching",
-            "owner": "native_refinement",
+            "algorithm": "beam",
             "width": 1,
             "proposals_per_parent": 1,
             "max_evaluations": 2,
             "measurement": "weighted_score",
             "summary_format": "json",
-            "execution": {"mode": "serial"},
+            # Recovery fixtures need a journal and retained per-proposal inputs.
+            "execution": {"mode": "serial", "retention": "durable"},
         },
     }
 
@@ -110,7 +115,9 @@ class _FakeLoss:
         validate_config=True,
         prefix_early_stopping=None,
         active_loss_terms=None,
+        stage_state=None,
     ) -> None:
+        self.stage_state = stage_state
         del validate_config
         self.weighted_score_expression = weighted_score_expression
         self.early_stopping = early_stopping
@@ -119,7 +126,8 @@ class _FakeLoss:
         self.prefix_early_stopping = prefix_early_stopping
         self.active_loss_terms = active_loss_terms
 
-    def compute_loss(self, eval_result, runtime_config):
+    def compute_loss(self, eval_result, runtime_config, *, candidate_id=None,
+                     proposal_id=None, system_id=None, request_id=None):
         del runtime_config
         values = []
         for assembly_values in eval_result.plddt.values():
@@ -134,6 +142,8 @@ class _FakeLoss:
 
 
 class _FakeMutator:
+    see_previous_mutations = None
+
     def __init__(self, alias: str, probe: "_Probe") -> None:
         self.alias = alias
         self.name = alias
@@ -179,7 +189,13 @@ def _next_residue(value: str) -> str:
     return alphabet[(alphabet.index(value) + 1) % len(alphabet)]
 
 
-class _FakeEvaluator:
+class _FakeEvaluator(Evaluator):
+    core_contract = EvaluatorContract(
+        conditions=frozenset(),
+        execution=CoreExecution.CONTROL,
+        inputs=frozenset({CoreInputField.PROTEIN}),
+    )
+
     def __init__(self, root: Path, probe: "_Probe") -> None:
         self.alias = "fold"
         self.root = root
@@ -416,7 +432,7 @@ def test_resume_rejects_same_path_asset_content_change_before_parse_or_models(
 
     raw = _asset_config(tmp_path)
     # Test the AF3 asset manifest with a legacy-score fake, not the Core export.
-    monkeypatch.setattr(configured_refinement, "_prediction_capture", lambda *args: {})
+    monkeypatch.setattr(configured_refinement, "_prediction_capture", lambda *args, deduplicate_structures=False, sync_files=True: {})
     first_probe = _Probe(tmp_path / "raw" / "models")
     _install_probe(monkeypatch, first_probe)
     first = run_configured_refinement(
@@ -606,13 +622,15 @@ def test_prediction_failure_propagates_without_retry_and_resources_close(
 
 
 
+@pytest.mark.parametrize("retention", ["normal", "durable"])
 def test_parent_receipt_pose_view_is_ready_before_mutation_without_rescoring(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, retention,
 ):
     from types import SimpleNamespace
 
     raw = _base_config(tmp_path)
     raw["search"]["max_evaluations"] = 3
+    raw["search"]["execution"]["retention"] = retention
     probe = _Probe(tmp_path / "raw" / "models")
     _install_probe(monkeypatch, probe)
     from astrolabe.runtime import pipeline_eval, pipeline_outputs
@@ -625,7 +643,7 @@ def test_parent_receipt_pose_view_is_ready_before_mutation_without_rescoring(
     mutations = []
     loss_calls = []
 
-    def init(structure_files=None):
+    def init(structure_files=None, *, runtime_context=None):
         initialized.append(dict(structure_files))
 
     def construct(scores):
@@ -633,7 +651,8 @@ def test_parent_receipt_pose_view_is_ready_before_mutation_without_rescoring(
         return run.ComplexPoses(poses={name: object() for name in scores.names})
 
     def ensure_parent(args, scores, loss_computer=None):
-        if all(path.parent.name.startswith("proposal-input_")
+        prefix = "proposal-input_" if retention == "durable" else "by-sha256"
+        if all(path.parent.name.startswith(prefix)
                for path in scores.complex_paths.values()):
             # Model a Score receipt: transport has no live poses, while the
             # parent's selector requires them. Other evaluator views stay raw.
@@ -656,9 +675,9 @@ def test_parent_receipt_pose_view_is_ready_before_mutation_without_rescoring(
         mutations.append(scores)
         return mutate(self, protomers, scores, runtime_config)
 
-    def counted_loss(self, scores, runtime_config):
+    def counted_loss(self, scores, runtime_config, **identity):
         loss_calls.append(scores)
-        return compute_loss(self, scores, runtime_config)
+        return compute_loss(self, scores, runtime_config, **identity)
 
     monkeypatch.setattr(pipeline_outputs, "init_pyrosetta_runtime", init)
     monkeypatch.setattr(run.ComplexPoses, "construct_complex_poses", construct)
