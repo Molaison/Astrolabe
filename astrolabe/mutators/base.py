@@ -30,6 +30,7 @@ from astrolabe.mutators.utils import (
 )
 from omegaconf import OmegaConf
 from astrolabe.config.component_config import merge_component_config
+from astrolabe.config.stage_config import active_structure_assemblies
 
 
 class Mutator:
@@ -43,9 +44,9 @@ class Mutator:
     def structure_input_assemblies(self, scores, runtime_config):
         """Assemblies consumed by this adapter's structure preparation."""
         runtime = runtime_config or {}
-        excluded = set(runtime.get("ignored_complexes") or ())
-        excluded.update(runtime.get("negative_design_complexes") or ())
-        return [name for name in scores.names if name not in excluded]
+        return active_structure_assemblies(
+            scores.names, runtime.get("ignored_complexes"), runtime.get("negative_design_complexes"),
+        )
 
     def shutdown(self) -> None:
         """Release external resources held by the mutator."""

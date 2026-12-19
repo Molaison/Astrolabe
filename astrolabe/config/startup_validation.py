@@ -29,7 +29,9 @@ from astrolabe.config.loss_config import (
 from astrolabe.config.loss_metadata import loss_index
 from astrolabe.config.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation, normalize_membrane_label_selectors, validate_mutator_entropy_cutoff
 from astrolabe.config.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
-from astrolabe.config.stage_config import STAGE_EXPRESSIONS, resolve_mutation_num
+from astrolabe.config.stage_config import (
+    STAGE_EXPRESSIONS, active_structure_assemblies, resolve_mutation_num, split_stage_oligos,
+)
 from astrolabe.config.task_startup import validate_task_config
 
 
@@ -42,6 +44,48 @@ _STAGE_FIELDS = frozenset({
     "negative_design_complexes", "evaluator", "optional_evaluators", "active_loss_terms", "mutators",
     "mutator_weights", "transition_consistency_gate", "mutation_num", "_entrance",
 })
+
+
+def _first_seed_assemblies(stages, alias):
+    """Check a statically known step-one stage, never predict score-based gates."""
+    default = stages.get("default")
+    if not isinstance(default, dict):
+        return None
+    stage = default
+    # Step zero may enter another stage before the first mutation. Data-dependent
+    # routes are still checked against actual Scores by mutation_structure_input.
+    names = list(stages)
+    for name in names[names.index("default") + 1:]:
+        candidate = stages[name]
+        if not isinstance(candidate, dict):
+            continue
+        entrance = str(candidate.get("_entrance")).strip()
+        if entrance == "False":
+            continue
+        if entrance != "True" or candidate.get("transition_consistency_gate"):
+            return None
+        stage = candidate
+        break
+    aliases = stage.get("mutators")
+    if aliases is None:
+        aliases = default.get("mutators")
+    if not isinstance(aliases, (list, tuple)) or alias not in aliases:
+        return None
+    oligos = stage.get("oligo")
+    if oligos is None:
+        oligos = default.get("oligo")
+    if not isinstance(oligos, (list, tuple)) or any(
+        not isinstance(item, str) or "${" in item or item == "???" for item in oligos
+    ):
+        return None
+    names, ignored, negative = split_stage_oligos(oligos)
+    if stage.get("oligo") is None:
+        # StageUnit inherits names independently of its per-stage exclusion lists.
+        if stage.get("ignored_complexes", ()) is not None:
+            ignored = stage.get("ignored_complexes", ())
+        if stage.get("negative_design_complexes", ()) is not None:
+            negative = stage.get("negative_design_complexes", ())
+    return active_structure_assemblies(names, ignored, negative)
 
 
 def _check_evaluator_aggregation(cfg, errors):
@@ -1291,6 +1335,10 @@ def validate_startup_config(
                     errors.append(f"{path}: step-1 input requires strict sequence identity")
                 elif options.get("structure_source") or options.get("supplemental_structures"):
                     errors.append(f"{path}: cannot combine with structure_source or supplemental_structures")
+                elif ((active := _first_seed_assemblies(stages, _alias)) is not None
+                      and active != [references[seed]["oligo"]]):
+                    errors.append(f"{path}: step 1 requires one active assembly "
+                                  f"{references[seed]['oligo']!r}, got {active}")
                 elif preview_messages is not None:
                     preview_messages.append(f"MPNN {_alias} step=1 initial_structure_reference={seed}; "
                                             "step 0 evaluation unchanged")

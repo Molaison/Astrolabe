@@ -8,7 +8,7 @@ from typing import Any, List, Optional
 from omegaconf import OmegaConf
 
 from astrolabe.core.runtime_context import resolve_runtime_context
-from astrolabe.config.stage_config import STAGE_EXPRESSIONS, expression_text, resolve_mutation_num
+from astrolabe.config.stage_config import STAGE_EXPRESSIONS, expression_text, resolve_mutation_num, split_stage_oligos
 from astrolabe.losses.base import LossEngine
 from astrolabe.design.stage_transition import (
     TransitionConsistencyGateAssessment,
@@ -83,16 +83,7 @@ class StageUnit:
         for name in STAGE_EXPRESSIONS:
             setattr(self, name, expression_text(getattr(self, name)))
         if self.oligo is not None:
-            self.negative_design_complexes = [
-                oligo[1:] for oligo in self.oligo if oligo.startswith("-")
-            ]
-            self.ignored_complexes = [
-                oligo[1:] for oligo in self.oligo if oligo.startswith("~")
-            ]
-            self.oligo = [
-                oligo[1:] if oligo.startswith(("-", "~")) else oligo
-                for oligo in self.oligo
-            ]
+            self.oligo, self.ignored_complexes, self.negative_design_complexes = split_stage_oligos(self.oligo)
 
     def set_field_flags(self, source_dict):
         self._has_weighted_score_expression = "weighted_score_expression" in source_dict
