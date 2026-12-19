@@ -2269,6 +2269,18 @@ def _validate_resume_root(cfg: Any, search: _SearchSettings, repeat: RepeatRun) 
         )
 
 
+def _match_saved_beam_defaults(saved: dict, current: dict) -> None:
+    """Compare against the pre-options Beam wire format without rehashing its journal."""
+    old = saved.get("search") or {}
+    new = current.get("search") or {}
+    if (old.get("algorithm") == new.get("algorithm") == "beam"
+            and old.keys().isdisjoint(BEAM_OPTION_FIELDS)
+            and all(key in new and new[key] == default
+                    for key, default in asdict(BeamOptions()).items())):
+        for key in BEAM_OPTION_FIELDS:
+            del new[key]
+
+
 def _validate_persisted_scientific_config(args: Any) -> dict[str, Any]:
     from omegaconf import OmegaConf
 
@@ -2281,6 +2293,7 @@ def _validate_persisted_scientific_config(args: Any) -> dict[str, Any]:
         current.pop(key, None)
         if key in saved:
             current[key] = saved[key]
+    _match_saved_beam_defaults(saved, current)
     if current != saved:
         raise ValueError(
             f"Scientific configuration changed on resume: {saved_path}"
@@ -2358,6 +2371,7 @@ def _prepare_root_prediction_import(args, search, selected_assets, candidate, *,
         payload.get("search", {}).pop("max_generations", None)
         for stage in payload.get("stages", {}).values():
             stage.pop("weighted_score_expression", None)
+    _match_saved_beam_defaults(old_science, new_science)
     if old_science != new_science:
         raise ContractConflict("root import prediction/input configuration changed")
     # Ignore mutator/objective qualification: neither produced this root.
