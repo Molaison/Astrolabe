@@ -1,5 +1,90 @@
 # Architecture convergence implementation ledger
 
+## Upgrade, recovery and daemon fixes (2026-12-19)
+
+Baseline `3e3dc772`, integration `94e12e8d`, daemon queue fix `2babf04c`.
+Six isolated worktrees covered configuration, Beam recovery, selection cost, reports,
+startup and shutdown. A second reviewer checked each failure path. The input review
+caught a rejected stage transition. The daemon review found cross-client blocking in
+the output queue. Both cases now have regression coverage.
+
+* The [recovery guide](beam_refinement.md) distinguishes old configuration defaults
+  from an existing control journal. Keep the original executable and inputs for
+  runs bound to an older implementation. An unknown request remains ineligible
+  for automatic replay. Finalization preserves the original algorithm and owner
+  in provenance while interpreting retired Beam settings.
+* A stage reassessment with AB coordinates records `reassessment_AB_sha256` on its
+  score row. The compliance report uses the latest accepted observation only
+  when its structure is bound to the row. Repeated observations without proof
+  stay in `runs_total` and remain flagged `ambiguous_step_structure`.
+  Ordinary mutations do not hash extra files. Imported Beam roots get a local
+  structure and a fresh snapshot while retaining provenance from the source.
+* Explicit first-step MPNN references are checked against the known active
+  assemblies at startup. Score-dependent transitions use actual runtime scores.
+  Daemon shutdown requires a matching drain receipt and a clean child exit.
+  Independent client generations can make progress while each retains FIFO
+  response order and rejects duplicate request IDs.
+* The old editable entry point forwards to the canonical launcher. The
+  [vdM extra](getting_started.md#optional-vdm-ligand-sampler) pins the runtime source
+  including its sampler. The 66 packaged runtime files match the local milestone.
+
+### Acceptance evidence
+
+f102, Python 3.11, CPU, A13 schema runtime with pytest. Logs below are relative
+to the local verification directory `/tmp/astrolabe-sync-3e3dc772-Nzcqdj/repair`.
+The four disjoint groups total 379 passed, 4 skipped. Each group runs
+`python -B -m pytest -p no:cacheprovider -q --disable-warnings --tb=short`
+with the test paths below. No GPU, model-quality or end-to-end throughput claim.
+
+| Gate | Status | Scope and evidence |
+|---|---|---|
+| A1, A2, A3, A4, A5, A6, B1, B3, B4, B5 | PASS | CPU contract tests and recovery comparisons. Existing assertions and exception checks retained. See `pass2-main.log` and `pass2-extra.log`. |
+| C1, C2, C6, C7, D6, D7 | PASS | Real CPU child shutdown, request order and replay, checkpoint and source checks, reassessment outputs. See `pass2-daemon.log`, `runtime-fifo-drain.log` and `pass2-extra.log`. |
+| C5 | PASS | Single Beam state check at width 8, random seed 42, 10,000 records. Median of five groups of four on f102 was 17.795 ms at baseline and 11.017 ms after integration. Exact ordering checked against full sort. See `merged-audit.log` and `perf_bench.py`. |
+| D1, D2, D5 | PASS | Editable wrapper, installed sampler, Git commit identity and packaged resources. See `config-editable.log`, `pin-install.log`, `remote-wheel.log` and `fresh.log` (12 overlapping checks in a fresh Python 3.11 installation). |
+| E2, E5, F1–F6, G1–G6 | PASS | Scoped CPU checks, git branch and worktree inventory, independent review, preserved rejected and unknown outcomes, `git diff --check` and `python3 scripts/validation/architecture_ratchet.py`. |
+| RFD4 optional integrations | BLOCKED | Three AtomWorks checks and one Proteina integration skipped because their runtimes were unavailable in A13. |
+| Other rows | N/A | No new model, GPU scheduling, production campaign, benchmark or dataset. |
+
+```text
+pass2-main.log
+tests/test_beam_diversity_and_stagnation.py
+tests/test_protein_beam_routing.py
+tests/test_sequence_dedup.py
+tests/test_smooth_objective_and_gates.py
+tests/test_rfd4_feedback.py
+tests/test_rfd4_mutator.py
+tests/test_design_branching.py
+tests/test_configured_refinement.py
+
+pass2-extra.log
+tests/test_branch_archive_validation.py
+tests/test_beam_historical_config.py
+tests/test_native_refinement_recovery.py
+tests/test_phase2_refinement_retention.py::test_refinement_finalization_layout_and_mode_compatibility
+tests/test_phase2_refinement_retention.py::test_resume_recovery_matches_uninterrupted_run_and_preserves_rng_continuity
+tests/test_phase2_refinement_retention.py::test_resume_refuses_silent_replay_of_unknown_evaluation_outcome
+tests/test_reassessment_and_root_import.py
+tests/test_protein_beam.py
+tests/test_decision_assessments.py
+tests/test_portable_decision_assessments.py
+tests/test_beam_reporting.py
+tests/test_mpnn_seed_assemblies.py
+
+pass2-daemon.log
+tests/test_daemon_signal_exit.py
+tests/test_daemon_cli.py
+tests/test_model_daemon.py
+tests/test_evaluator_startup.py
+tests/test_model_daemon_concurrency.py
+
+remote-wheel.log
+tests/test_vdm_ligand_sync.py
+tests/test_editable_upgrade_and_vdm_package.py
+tests/test_native_launcher.py
+tests/test_packaging_and_run_module.py
+```
+
 ## RFD4 sequence-only actual edit budget (2026-12-18)
 
 Baseline `e7d9a776`, local branch `zewu/rfd4-edit-budget-20261218`. Only the

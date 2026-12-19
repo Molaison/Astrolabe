@@ -954,13 +954,13 @@ interrupted-recovery compatibility.
 ## vdM interaction admission on main
 
 The existing `VDMLigand` registry entry delegates proposal search, deduplication,
-checkpoint state and admission to `vdm-design==0.2.0`. The Astrolabe adapter maps
+checkpoint state and admission to the [pinned vdM sampler](getting_started.md#optional-vdm-ligand-sampler). The Astrolabe adapter maps
 the active physical chains, selectors, stage budget and covalent endpoints to
 that one owner. `NativeValidationAdapter` starts the observer with the actual
 runtime interpreter and loaded package roots. The existing interface analyzer
 runs its optional preprocessing callback only on its private Pose clone.
 
-An enabled vdM term requires `vdm_design` and PyRosetta. Nonstandard residue
+The default `fast_physical` mode uses the bundled sampler. The built-in external observer requires PyRosetta. Nonstandard residue
 parameterization remains with the existing params resource owner. The observer retains fixed heavy coordinates and native
 chemical states, then reports the measured HBondSet, BUN and native pair/SC
 energies. Acceptance policy belongs to the library, not this adapter. Source

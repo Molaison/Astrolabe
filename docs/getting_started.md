@@ -76,19 +76,17 @@ that import `astrolabe.launcher:main` delegate to the current CLI.
 
 ## Optional vdM ligand sampler
 
-Tasks that select `vdm_ligand` require a `vdm-design[sampler]` build that
-ships `vdm_design/vdm_core`. Older builds also report version `0.2.0` but
-lack that module. The task's `repo_path` cannot supply a missing package module.
-
-With a local checkout of the compatible vdM source at commit
-`165e158e625a78cc2e545f2efdbc2a9133245c15`, run the following commands
-from the Astrolabe checkout in a Python 3.11 environment. Set `VDM_SOURCE`
-to that checkout. This route requires access to the source commit.
+Install the optional sampler from the Astrolabe checkout with Git and Python 3.11.
 
 ```bash
-test "$(git -C "$VDM_SOURCE" rev-parse HEAD)" = 165e158e625a78cc2e545f2efdbc2a9133245c15 &&
-  python -m pip install "${VDM_SOURCE}[sampler]" -e '.[vdm-design]'
+python -m pip install -e '.[vdm-design]'
 ```
+
+The extra pins [vdm-design 547d4b85](https://github.com/Molaison/vdm-design/commit/547d4b85bcc8e4c6989fab70a66c2fc698f101a9)
+with its sampler dependencies, bundled `vdm_design/vdm_core` and package data.
+The version label is `0.2.0+astrolabe.165e158`. Older `0.2.0` builds may lack the
+sampler even when a separate Designer checkout exists at `repo_path`.
+The model and database assets remain external.
 
 ## Inspect existing runs
 
