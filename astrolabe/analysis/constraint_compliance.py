@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import math
 from collections import defaultdict
 from dataclasses import dataclass
@@ -237,7 +238,7 @@ def _pick_final_accepted(rows: list[dict[str, str]]) -> tuple[int, dict[str, str
     if not rows:
         raise ValueError("scores.csv is empty")
     accepted = [row for row in rows if _to_bool(row.get("accepted"))]
-    final = max(accepted or rows, key=_score_step)
+    final = max(reversed(accepted or rows), key=_score_step)
     return _score_step(final), final
 
 
@@ -341,10 +342,34 @@ def evaluate_run(parsed: ParsedRun) -> dict[str, object]:
         final_row, ["dsasa_paratope", "AB.dsasa_paratope", "hotspot_dsasa_paratope"]
     )
 
-    if sum(_score_step(row) == step for row in rows) > 1:
-        out["status"] = "ambiguous_step_structure"
-        return out
-    structure_path = _resolve_structure(parsed.run_dir, step)
+    same_step = [row for row in rows if _score_step(row) == step]
+    if len(same_step) > 1:
+        # A repeated row, equal sequences, or a unique filename alone cannot
+        # establish which evaluation produced a structure. Only the last
+        # accepted reassessment can bind it by content.
+        structure_path = parsed.run_dir / "structures" / f"step_{step:03d}_AB_model.cif"
+        digest = final_row.get("reassessment_AB_sha256")
+        # Older exports without the reassessment field need an explicit,
+        # identical structure reference on every observation of this step.
+        if not digest and all(
+            row.get("structure_path")
+            and (parsed.run_dir / row["structure_path"]).resolve() == structure_path.resolve()
+            and row.get("structure_sha256") == final_row.get("structure_sha256")
+            for row in same_step
+        ):
+            digest = final_row.get("structure_sha256")
+        if not (
+            digest and same_step[-1] is final_row
+            and final_row.get("note") == "re-evaluate due to stage change"
+            and all(row.get("note") == "enter stage" for row in same_step[:-1])
+            and all(_to_bool(row.get("accepted")) for row in same_step)
+            and structure_path.is_file()
+            and hashlib.sha256(structure_path.read_bytes()).hexdigest() == digest
+        ):
+            out["status"] = "ambiguous_step_structure"
+            return out
+    else:
+        structure_path = _resolve_structure(parsed.run_dir, step)
     if structure_path is None:
         out["status"] = "missing_structure"
         return out

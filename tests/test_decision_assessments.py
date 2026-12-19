@@ -145,7 +145,7 @@ def test_observation_failure_does_not_undo_decision_and_marks_revision_unknown(t
     global_config.decision_policy.use_metropolis_acceptance = False
     decisions = Decisions({0: {}}, {0: 1}, {0: Scores(names=[])}, {0: {}}, [0], 0, {0: "one"})
     original_snapshot = module._snapshot_result
-    monkeypatch.setattr(module, "_snapshot_result", lambda _: (_ for _ in ()).throw(RuntimeError("snapshot failed")))
+    monkeypatch.setattr(module, "_snapshot_result", lambda result, details: (_ for _ in ()).throw(RuntimeError("snapshot failed")))
     result = decisions.make_mutation_decision(1, Scores(names=[]), Loss(2), {})
     assert result[2] is True
     assert events == ["apply"]
@@ -184,7 +184,7 @@ def test_observation_failure_preserves_rng_and_policy_outcome(tmp_path, monkeypa
         monkeypatch.setattr(module, "_snapshot_result", original_snapshot)
         decisions = Decisions({0: {}}, {0: 1}, {0: Scores(names=[])}, {0: {}}, [0], 0, {0: "one"})
         if fail_observation:
-            monkeypatch.setattr(module, "_snapshot_result", lambda _: (_ for _ in ()).throw(RuntimeError("observer")))
+            monkeypatch.setattr(module, "_snapshot_result", lambda result, details: (_ for _ in ()).throw(RuntimeError("observer")))
         np.random.seed(12)
         early, _, accepted = decisions.make_mutation_decision(1, Scores(names=[]), Loss(0), {})
         return early, accepted, decisions.last_accepted, decisions.row_history, operations, float(np.random.uniform())

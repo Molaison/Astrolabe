@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from astrolabe.runtime.runtime_support import atomic_text_writer
+import hashlib
 import logging
 import csv
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -1050,6 +1051,14 @@ class Decisions:
                 accepted=step in self.accepted_steps,
                 note="re-evaluate due to stage change",
             )
+            # Only a reassessment can generate multiple accepted rows at one
+            # step. Bind its delivered AB coordinates, even if the stage reused
+            # the previous evaluation. Ordinary mutations incur no file reads.
+            path = eval_result.artifacts.structures.get("AB")
+            if path and Path(path).is_file():
+                self.row_history[-1]["reassessment_AB_sha256"] = hashlib.sha256(
+                    Path(path).read_bytes()
+                ).hexdigest()
         self.dump_results(resolve_runtime_context().runtime_resources.out_dir, incremental=False)
         self._observe_assessment("stage_reassessment", step, True)
 
